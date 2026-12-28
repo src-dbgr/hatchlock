@@ -272,11 +272,34 @@ export type LeakCheck = { kind: "none" } | { kind: "checked" } | { kind: "skippe
 
 /**
  * A re-entry (docs/API.md "Re-entry"): the master passphrase, and the key file text for a vault
- * with a key file that was not given at start (null otherwise). The caller zeroes `keyFile`.
+ * with a key file that was not given at start (null otherwise; the caller zeroes it); or the answer
+ * of one of the vault's passkeys, good for one request.
  */
-export interface ReEntry {
-  master: string;
-  keyFile: Uint8Array | null;
+export type ReEntry = { master: string; keyFile: Uint8Array | null } | { passkey: PasskeyAssertion };
+
+/** The answer of a passkey (docs/API.md "Passkey assertion"). The API client zeroes `prf` once it is sent. */
+export interface PasskeyAssertion {
+  credentialId: Uint8Array;
+  authenticatorData: Uint8Array;
+  clientDataJSON: Uint8Array;
+  /** The output of the PRF extension: the secret. */
+  prf: Uint8Array;
+}
+
+/** POST /api/passkey/options: what the browser needs to ask for a passkey. Binary values are base64url. */
+export interface PasskeyOptions {
+  challenge: string;
+  rpId: string;
+  credentials: { slot: string; id: string; prfSalt: string; transports: string[] }[];
+}
+
+/** POST /api/slots/passkey/options: what the browser needs to create a passkey. */
+export interface PasskeyOffer {
+  challenge: string;
+  rpId: string;
+  userId: string;
+  prfSalt: string;
+  existing: string[];
 }
 
 /**

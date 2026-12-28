@@ -23,7 +23,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 4000,
   },
   server: {
-    host: "127.0.0.1",
+    host: "localhost", // as the app: passkeys need this name
     port: 5173,
     strictPort: true,
     // Like the real server: no CORS headers, OPTIONS is answered by the mock with 403.

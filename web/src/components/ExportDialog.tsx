@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { Entry } from "../api/types";
+import type { Entry, ReEntry } from "../api/types";
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
 import { leakCheckNotice } from "../lib/leakCheck";
@@ -21,6 +21,7 @@ import { AlertIcon, LockIcon } from "./Icons";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { NewPassphraseFields, useNewPassphrase } from "./NewPassphraseFields";
 import { PassphraseInput } from "./PassphraseInput";
+import { useReEntryMethod } from "./ReEntryMethod";
 
 type ErrorField = "master" | "keyFile" | "passphrase" | "name" | null;
 
@@ -59,6 +60,7 @@ export function ExportDialog({
   const passphrase = useNewPassphrase();
   const master = useRef<HTMLInputElement>(null);
   const keyFile = useReEntryKeyFile();
+  const via = useReEntryMethod();
   const [typedName, setTypedName] = useState("");
   const [error, setError] = useState<{ field: ErrorField; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -112,15 +114,20 @@ export function ExportDialog({
       if (!checked.ok) return stop("passphrase", checked.problem.message);
       exportPassphrase = checked.passphrase;
     }
-    if (typedMaster === "") return stop("master", t("io.export.masterRequired"));
+    if (!via.passkey && typedMaster === "") return stop("master", t("io.export.masterRequired"));
     setError(null);
     let bytes: Uint8Array<ArrayBuffer> | null = null;
     let keyBytes: Uint8Array | null = null;
     try {
-      const read = await keyFile.read();
-      if (!read.ok) return stop("keyFile", read.message);
-      keyBytes = read.bytes;
-      const reEntry = { master: typedMaster, keyFile: keyBytes };
+      let reEntry: ReEntry;
+      if (via.passkey) {
+        reEntry = await via.ask();
+      } else {
+        const read = await keyFile.read();
+        if (!read.ok) return stop("keyFile", read.message);
+        keyBytes = read.bytes;
+        reEntry = { master: typedMaster, keyFile: keyBytes };
+      }
       const file = selection
         ? await api.exportSelected(reEntry, exportPassphrase, selection.map((e) => e.id))
         : format === "encrypted"
@@ -294,9 +301,12 @@ export function ExportDialog({
           </>
         )}
 
-        <PassphraseInput label={t("io.export.master")} inputRef={master} disabled={busy} invalid={error?.field === "master"} onInput={update} />
+        {via.choice}
+        {via.passkey ? null : (
+          <PassphraseInput label={t("io.export.master")} inputRef={master} disabled={busy} invalid={error?.field === "master"} onInput={update} />
+        )}
         <p className="field-hint">{selected ? t("io.exportSelected.masterHint") : t("io.export.masterHint")}</p>
-        {keyFile.needed ? (
+        {!via.passkey && keyFile.needed ? (
           <KeyFilePicker
             inputRef={keyFile.inputRef}
             disabled={busy}
@@ -312,7 +322,7 @@ export function ExportDialog({
             {error.message}
           </p>
         ) : null}
-        {busy ? (
+        {busy && !via.passkey ? (
           <p className="muted small" role="status">
             {format === "encrypted"
               ? t("io.export.busyEncrypted")

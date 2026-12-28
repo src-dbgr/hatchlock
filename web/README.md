@@ -28,10 +28,10 @@ that would load a script after the start. Server error texts are shown as the se
 
 ## Development without the Java backend
 
-`npm run dev` starts Vite on http://127.0.0.1:5173 with a mock of the whole API
+`npm run dev` starts Vite on http://localhost:5173 with a mock of the whole API
 (`mock/`, dev server only, never in the build). Open:
 
-    http://127.0.0.1:5173/#token=dev
+    http://localhost:5173/#token=dev
 
 | Variable | Default | Meaning |
 |---|---|---|

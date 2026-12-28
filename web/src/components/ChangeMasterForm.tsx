@@ -1,21 +1,24 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { KeyFileChoice } from "../api/types";
+import type { KeyFileChoice, ReEntry } from "../api/types";
 import { useApp } from "../context";
 import { leakCheckNotice } from "../lib/leakCheck";
 import { useI18n } from "../i18n";
+import { PasskeyError } from "../lib/passkey";
 import { AlertIcon } from "./Icons";
 import { keyFileName } from "./KeyFile";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { NewPassphraseFields, useNewPassphrase } from "./NewPassphraseFields";
 import { PassphraseInput } from "./PassphraseInput";
+import { useReEntryMethod } from "./ReEntryMethod";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 
 type ErrorField = "current" | "next" | "keyFile" | null;
 
 
 /**
- * PUT /api/vault/master: current master (and key file), new master twice. Passwords do not
+ * PUT /api/vault/master: current master (and key file) or a passkey, new master twice; also sets the
+ * first master of a vault without one. Passwords do not
  * change. A vault's key file is kept (sent as the key file of the new master slot) unless the
  * user ticks "Remove the key file from this vault": it is never dropped because a field was empty.
  */
@@ -40,6 +43,8 @@ export function ChangeMasterForm({
   const passphrase = useNewPassphrase();
   const { first, second } = passphrase;
   const keyFile = useReEntryKeyFile();
+  const via = useReEntryMethod();
+  const hasMaster = info.slots.master;
   const [error, setError] = useState<{ field: ErrorField; message: string } | null>(null);
   const [busy, setBusyState] = useState(false);
   const [sending, setSending] = useState(false); // the request runs (not just the strength check)
@@ -57,8 +62,8 @@ export function ChangeMasterForm({
 
   const fail = (field: ErrorField, message: string) => {
     setError({ field, message });
-    const target = field === "current" ? current : field === "keyFile" ? keyFile.inputRef : first;
-    window.setTimeout(() => target.current?.focus(), 0);
+    const target = field === "current" ? current : field === "keyFile" ? keyFile.inputRef : field === null && via.passkey ? null : first;
+    if (target !== null) window.setTimeout(() => target.current?.focus(), 0);
   };
 
   const reportDirty = () => onDirtyChange?.([current, first, second].some((r) => (r.current?.value ?? "") !== ""));
@@ -73,7 +78,7 @@ export function ChangeMasterForm({
     const next = first.current?.value ?? "";
     setSameAsCurrent(cur !== "" && next !== "" && next.normalize("NFC") === cur.normalize("NFC"));
   };
-  const same = sameAsCurrent && !removeKeyFile;
+  const same = !via.passkey && sameAsCurrent && !removeKeyFile;
 
   const update = () => {
     if (error?.field === "next") setError(null);
@@ -98,7 +103,7 @@ export function ChangeMasterForm({
     e.preventDefault();
     if (submitting.current) return; // no second submit while the first is checked or sent
     const cur = current.current?.value ?? "";
-    if (cur === "") return fail("current", t("auth.change.enterCurrent"));
+    if (!via.passkey && cur === "") return fail("current", t("auth.change.enterCurrent"));
     submitting.current = true;
     setBusy(true); // before awaiting the check: the fields cannot change meanwhile
     const stop = (field: ErrorField, message: string) => {
@@ -111,12 +116,12 @@ export function ChangeMasterForm({
     const next = checked.passphrase; // exactly the value that was checked is sent
     // Same rule as the server (SAME_MASTER): equal after the NFC normalisation the key derivation
     // applies, and the key file stays.
-    if (next.normalize("NFC") === cur.normalize("NFC") && !(hasKeyFile && removeKeyFile)) return stop("next", sameMasterMessage);
+    if (!via.passkey && next.normalize("NFC") === cur.normalize("NFC") && !(hasKeyFile && removeKeyFile)) return stop("next", sameMasterMessage);
 
     setError(null);
     let bytes: Uint8Array | null = null;
     try {
-      const read = await keyFile.read();
+      const read = via.passkey && removeKeyFile ? ({ ok: true, bytes: null } as const) : await keyFile.read();
       if (!read.ok) return stop("keyFile", read.message);
       bytes = read.bytes;
       // The key file of the new master slot: the vault's own, named explicitly, unless removed.
@@ -131,14 +136,16 @@ export function ChangeMasterForm({
       // The inputs keep their values while the request runs (they are disabled), so that a
       // failure clears only the field that was wrong.
       setSending(true);
-      const leakCheck = await api.setMaster({ master: cur, keyFile: bytes }, choice, next);
+      const reEntry: ReEntry = via.passkey ? await via.ask() : { master: cur, keyFile: bytes };
+      const leakCheck = await api.setMaster(reEntry, choice, next);
+      if (!hasMaster) await refreshInfo();
       submitting.current = false;
       clearAll();
       if (hasKeyFile && removeKeyFile) {
         await refreshInfo();
         notify(t("auth.change.doneKeyFileRemoved"), "success");
       } else {
-        notify(t("auth.change.done"), "success");
+        notify(t(hasMaster ? "auth.change.done" : "passkey.master.wasSet"), "success");
       }
       const notice = leakCheckNotice(leakCheck);
       if (notice !== null) notify(notice, "info");
@@ -159,7 +166,8 @@ export function ChangeMasterForm({
         // The fields keep their values; the dialog shows the vault as read-only.
         fail(null, err.message);
         void refreshInfo();
-      } else if (err instanceof ApiError && err.kind === "invalid") fail("next", err.message);
+      } else if (err instanceof PasskeyError || hasReason(err, "WRONG_PASSKEY")) fail(null, (err as ApiError).message);
+      else if (err instanceof ApiError && err.kind === "invalid") fail("next", err.message);
       else {
         clearAll();
         handleError(err);
@@ -171,20 +179,25 @@ export function ChangeMasterForm({
 
   return (
     <form onSubmit={(e) => void submit(e)} noValidate aria-busy={busy}>
-      <p className="small muted dialog-lead">{t("auth.change.lead")}</p>
-      <PassphraseInput
-        label={t("auth.master.currentLabel")}
-        inputRef={current}
-        disabled={busy}
-        autoFocus
-        invalid={error?.field === "current"}
-        onInput={() => {
-          if (error?.field === "current") setError(null);
-          compareWithCurrent();
-          reportDirty();
-        }}
-      />
-      {keyFile.needed ? (
+      <p className="small muted dialog-lead">
+        {t(!hasMaster ? "passkey.master.setLead" : via.passkey ? "passkey.master.changeLead" : "auth.change.lead")}
+      </p>
+      {via.choice}
+      {via.passkey ? null : (
+        <PassphraseInput
+          label={t("auth.master.currentLabel")}
+          inputRef={current}
+          disabled={busy}
+          autoFocus
+          invalid={error?.field === "current"}
+          onInput={() => {
+            if (error?.field === "current") setError(null);
+            compareWithCurrent();
+            reportDirty();
+          }}
+        />
+      )}
+      {keyFile.needed && !(via.passkey && removeKeyFile) ? (
         <KeyFilePicker
           inputRef={keyFile.inputRef}
           disabled={busy}
@@ -259,7 +272,7 @@ export function ChangeMasterForm({
           {...ro.a11y}
         >
           {sending ? <span className="spinner" aria-hidden="true" /> : null}
-          {sending ? t("auth.change.changing") : t("auth.change.submit")}
+          {sending ? t("auth.change.changing") : t(hasMaster ? "auth.change.submit" : "passkey.master.set")}
         </button>
       </div>
     </form>

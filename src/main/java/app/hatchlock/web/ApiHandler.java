@@ -265,8 +265,8 @@ final class ApiHandler implements HttpHandler {
     record PasskeyOptionsDto(String challenge, String rpId, List<PasskeyCredentialDto> credentials) {
     }
 
-    /** Credential id and PRF salt, base64url; the transports only while unlocked. */
-    record PasskeyCredentialDto(String id, String prfSalt, List<String> transports) {
+    /** The slot (as in GET /api/slots), credential id and PRF salt, base64url; the transports only while unlocked. */
+    record PasskeyCredentialDto(String slot, String id, String prfSalt, List<String> transports) {
     }
 
     /** What the browser needs to create a passkey (docs/API.md, POST /api/slots/passkey/options). */
@@ -1162,7 +1162,7 @@ final class ApiHandler implements HttpHandler {
      */
     private void passkeyOptions(HttpExchange exchange) throws IOException {
         List<PasskeyCredentialDto> credentials = vault.passkeys().stream()
-                .map(p -> new PasskeyCredentialDto(base64(p.credentialId()), base64(p.prfSalt()), p.transports())).toList();
+                .map(p -> new PasskeyCredentialDto(p.slotId(), base64(p.credentialId()), base64(p.prfSalt()), p.transports())).toList();
         if (credentials.isEmpty()) {
             throw new RefusedException(Code.NO_PASSKEY, "This vault has no passkey"); // never an open question to the browser
         }

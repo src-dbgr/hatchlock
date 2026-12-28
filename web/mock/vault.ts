@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { parseCsv } from "./csv.ts";
 import { entropyBits } from "./entropy.ts";
 import { HttpError } from "./errors.ts";
@@ -312,6 +312,30 @@ export function mockDevice(id: string, values: Partial<MockSlot> = {}): MockSlot
   };
 }
 
+/** A passkey slot of the mock: like the server it keeps no secret of it (here a hash of the PRF output). */
+export interface MockPasskey {
+  id: string;
+  label: string;
+  created: string;
+  credentialId: Buffer;
+  prfSalt: Buffer;
+  transports: string[];
+  prfHash: string;
+}
+
+/** A passkey assertion as read from a request (docs/API.md "Passkey assertion"). */
+export interface MockAssertion {
+  credentialId: Buffer;
+  authenticatorData: Buffer;
+  clientDataJSON: Buffer;
+  prf: Buffer;
+}
+
+/** What `readReEntry` hands on as the master passphrase once a passkey confirmed the request. */
+export const PASSKEY_CONFIRMED = "\0confirmed with a passkey";
+
+const sha256 = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
+
 export class MockVault {
   state: "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW" | "RECOVERING" = "UNINITIALIZED";
   /** The vault's recovery code (canonical text), its number and date; null before the vault exists. */
@@ -446,7 +470,7 @@ export class MockVault {
     if (this.state === "UNINITIALIZED") return this.offer("CREATE", 1);
     this.requireUnlocked();
     this.requireWritable();
-    if (reEntry === null) throw new HttpError(400, "A new recovery code replaces the current one: confirm it with your master passphrase.", "RE_ENTRY_REQUIRED");
+    if (reEntry === null) throw new HttpError(400, "A new recovery code replaces the current one: confirm it with your master passphrase or a passkey.", "RE_ENTRY_REQUIRED", { purpose: "recoveryCode" });
     this.checkCredentials(reEntry.master, reEntry.keyFile);
     return this.offer("REGENERATE", (this.recovery?.sequence ?? 0) + 1);
   }
@@ -484,6 +508,7 @@ export class MockVault {
       throw new HttpError(401, "This recovery code does not open this vault. If you have several sheets, use the newest one.", "WRONG_RECOVERY_CODE");
     }
     this.state = "RECOVERING";
+    this.passkeyTested = false;
     return this.offer("RECOVER", this.recovery.sequence + 1);
   }
 
@@ -497,6 +522,150 @@ export class MockVault {
     this.recovery = { code: pending.code, sequence: pending.sequence, created: new Date().toISOString() };
     this.pending = null;
     this.state = "UNLOCKED";
+  }
+
+  /** POST /api/recover/finish without a master: after a passkey passed a test in this flow. */
+  recoverFinishWithoutMaster(first: string, second: string): void {
+    if (this.state !== "RECOVERING") throw new HttpError(409, "The vault is not being recovered");
+    if (!this.passkeyTested) throw passkeyProofRequired();
+    const pending = this.confirmed(first, second, "RECOVER");
+    this.master = null;
+    this.keyFile = null;
+    this.recovery = { code: pending.code, sequence: pending.sequence, created: new Date().toISOString() };
+    this.pending = null;
+    this.state = "UNLOCKED";
+  }
+
+  // ---- passkeys (docs/API.md "Passkeys") ----
+
+  passkeys: MockPasskey[] = [];
+  private challenges: { value: string; purpose: "ASSERT" | "ENROL" }[] = [];
+  private passkeyOffer: { prfSalt: Buffer; label: string } | null = null;
+  private passkeyTested = false;
+
+  private challenge(purpose: "ASSERT" | "ENROL"): string {
+    const value = randomBytes(32).toString("base64url");
+    this.challenges.push({ value, purpose });
+    return value;
+  }
+
+  /** The checks of the server but the origin (the dev server and the tests have their own). */
+  private checkAssertion(a: MockAssertion, purpose: "ASSERT" | "ENROL"): void {
+    const failed = (what: string) => new HttpError(400, "The answer of the passkey is not accepted", "PASSKEY_CHECK_FAILED", { what });
+    let client: { type?: unknown; challenge?: unknown; crossOrigin?: unknown };
+    try {
+      client = JSON.parse(a.clientDataJSON.toString("utf8")) as typeof client;
+    } catch {
+      throw failed("malformed");
+    }
+    const index = this.challenges.findIndex((c) => c.value === client.challenge);
+    const [open] = index < 0 ? [] : this.challenges.splice(index, 1);
+    if (open === undefined || open.purpose !== purpose) throw failed("challenge");
+    if (client.type !== "webauthn.get") throw failed("type");
+    if (client.crossOrigin === true) throw failed("crossOrigin");
+    if (a.authenticatorData.length < 37) throw failed("malformed");
+    if (a.authenticatorData.subarray(0, 32).toString("hex") !== sha256(Buffer.from("localhost"))) throw failed("rpId");
+    if ((a.authenticatorData[32]! & 1) === 0) throw failed("userPresence");
+    if ((a.authenticatorData[32]! & 4) === 0) throw failed("userVerification");
+    if (a.prf.length !== 32) throw new HttpError(400, "This passkey provider does not support unlocking (it returned no PRF output)", "PASSKEY_NO_PRF");
+  }
+
+  /** The slot this assertion opens; 401 WRONG_PASSKEY. */
+  openPasskey(a: MockAssertion): MockPasskey {
+    if (this.state === "TOO_NEW") throw this.tooNewError();
+    if (this.state === "UNINITIALIZED") throw new HttpError(409, "The vault does not exist yet", "NO_VAULT");
+    this.checkAssertion(a, "ASSERT");
+    const slot = this.passkeys.find((p) => p.credentialId.equals(a.credentialId) && p.prfHash === sha256(a.prf));
+    if (slot === undefined) throw new HttpError(401, "This passkey did not open the vault on this device", "WRONG_PASSKEY");
+    return slot;
+  }
+
+  /** POST /api/passkey/options */
+  passkeyOptions() {
+    if (this.state === "TOO_NEW") throw this.tooNewError();
+    if (this.passkeys.length === 0) throw new HttpError(409, "This vault has no passkey", "NO_PASSKEY");
+    return {
+      challenge: this.challenge("ASSERT"),
+      rpId: "localhost",
+      credentials: this.passkeys.map((p) => ({
+        slot: p.id,
+        id: p.credentialId.toString("base64url"),
+        prfSalt: p.prfSalt.toString("base64url"),
+        transports: this.state === "LOCKED" ? [] : p.transports,
+      })),
+    };
+  }
+
+  /** POST /api/unlock/passkey */
+  unlockWithPasskey(a: MockAssertion): void {
+    this.openPasskey(a);
+    this.state = "UNLOCKED";
+  }
+
+  /** POST /api/slots/passkey/options */
+  offerPasskey(keyFile: string, master: string, label: string) {
+    this.requireUnlocked();
+    this.requireWritable();
+    if (label.trim().length > 64 || /[\p{Cc}\p{Cf}]/u.test(label)) {
+      throw new HttpError(400, "The name of a passkey has at most 64 characters and no invisible ones", "PASSKEY_NAME_INVALID", { max: 64 });
+    }
+    if (this.passkeys.length >= 16) throw new HttpError(409, "A vault has at most 16 passkeys", "SLOT_POLICY", { problem: "tooMany" });
+    this.checkCredentials(master, keyFile);
+    this.passkeyOffer = { prfSalt: randomBytes(32), label: label.trim() };
+    return {
+      challenge: this.challenge("ENROL"),
+      rpId: "localhost",
+      userId: randomBytes(16).toString("base64url"),
+      prfSalt: this.passkeyOffer.prfSalt.toString("base64url"),
+      existing: this.passkeys.map((p) => p.credentialId.toString("base64url")),
+    };
+  }
+
+  /** POST /api/slots/passkey */
+  addPasskey(a: MockAssertion, transports: string[]): MockSlot {
+    this.requireUnlocked();
+    this.requireWritable();
+    this.checkAssertion(a, "ENROL");
+    if (this.passkeyOffer === null) throw new HttpError(409, "This passkey setup is no longer valid.", "PASSKEY_EXPIRED");
+    if (this.passkeys.some((p) => p.credentialId.equals(a.credentialId))) {
+      throw new HttpError(409, "This passkey opens the vault already. Nothing was changed.", "PASSKEY_EXISTS");
+    }
+    const passkey: MockPasskey = {
+      id: randomBytes(16).toString("hex"),
+      created: new Date().toISOString(),
+      credentialId: Buffer.from(a.credentialId),
+      prfHash: sha256(a.prf),
+      transports,
+      ...this.passkeyOffer,
+    };
+    this.passkeyOffer = null;
+    this.passkeys.push(passkey);
+    return passkeySlot(passkey);
+  }
+
+  /** POST /api/slots/passkey/test */
+  testPasskey(a: MockAssertion): MockSlot {
+    if (this.state !== "RECOVERING") this.requireUnlocked();
+    const slot = this.openPasskey(a);
+    this.passkeyTested = this.state === "RECOVERING";
+    return passkeySlot(slot);
+  }
+
+  /** Tests: the vault has no master passphrase, whatever its state. */
+  removeMasterForTest(): void {
+    this.master = null;
+    this.keyFile = null;
+  }
+
+  /** POST /api/vault/master/remove: `proof` is the slot of the passkey that confirmed it, null for the master. */
+  removeMaster(proof: string | null): void {
+    this.requireUnlocked();
+    this.requireWritable();
+    if (this.master === null) throw new HttpError(409, "This vault has no master passphrase.", "NO_MASTER");
+    if (this.passkeys.length === 0) throw slotPolicyNoMaster();
+    if (proof === null) throw passkeyProofRequired();
+    this.master = null;
+    this.keyFile = null;
   }
 
   requireUnlocked(): void {
@@ -593,6 +762,8 @@ export class MockVault {
 
   /** Key file and master check shared by unlock, master change and import-with-master. */
   private checkCredentials(master: string, keyFileFromRequest: string | null): void {
+    if (master === PASSKEY_CONFIRMED) return; // the passkey was checked when the request was read
+    if (this.master === null) throw new HttpError(409, "This vault has no master passphrase.", "NO_MASTER");
     if (keyFileFromRequest !== null) {
       const keyFile = keyFileFromRequest !== "" ? keyFileFromRequest : (this.preloadedKeyFile ?? "");
       if (this.keyFile !== null) {
@@ -654,17 +825,24 @@ export class MockVault {
 
   // ---- re-key and rotation (concept unlock-and-recovery 9; docs/API.md "Re-key and rotation") ----
 
-  /** Passkey slots (only counted) and device slots (GET /api/slots); tests set them. */
-  private passkeyCount = 0;
+  /** Device slots (GET /api/slots); tests set them. */
   deviceSlots: MockSlot[] = [];
 
-  /** Passkey and device slots (tests: a re-key must have consent to remove them); setting it makes generic devices. */
+  /** Passkey and device slots (tests: a re-key must have consent to remove them); setting it makes generic ones. */
   get otherSlots(): { passkeys: number; devices: number } {
-    return { passkeys: this.passkeyCount, devices: this.deviceSlots.length };
+    return { passkeys: this.passkeys.length, devices: this.deviceSlots.length };
   }
 
   set otherSlots(value: { passkeys: number; devices: number }) {
-    this.passkeyCount = value.passkeys;
+    this.passkeys = Array.from({ length: value.passkeys }, (_, i) => ({
+      id: `b${String(i).padStart(31, "0")}`,
+      label: `Passkey ${i + 1}`,
+      created: "2026-12-01T09:00:00Z",
+      credentialId: randomBytes(16),
+      prfSalt: randomBytes(32),
+      transports: [],
+      prfHash: "",
+    }));
     this.deviceSlots = Array.from({ length: value.devices }, (_, i) =>
       mockDevice(`d${String(i).padStart(31, "0")}`, { label: `iPhone ${i + 1}`, platform: "iOS", protection: "biometry", model: "iPhone" }),
     );
@@ -680,18 +858,16 @@ export class MockVault {
       platform: null, protection: null, protectionUnknown: false, model: null, modelUnknown: false,
       construction: null, constructionUnknown: false, removable: false,
     });
-    const passkeys = Array.from({ length: this.passkeyCount }, (_, i) =>
-      ({ ...fixed(`b${String(i).padStart(31, "0")}`, "passkey", 2, null), label: `Passkey ${i + 1}` }));
     return [
       ...(this.master !== null ? [fixed("a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "master", 1, null)] : []),
-      ...passkeys,
+      ...this.passkeys.map(passkeySlot),
       ...(this.recovery !== null ? [fixed("c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3", "recovery", 3, this.recovery.created)] : []),
       ...this.deviceSlots,
     ];
   }
 
-  /** POST /api/slots/remove: device slots of this version only, after the re-entry. */
-  removeDeviceSlot(keyFile: string, master: string, id: string): MockSlot {
+  /** POST /api/slots/remove: passkeys and device slots of this version, after the re-entry; `proof` as for removeMaster. */
+  removeSlot(keyFile: string, master: string, id: string, proof: string | null): MockSlot {
     this.requireUnlocked();
     const slot = this.slotList().find((s) => s.id === id.toLowerCase());
     if (slot === undefined) {
@@ -701,7 +877,12 @@ export class MockVault {
       throw new HttpError(409, "This slot is not removed here. Nothing was changed.", "SLOT_NOT_REMOVABLE", { kind: slot.newer ? "newer" : slot.kind });
     }
     this.requireWritable();
+    if (slot.kind === "passkey" && this.master === null) {
+      if (this.passkeys.length === 1) throw slotPolicyNoMaster();
+      if (proof === slot.id) throw passkeyProofRequired();
+    }
     this.checkCredentials(master, keyFile);
+    this.passkeys = this.passkeys.filter((p) => p.id !== slot.id);
     this.deviceSlots = this.deviceSlots.filter((s) => s.id !== slot.id);
     return slot;
   }
@@ -838,6 +1019,7 @@ export class MockVault {
   }
 
   lock(): void {
+    this.passkeyOffer = null;
     if (this.state === "UNLOCKED" || this.state === "RECOVERING") this.state = "LOCKED"; // RECOVERING: abandoned
     this.repromptUntil = 0;
     this.pending = null;
@@ -1410,7 +1592,8 @@ export class MockVault {
     this.requireUnlocked();
     this.requireWritable();
     const { f, token } = this.parseToken(body);
-    this.checkCredentials(master, keyFile);
+    if (master === PASSKEY_CONFIRMED) throw new HttpError(400, "This action needs the master passphrase", "MASTER_RE_ENTRY_ONLY");
+    if (this.master !== null) this.checkCredentials(master, keyFile);
     this.knownTokens.add(token);
     return this.store(f, { kind: "GENERATED", token, policy: { length: 32, classes: "luds" } });
   }
@@ -1726,3 +1909,17 @@ function derive(secret: string, token: string, policy: Policy): string {
     if (ok) return out;
   }
 }
+
+function passkeySlot(p: MockPasskey): MockSlot {
+  return {
+    id: p.id, shortId: p.id.slice(0, 8), kind: "passkey", kindCode: 2, newer: false, label: p.label, created: p.created,
+    platform: null, protection: null, protectionUnknown: false, model: null, modelUnknown: false,
+    construction: null, constructionUnknown: false, removable: true,
+  };
+}
+
+const passkeyProofRequired = (): HttpError =>
+  new HttpError(409, "Without a master passphrase, confirm with a passkey that stays. Nothing was changed.", "PASSKEY_PROOF_REQUIRED");
+
+const slotPolicyNoMaster = (): HttpError =>
+  new HttpError(409, "The vault needs a master passphrase or a passkey besides its recovery code", "SLOT_POLICY", { problem: "noMaster" });

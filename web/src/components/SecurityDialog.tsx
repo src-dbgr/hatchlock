@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { KeyFileChoice, RecoveryOffer, SlotInfo } from "../api/types";
+import type { KeyFileChoice, PasskeyOffer, RecoveryOffer, ReEntry, SlotInfo } from "../api/types";
 import { useApp } from "../context";
 import { formatDate } from "../lib/format";
+import { askPasskey, confirmPasskey, createPasskey, passkeysSupported, PasskeyError, type CreatedPasskey } from "../lib/passkey";
 import { printable } from "../lib/text";
 import { useI18n } from "../i18n";
 import { RecoveryCodeSteps } from "./RecoveryCode";
@@ -14,20 +15,35 @@ import { AlertIcon, KeyIcon, ShieldIcon } from "./Icons";
 import { KeyFileExplainer, keyFileName, KeyFileSetup } from "./KeyFile";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { OldCopies } from "./OldCopies";
+import { TextField } from "./Field";
 import { PassphraseInput } from "./PassphraseInput";
+import { useReEntryMethod } from "./ReEntryMethod";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 
 /** At most this many code points of a device label and model are shown (the server cuts a model at 64 code units). */
 const MAX_LABEL = 64;
 const MAX_MODEL = 64;
 
-type Mode = "status" | "add" | "remove" | "master" | "changed" | "recovery" | "removeDevice" | "deviceRemoved";
+type Mode =
+  | "status"
+  | "add"
+  | "remove"
+  | "master"
+  | "changed"
+  | "recovery"
+  | "removeDevice"
+  | "deviceRemoved"
+  | "addPasskey"
+  | "createPasskey"
+  | "removeMaster";
 
 /**
  * Shows whether the vault uses a key file; adds, replaces or removes it; changes the
  * master passphrase. Every change writes a new master slot (PUT /api/vault/master) and needs
  * the current master and key file (docs/API.md), so that nobody at an unlocked, unattended
  * screen can change how the vault is opened. On a read-only vault the actions are disabled.
+ * Adds, tests and removes passkeys and removes the master passphrase (docs/API.md "Passkeys"); where the
+ * current master itself is not needed, a passkey confirms as well.
  * Lists the devices that open the vault with Touch ID or Face ID (GET /api/slots) and removes one
  * (POST /api/slots/remove) with the master, saying that copies made before still open with it.
  */
@@ -70,13 +86,24 @@ export function SecurityDialog({
   };
 
   const keyFile = useReEntryKeyFile();
+  const via = useReEntryMethod();
+  const hasMaster = info.slots.master;
 
-  // Device slots of the native apps: loaded for the status view when the vault has any (or slots of a newer version).
+  // Adding a passkey: what the server offered, and the passkey the browser created but nobody confirmed yet.
+  const [passkeyOffer, setPasskeyOffer] = useState<PasskeyOffer | null>(null);
+  const [created, setCreated] = useState<CreatedPasskey | null>(null);
+  const [passkeyName, setPasskeyName] = useState("");
+  /** The passkey being tested (its slot id). */
+  const [testing, setTesting] = useState<string | null>(null);
+
+  // Passkeys, and device slots of the native apps: loaded for the status view when the vault has any (or slots of a
+  // newer version).
   const [slotList, setSlotList] = useState<SlotInfo[] | "error" | null>(null);
   const [device, setDevice] = useState<SlotInfo | null>(null);
   const hasDevices = info.slots.devices > 0 || info.slots.unknown > 0;
+  const hasList = hasDevices || info.slots.passkeys > 0;
   useEffect(() => {
-    if (mode !== "status" || !hasDevices) return;
+    if (mode !== "status" || !hasList) return;
     let current = true;
     api.slots().then(
       (list) => {
@@ -89,11 +116,15 @@ export function SecurityDialog({
     return () => {
       current = false;
     };
-  }, [mode, hasDevices]);
+  }, [mode, hasList, info.slots.passkeys]);
 
   /** Label and model come from another app: shown without control or formatting characters, long ones cut. */
   const deviceName = (slot: SlotInfo): string =>
-    slot.label !== "" ? printable(slot.label, MAX_LABEL) : t("security.devices.unnamed", { platform: slot.platform ?? "" });
+    slot.label !== ""
+      ? printable(slot.label, MAX_LABEL)
+      : slot.kind === "passkey"
+        ? t("passkey.unnamed")
+        : t("security.devices.unnamed", { platform: slot.platform ?? "" });
   const deviceDetails = (slot: SlotInfo): string =>
     [
       slot.platform,
@@ -205,11 +236,13 @@ export function SecurityDialog({
     }
   };
 
-  /** Mode "recovery": the re-entry (current master and key file) gets a new code to show. */
-  const newCode = async (e: FormEvent) => {
-    e.preventDefault();
+  /**
+   * Runs `action` with the re-entry the user chose: a passkey, or the typed master and key file. Its refusals are shown
+   * inline; `known` may take one of its own first.
+   */
+  const withReEntry = async (action: (reEntry: ReEntry) => Promise<void>, known?: (err: unknown) => boolean) => {
     if (busy) return;
-    if ((masterRef.current?.value ?? "") === "") {
+    if (!via.passkey && (masterRef.current?.value ?? "") === "") {
       fail("master", t("security.error.enterCurrentMaster"));
       return;
     }
@@ -217,19 +250,25 @@ export function SecurityDialog({
     setError(null);
     let current: Uint8Array | null = null;
     try {
-      const read = await keyFile.read();
-      if (!read.ok) {
-        setBusy(false);
-        fail("keyFile", read.message);
-        return;
+      let reEntry: ReEntry;
+      if (via.passkey) {
+        reEntry = await via.ask();
+      } else {
+        const read = await keyFile.read();
+        if (!read.ok) {
+          setBusy(false);
+          fail("keyFile", read.message);
+          return;
+        }
+        current = read.bytes;
+        const master = takeMaster();
+        if (master === null) {
+          setBusy(false);
+          return;
+        }
+        reEntry = { master, keyFile: current };
       }
-      current = read.bytes;
-      const master = takeMaster();
-      if (master === null) {
-        setBusy(false);
-        return;
-      }
-      setOffer(await api.newRecoveryCode({ master, keyFile: current }));
+      await action(reEntry);
       setBusy(false);
     } catch (err) {
       setBusy(false);
@@ -241,6 +280,8 @@ export function SecurityDialog({
       } else if (isReadOnlyRefusal(err)) {
         fail(null, err.message);
         await refreshInfo();
+      } else if (known?.(err)) {
+        // shown by the caller
       } else if (err instanceof ApiError && err.kind === "invalid") fail(null, err.message);
       else handleError(err);
     } finally {
@@ -248,53 +289,108 @@ export function SecurityDialog({
     }
   };
 
-  /** Mode "removeDevice": the re-entry removes the chosen device slot; then the re-key is offered. */
-  const removeDevice = async (e: FormEvent) => {
+  /** Mode "recovery": the re-entry gets a new code to show. */
+  const newCode = (e: FormEvent) => {
     e.preventDefault();
-    if (busy || device === null) return;
-    if ((masterRef.current?.value ?? "") === "") {
-      fail("master", t("security.error.enterCurrentMaster"));
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    let current: Uint8Array | null = null;
-    try {
-      const read = await keyFile.read();
-      if (!read.ok) {
-        setBusy(false);
-        fail("keyFile", read.message);
-        return;
-      }
-      current = read.bytes;
-      const master = takeMaster();
-      if (master === null) {
-        setBusy(false);
-        return;
-      }
-      await api.removeDeviceSlot({ master, keyFile: current }, device.id);
-      await refreshInfo();
-      notify(t("security.notify.deviceRemoved", { label: deviceName(device) }), "success");
-      setBusy(false);
-      setSlotList(null);
-      go("deviceRemoved");
-    } catch (err) {
-      setBusy(false);
-      const failure = unlockFailure(err);
-      if (failure === "wrongMaster") fail("master", t("security.error.wrongMaster"));
-      else if (failure !== null) {
-        keyFile.force();
-        fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
-      } else if (isReadOnlyRefusal(err)) {
-        fail(null, err.message);
+    void withReEntry(async (reEntry) => setOffer(await api.newRecoveryCode(reEntry)));
+  };
+
+  /** Mode "removeDevice": the re-entry removes the chosen passkey or device slot; then the re-key is offered. */
+  const removeDevice = (e: FormEvent) => {
+    e.preventDefault();
+    if (device === null) return;
+    const label = deviceName(device);
+    void withReEntry(
+      async (reEntry) => {
+        await api.removeSlot(reEntry, device.id);
         await refreshInfo();
-      } else if (hasReason(err, "SLOT_NOT_FOUND") || hasReason(err, "SLOT_NOT_REMOVABLE")) {
+        notify(t(device.kind === "passkey" ? "passkey.notify.removed" : "security.notify.deviceRemoved", { label }), "success");
+        setSlotList(null);
+        go("deviceRemoved");
+      },
+      (err) => {
+        if (!hasReason(err, "SLOT_NOT_FOUND") && !hasReason(err, "SLOT_NOT_REMOVABLE")) return false;
         fail(null, (err as ApiError).message);
         setSlotList(null);
-      } else if (err instanceof ApiError && err.kind === "invalid") fail(null, err.message);
+        return true;
+      },
+    );
+  };
+
+  /** Mode "addPasskey": the re-entry and the name get what the browser needs to create a passkey. */
+  const offerPasskey = (e: FormEvent) => {
+    e.preventDefault();
+    void withReEntry(async (reEntry) => {
+      const next = await api.offerPasskey(reEntry, passkeyName);
+      setCreated(null);
+      setPasskeyOffer(next);
+      go("createPasskey");
+    });
+  };
+
+  /**
+   * Mode "createPasskey", after a click of its own, as some browsers ask for a passkey only then: creates the passkey
+   * and asks for it once, as an unlock will; that answer makes the slot. Asked again if only the second step failed.
+   */
+  const addPasskey = async () => {
+    if (busy || passkeyOffer === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const passkey = created ?? (await createPasskey(passkeyOffer, info.vault.name));
+      setCreated(passkey);
+      const slot = await api.addPasskey(await confirmPasskey(passkeyOffer, passkey), passkey.transports);
+      notify(t("passkey.notify.added", { label: deviceName(slot) }), "success");
+      setPasskeyOffer(null);
+      setCreated(null);
+      setPasskeyName("");
+      setSlotList(null);
+      await refreshInfo();
+      go("status");
+    } catch (err) {
+      if (isReadOnlyRefusal(err)) void refreshInfo();
+      if (err instanceof PasskeyError ? err.problem !== "cancelled" : true) {
+        // this passkey cannot be added: the next try starts over, with a new offer
+        setCreated(null);
+        setPasskeyOffer(null);
+        go("addPasskey");
+      }
+      if (err instanceof ApiError && err.kind === "invalid") fail(null, err.message);
       else handleError(err);
     } finally {
-      current?.fill(0);
+      setBusy(false);
+    }
+  };
+
+  const testPasskey = async (slot: SlotInfo) => {
+    if (testing !== null) return;
+    setTesting(slot.id);
+    try {
+      const opened = await api.testPasskey(await askPasskey(slot.id));
+      notify(t("passkey.notify.tested", { label: deviceName(opened) }), "success");
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setTesting(null);
+    }
+  };
+
+  /** Mode "removeMaster": always confirmed with a passkey, which proves that one still opens the vault. */
+  const removeMaster = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.removeMaster({ passkey: await askPasskey() });
+      await refreshInfo();
+      notify(t("passkey.master.removed"), "success");
+      await finish();
+    } catch (err) {
+      setBusy(false);
+      if (isReadOnlyRefusal(err)) void refreshInfo();
+      if (err instanceof ApiError && err.kind === "invalid") fail(null, err.message);
+      else handleError(err);
     }
   };
 
@@ -344,23 +440,28 @@ export function SecurityDialog({
       : mode === "remove"
         ? t("security.title.removeKeyFile")
         : mode === "master"
-          ? t("security.action.changeMaster")
+          ? t(hasMaster ? "security.action.changeMaster" : "passkey.master.set")
           : mode === "changed"
             ? t("security.title.copies")
             : mode === "recovery"
               ? t("security.title.newRecoveryCode")
               : mode === "removeDevice"
-                ? t("security.title.removeDevice")
+                ? t(device?.kind === "passkey" ? "passkey.remove.title" : "security.title.removeDevice")
                 : mode === "deviceRemoved"
-                  ? t("security.title.deviceRemoved")
-                  : t("security.title");
+                  ? t(device?.kind === "passkey" ? "passkey.removed.title" : "security.title.deviceRemoved")
+                  : mode === "addPasskey" || mode === "createPasskey"
+                    ? t("passkey.add.title")
+                    : mode === "removeMaster"
+                      ? t("passkey.master.removeTitle")
+                      : t("security.title");
 
   // In "add" a new key file was already generated and offered as a download: closing throws it away.
   // A new recovery code shown and not saved yet is thrown away too (the current one stays valid).
   const dirty =
     mode === "add" || ((mode === "remove" || mode === "recovery" || mode === "removeDevice") && masterFilled)
     || (mode === "master" && masterDirty)
-    || (mode === "recovery" && offer !== null);
+    || (mode === "recovery" && offer !== null)
+    || (mode === "addPasskey" && (masterFilled || passkeyName !== "")) || mode === "createPasskey";
 
   const masterField = (
     <PassphraseInput
@@ -390,6 +491,22 @@ export function SecurityDialog({
     />
   ) : null;
 
+  /** The fields of a re-entry that a passkey can give as well. */
+  const reEntryFields = (
+    <>
+      {via.choice}
+      {via.passkey ? null : (
+        <>
+          {masterField}
+          {currentKeyFileField}
+        </>
+      )}
+    </>
+  );
+
+  const canUsePasskeys = passkeysSupported();
+  const passkeySlots = Array.isArray(slotList) ? slotList.filter((slot) => slot.kind === "passkey" && !slot.newer) : [];
+
   const readOnly = info.readOnly !== null;
   const readOnlyTitle = writeTitle(info);
   const ro = useReadOnlyControl();
@@ -401,43 +518,45 @@ export function SecurityDialog({
   ) : null;
 
   return (
-    <Dialog title={title} onClose={onClose} busy={busy} dirty={dirty} tone={mode === "remove" || mode === "removeDevice" ? "danger" : "default"} viewKey={mode}>
+    <Dialog title={title} onClose={onClose} busy={busy} dirty={dirty} tone={mode === "remove" || mode === "removeDevice" || mode === "removeMaster" ? "danger" : "default"} viewKey={mode}>
       {ro.reason}
       {mode === "status" ? (
         <>
           <div className={`security-status${protectedByKey ? " is-on" : ""}`}>
             <ShieldIcon />
             <div>
-              <strong>{protectedByKey ? t("security.status.keyFile") : t("security.status.masterOnly")}</strong>
+              <strong>
+                {t(!hasMaster ? "passkey.status.title" : protectedByKey ? "security.status.keyFile" : "security.status.masterOnly")}
+              </strong>
               <p className="small muted">
-                {protectedByKey
-                  ? t("security.status.keyFileText")
-                  : t("security.status.masterOnlyText")}
+                {t(!hasMaster ? "passkey.status.text" : protectedByKey ? "security.status.keyFileText" : "security.status.masterOnlyText")}
               </p>
             </div>
           </div>
-          <KeyFileExplainer />
+          {hasMaster ? <KeyFileExplainer /> : null}
           {info.keyFile.preloaded ? (
             <p className="keyfile-note small">
               <ShieldIcon className="icon-inline" /> {t("security.status.preloaded")}
             </p>
           ) : null}
-          <div className="dialog-actions">
-            {protectedByKey ? (
-              <>
-                <button type="button" className="button button-danger-ghost" onClick={() => go("remove")} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
-                  {t("security.action.removeKeyFile")}
-                </button>
+          {hasMaster ? (
+            <div className="dialog-actions">
+              {protectedByKey ? (
+                <>
+                  <button type="button" className="button button-danger-ghost" onClick={() => go("remove")} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
+                    {t("security.action.removeKeyFile")}
+                  </button>
+                  <button type="button" className="button button-primary" onClick={() => go("add")} disabled={readOnly} {...ro.a11y} title={readOnlyTitle} data-autofocus>
+                    {t("security.action.replaceKeyFile")}
+                  </button>
+                </>
+              ) : (
                 <button type="button" className="button button-primary" onClick={() => go("add")} disabled={readOnly} {...ro.a11y} title={readOnlyTitle} data-autofocus>
-                  {t("security.action.replaceKeyFile")}
+                  {t("security.action.addKeyFile")}
                 </button>
-              </>
-            ) : (
-              <button type="button" className="button button-primary" onClick={() => go("add")} disabled={readOnly} {...ro.a11y} title={readOnlyTitle} data-autofocus>
-                {t("security.action.addKeyFile")}
-              </button>
-            )}
-          </div>
+              )}
+            </div>
+          ) : null}
           {readOnly ? (
             <p className="small muted" role="note">
               {t("security.status.readOnly")}
@@ -447,10 +566,79 @@ export function SecurityDialog({
             <h3>
               <KeyIcon className="icon-inline" /> {t("security.master.heading")}
             </h3>
-            <p className="small muted">{t("security.master.text")}</p>
+            <p className="small muted">{t(hasMaster ? "security.master.text" : "passkey.master.none")}</p>
             <div className="dialog-actions">
+              {hasMaster && info.slots.passkeys > 0 ? (
+                <button type="button" className="button button-danger-ghost" onClick={() => go("removeMaster")} disabled={readOnly || !canUsePasskeys} {...ro.a11y} title={readOnlyTitle}>
+                  {t("passkey.master.remove")}
+                </button>
+              ) : null}
               <button type="button" className="button" onClick={() => go("master")} disabled={readOnly} {...ro.a11y} title={readOnlyTitle}>
-                {t("security.action.changeMaster")}
+                {t(hasMaster ? "security.action.changeMaster" : "passkey.master.set")}
+              </button>
+            </div>
+          </div>
+          <div className="security-section">
+            <h3>
+              <KeyIcon className="icon-inline" /> {t("passkey.list.heading")}
+            </h3>
+            <p className="small muted">{t("passkey.list.text")}</p>
+            {info.slots.passkeys === 0 ? (
+              <p className="small muted">{t("passkey.list.none")}</p>
+            ) : slotList === null ? (
+              <p className="small muted" role="status">
+                {t("security.devices.loading")}
+              </p>
+            ) : slotList === "error" ? (
+              <p className="small" role="alert">
+                {t("security.devices.loadFailed")}
+              </p>
+            ) : (
+              <ul className="device-slots">
+                {passkeySlots.map((slot) => (
+                  <li key={slot.id}>
+                    <div>
+                      <strong>{deviceName(slot)}</strong>
+                      <div className="small muted">
+                        {[slot.created === null ? null : t("passkey.list.added", { date: formatDate(slot.created) }), t("security.devices.id", { id: slot.shortId })]
+                          .filter((part) => part !== null)
+                          .join(" · ")}
+                      </div>
+                    </div>
+                    <div className="dialog-actions">
+                      <button
+                        type="button"
+                        className="button button-sm"
+                        onClick={() => void testPasskey(slot)}
+                        disabled={testing !== null || !canUsePasskeys}
+                        aria-label={t("passkey.action.testLabel", { label: deviceName(slot) })}
+                      >
+                        {testing === slot.id ? <span className="spinner" aria-hidden="true" /> : null}
+                        {t("passkey.action.test")}
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-sm button-danger-ghost"
+                        onClick={() => {
+                          setDevice(slot);
+                          go("removeDevice");
+                        }}
+                        disabled={readOnly || !slot.removable || testing !== null}
+                        {...ro.a11y}
+                        title={readOnlyTitle}
+                        aria-label={t("passkey.action.removeLabel", { label: deviceName(slot) })}
+                      >
+                        {t("common.remove")}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {canUsePasskeys ? null : <p className="small muted">{t("passkey.list.unsupported")}</p>}
+            <div className="dialog-actions">
+              <button type="button" className="button" onClick={() => go("addPasskey")} disabled={readOnly || !canUsePasskeys || testing !== null} {...ro.a11y} title={readOnlyTitle}>
+                {t("passkey.action.add")}
               </button>
             </div>
           </div>
@@ -618,12 +806,11 @@ export function SecurityDialog({
       ) : null}
 
       {mode === "recovery" && offer === null ? (
-        <form onSubmit={(e) => void newCode(e)} noValidate className="form" aria-busy={busy}>
+        <form onSubmit={newCode} noValidate className="form" aria-busy={busy}>
           <p className="small muted dialog-lead">
             {t("security.recovery.lead")}
           </p>
-          {masterField}
-          {currentKeyFileField}
+          {reEntryFields}
           {errorLine}
           <div className="dialog-actions">
             <button type="button" className="button" onClick={() => go("status")} disabled={busy}>
@@ -649,15 +836,16 @@ export function SecurityDialog({
       ) : null}
 
       {mode === "removeDevice" && device !== null ? (
-        <form onSubmit={(e) => void removeDevice(e)} noValidate className="form" aria-busy={busy}>
+        <form onSubmit={removeDevice} noValidate className="form" aria-busy={busy}>
           <p className="small dialog-lead">
-            {t("security.device.lead", { label: deviceName(device), details: deviceDetails(device) })}
+            {device.kind === "passkey"
+              ? t("passkey.remove.lead", { label: deviceName(device) })
+              : t("security.device.lead", { label: deviceName(device), details: deviceDetails(device) })}
           </p>
           <p className="warning small">
-            <AlertIcon /> {t("security.device.warning")}
+            <AlertIcon /> {t(device.kind === "passkey" ? "passkey.remove.warning" : "security.device.warning")}
           </p>
-          {masterField}
-          {currentKeyFileField}
+          {reEntryFields}
           {errorLine}
           <div className="dialog-actions">
             <button type="button" className="button" onClick={() => go("status")} disabled={busy} data-autofocus>
@@ -665,7 +853,9 @@ export function SecurityDialog({
             </button>
             <button type="submit" className="button button-danger" disabled={busy || readOnly} title={readOnlyTitle} {...ro.a11y}>
               {busy ? <span className="spinner" aria-hidden="true" /> : null}
-              {busy ? t("security.action.removingDevice") : t("security.action.removeDevice")}
+              {device.kind === "passkey"
+                ? t(busy ? "passkey.remove.removing" : "passkey.remove.submit")
+                : t(busy ? "security.action.removingDevice" : "security.action.removeDevice")}
             </button>
           </div>
         </form>
@@ -673,8 +863,10 @@ export function SecurityDialog({
 
       {mode === "deviceRemoved" && device !== null ? (
         <>
-          <p className="small dialog-lead">{t("security.device.removed", { label: deviceName(device) })}</p>
-          <p className="small">{t("security.device.rekeyAdvice")}</p>
+          <p className="small dialog-lead">
+            {t(device.kind === "passkey" ? "passkey.removed.text" : "security.device.removed", { label: deviceName(device) })}
+          </p>
+          <p className="small">{t(device.kind === "passkey" ? "passkey.removed.rekeyAdvice" : "security.device.rekeyAdvice")}</p>
           <div className="dialog-actions">
             {onRekey !== undefined ? (
               <button type="button" className="button button-danger-ghost" onClick={onRekey}>
@@ -686,6 +878,71 @@ export function SecurityDialog({
             </button>
           </div>
         </>
+      ) : null}
+
+      {mode === "addPasskey" ? (
+        <form onSubmit={offerPasskey} noValidate className="form" aria-busy={busy}>
+          <p className="small muted dialog-lead">{t("passkey.add.lead")}</p>
+          <TextField
+            label={t("passkey.add.name")}
+            value={passkeyName}
+            onChange={setPasskeyName}
+            placeholder={t("passkey.add.namePlaceholder")}
+            hint={t("passkey.add.nameHint")}
+            maxLength={64}
+            autoFocus
+          />
+          {reEntryFields}
+          {errorLine}
+          <div className="dialog-actions">
+            <button type="button" className="button" onClick={() => go("status")} disabled={busy}>
+              {t("common.back")}
+            </button>
+            <button type="submit" className="button button-primary" disabled={busy || readOnly} title={readOnlyTitle} {...ro.a11y}>
+              {busy ? <span className="spinner" aria-hidden="true" /> : null}
+              {busy ? t("passkey.add.checking") : t("passkey.add.next")}
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      {mode === "createPasskey" ? (
+        <>
+          <p className="dialog-lead">{t(created === null ? "passkey.create.lead" : "passkey.create.confirmLead")}</p>
+          {errorLine}
+          {created !== null && !busy ? <p className="small muted">{t("passkey.create.leftover")}</p> : null}
+          <div className="dialog-actions">
+            <button type="button" className="button" onClick={() => go("status")} disabled={busy}>
+              {t("common.cancel")}
+            </button>
+            <button type="button" className="button button-primary" onClick={() => void addPasskey()} disabled={busy || readOnly} data-autofocus>
+              {busy ? <span className="spinner" aria-hidden="true" /> : null}
+              {t(busy ? "passkey.create.waiting" : created === null ? "passkey.create.submit" : "passkey.create.confirm")}
+            </button>
+          </div>
+        </>
+      ) : null}
+
+      {mode === "removeMaster" ? (
+        <form onSubmit={(e) => void removeMaster(e)} noValidate className="form" aria-busy={busy}>
+          <p className="small dialog-lead">
+            {t("passkey.master.removeLead")} {protectedByKey ? t("passkey.master.removeKeyFile") : null}
+          </p>
+          <p className="warning small">
+            <AlertIcon /> {t("passkey.master.removeWarning")}
+          </p>
+          <p className="field-hint">{t("passkey.reEntry.hint")}</p>
+          {errorLine}
+          <div className="dialog-actions">
+            <button type="button" className="button" onClick={() => go("status")} disabled={busy} data-autofocus>
+              {t("common.cancel")}
+            </button>
+            <button type="submit" className="button button-danger" disabled={busy || readOnly} title={readOnlyTitle} {...ro.a11y}>
+              {busy ? <span className="spinner" aria-hidden="true" /> : null}
+              {busy ? t("passkey.reEntry.waiting") : t("passkey.master.remove")}
+            </button>
+          </div>
+        </form>
       ) : null}
 
       {mode === "remove" ? (

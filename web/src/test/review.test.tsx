@@ -295,7 +295,7 @@ describe("entries written by a newer version (F9)", () => {
 
 describe("the re-prompt dialog (lock while it is open)", () => {
   it("ends a waiting request as cancelled when the vault screen goes away", async () => {
-    const services = { info: { keyFile: { required: false, preloaded: false }, readOnly: null }, clipboard: {}, notify: () => undefined, handleError: () => undefined } as unknown as AppServices;
+    const services = { info: { keyFile: { required: false, preloaded: false }, slots: { master: true, passkeys: 0 }, readOnly: null }, clipboard: {}, notify: () => undefined, handleError: () => undefined } as unknown as AppServices;
     let waiting: Promise<unknown> | null = null;
     function Asker() {
       const confirm = useReprompt();

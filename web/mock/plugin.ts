@@ -21,6 +21,7 @@ import { error, isApiPath, MockServer, type MockResponse } from "./server.ts";
  * Further vaults: "work" (locked, key file DEV_KEY_FILE), "busy" (always VAULT_IN_USE),
  *   "unfinished" (rename/delete answer 409 UNFINISHED_TRANSACTION).
  * Token import: tokens this vault never made answer 400 MASTER_REQUIRED ("other salt").
+ * Passkeys: the mock takes real ones (open the page as http://localhost:<port>); they are gone after a restart.
  * Sample master passphrase: "correct horse battery staple"
  */
 export function mockApi(): Plugin {
@@ -46,7 +47,7 @@ export function mockApi(): Plugin {
         const address = server.httpServer?.address();
         const port = typeof address === "object" && address ? address.port : 5173;
         server.config.logger.info(
-          `\n  Mock API active (vault "${mock.dir.currentName}": ${mock.dir.current.state}${keyFileMode ? `, key file ${keyFileMode}` : ""}). Open http://127.0.0.1:${port}/#token=${mock.token}\n`,
+          `\n  Mock API active (vault "${mock.dir.currentName}": ${mock.dir.current.state}${keyFileMode ? `, key file ${keyFileMode}` : ""}). Open http://localhost:${port}/#token=${mock.token}\n`,
         );
       };
 

@@ -9,6 +9,7 @@ import { FormError } from "./EntryDialogs";
 import { AlertIcon, GlobeIcon } from "./Icons";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { PassphraseInput } from "./PassphraseInput";
+import { useReEntryMethod } from "./ReEntryMethod";
 
 /** How often an open tab asks for the state while a pairing is pending, and while browsers are connected. */
 export const PAIRING_POLL_MS = 2000;
@@ -325,12 +326,13 @@ function ConfirmationRequest({ confirmation: c }: { confirmation: BrowserConfirm
   );
 }
 
-/** The master passphrase for a re-prompt grant: one fill of this entry in that browser on that site. */
+/** A passkey or the master passphrase for a re-prompt grant: one fill of this entry in that browser on that site. */
 function GrantDialog({ confirmation, onClose, onGranted }: { confirmation: BrowserConfirmation; onClose: () => void; onGranted: () => void }) {
   const { handleError } = useApp();
   useI18n();
   const masterRef = useRef<HTMLInputElement>(null);
   const keyFile = useReEntryKeyFile();
+  const via = useReEntryMethod();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ field: "master" | "keyFile"; message: string } | null>(null);
 
@@ -343,21 +345,24 @@ function GrantDialog({ confirmation, onClose, onGranted }: { confirmation: Brows
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const input = masterRef.current;
-    if (!input) return;
-    if (input.value === "") return fail("master", t("security.grant.enterMaster"));
+    if (!via.passkey && (input?.value ?? "") === "") return fail("master", t("security.grant.enterMaster"));
     setBusy(true);
     setError(null);
     let bytes: Uint8Array | null = null;
     try {
-      const read = await keyFile.read();
-      if (!read.ok) {
-        setBusy(false);
-        return fail("keyFile", read.message);
+      if (via.passkey || input === null) {
+        await api.grantBrowserReprompt(confirmation.id, await via.ask());
+      } else {
+        const read = await keyFile.read();
+        if (!read.ok) {
+          setBusy(false);
+          return fail("keyFile", read.message);
+        }
+        bytes = read.bytes;
+        const sending = api.grantBrowserReprompt(confirmation.id, { master: input.value, keyFile: bytes });
+        input.value = "";
+        await sending;
       }
-      bytes = read.bytes;
-      const sending = api.grantBrowserReprompt(confirmation.id, { master: input.value, keyFile: bytes });
-      input.value = "";
-      await sending;
       setBusy(false);
       onGranted();
     } catch (err) {
@@ -367,6 +372,8 @@ function GrantDialog({ confirmation, onClose, onGranted }: { confirmation: Brows
       else if (failure !== null) {
         keyFile.force();
         fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
+      } else if (via.passkey && err instanceof ApiError && err.kind === "invalid" && err.status !== 404) {
+        fail("master", err.message); // the passkey was not confirmed or not accepted: the request still waits
       } else {
         onClose();
         handleError(err);
@@ -389,8 +396,13 @@ function GrantDialog({ confirmation, onClose, onGranted }: { confirmation: Brows
       })}
     >
       <form onSubmit={(e) => void onSubmit(e)} noValidate className="form" aria-busy={busy}>
-        <PassphraseInput label={t("security.grant.master")} inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} onInput={() => setError(null)} />
-        {keyFile.needed ? <KeyFilePicker inputRef={keyFile.inputRef} disabled={busy} invalid={error?.field === "keyFile"} /> : null}
+        {via.choice}
+        {via.passkey ? null : (
+          <>
+            <PassphraseInput label={t("security.grant.master")} inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} onInput={() => setError(null)} />
+            {keyFile.needed ? <KeyFilePicker inputRef={keyFile.inputRef} disabled={busy} invalid={error?.field === "keyFile"} /> : null}
+          </>
+        )}
         <FormError message={error?.message ?? null} />
         <div className="dialog-actions">
           <button type="button" className="button" onClick={onClose} disabled={busy}>

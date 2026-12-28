@@ -581,11 +581,16 @@ export function ImportDialog({ onClose, onSaved }: { onClose: () => void; onSave
   );
 }
 
-/** Second step of a token import that answered MASTER_REQUIRED. */
+/**
+ * Second step of a token import that answered MASTER_REQUIRED. A vault without a master passphrase has nothing to
+ * compare the typed one with, so it is asked for twice.
+ */
 function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: ImportEntry; onBack: () => void; onClose: () => void; onSaved: (e: Entry) => void }) {
   const { info, handleError, refreshInfo } = useApp();
   const { t } = useI18n();
   const masterRef = useRef<HTMLInputElement>(null);
+  const repeatRef = useRef<HTMLInputElement>(null);
+  const twice = !info.slots.master;
   const ro = useReadOnlyControl();
   const keyFile = useReEntryKeyFile();
   const [busy, setBusy] = useState(false);
@@ -603,6 +608,7 @@ function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: Import
     const input = masterRef.current;
     if (!input) return;
     if (input.value === "") return fail("master", t("entries.master.missing"));
+    if (twice && input.value !== (repeatRef.current?.value ?? "")) return fail("master", t("passkey.token.mismatch"));
     setBusy(true);
     setError(null);
     setRefused(null);
@@ -616,6 +622,7 @@ function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: Import
       bytes = read.bytes;
       const sending = api.importEntryWithMaster(entry, { master: input.value, keyFile: bytes });
       input.value = "";
+      if (repeatRef.current) repeatRef.current.value = "";
       const saved = await sending;
       setBusy(false);
       onSaved(saved);
@@ -648,10 +655,13 @@ function ImportMasterDialog({ entry, onBack, onClose, onSaved }: { entry: Import
       busy={busy}
       // The token and the entry details were entered in the step before.
       dirty
-      description={t("entries.import.masterDescription")}
+      description={t(twice ? "passkey.token.description" : "entries.import.masterDescription")}
     >
       <form onSubmit={(e) => void onSubmit(e)} noValidate className="form" aria-busy={busy}>
-        <PassphraseInput label={t("entries.master.label")} inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} />
+        <PassphraseInput label={t(twice ? "passkey.token.label" : "entries.master.label")} inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} />
+        {twice ? (
+          <PassphraseInput label={t("passkey.token.repeat")} inputRef={repeatRef} disabled={busy} invalid={error?.field === "master"} />
+        ) : null}
         {keyFile.needed ? <KeyFilePicker inputRef={keyFile.inputRef} disabled={busy} invalid={error?.field === "keyFile"} /> : null}
         <SubmitProblem error={error?.message ?? null} refused={refused} copies={copies} />
         <div className="dialog-actions">

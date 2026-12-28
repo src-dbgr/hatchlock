@@ -1407,7 +1407,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         List<PasskeyCredential> list = new ArrayList<>();
         for (Slot slot : dataKey == null ? currentSlots() : slots) {
             SlotMeta meta = slotMetas.get(slot.idHex()); // null while locked
-            passkeyParams(slot).ifPresent(params -> list.add(new PasskeyCredential(params.credentialId(), params.prfSalt(),
+            passkeyParams(slot).ifPresent(params -> list.add(new PasskeyCredential(slot.idHex(), params.credentialId(), params.prfSalt(),
                     meta == null ? List.of() : meta.transports())));
         }
         return List.copyOf(list);

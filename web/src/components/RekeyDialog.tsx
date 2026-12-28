@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { KeyFileChoice, RecoveryOffer, RekeyOutcome } from "../api/types";
+import type { KeyFileChoice, ReEntry, RecoveryOffer, RekeyOutcome } from "../api/types";
 import { useApp } from "../context";
 import { leakCheckNotice } from "../lib/leakCheck";
 import { useI18n } from "../i18n";
@@ -11,6 +11,7 @@ import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { NewPassphraseFields, useNewPassphrase } from "./NewPassphraseFields";
 import { OldCopies } from "./OldCopies";
 import { PassphraseInput } from "./PassphraseInput";
+import { useReEntryMethod } from "./ReEntryMethod";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 import { RecoveryCodeSteps } from "./RecoveryCode";
 
@@ -58,6 +59,7 @@ export function RekeyDialog({
   const removeId = useId();
   const consentId = useId();
   const errorId = useId();
+  const via = useReEntryMethod();
   const hasKeyFile = info.keyFile.required;
   const otherSlots = info.slots.passkeys + info.slots.devices;
   const readOnly = info.readOnly !== null;
@@ -76,12 +78,13 @@ export function RekeyDialog({
   };
 
   /**
-   * Reads the form as it is now: the re-entry, the key file of the new master slot and the new master. The caller
-   * zeroes `bytes`. Null (with an inline error) if something is missing.
+   * Reads the form as it is now: the re-entry (a passkey is asked for last, once everything else is there), the key
+   * file of the new master slot and the new master. The caller zeroes `bytes`. Null (with an inline error) if
+   * something is missing.
    */
-  const readForm = async (): Promise<{ master: string; next: string; bytes: Uint8Array | null; choice: KeyFileChoice } | null> => {
+  const readForm = async (): Promise<{ reEntry: ReEntry; next: string; bytes: Uint8Array | null; choice: KeyFileChoice } | null> => {
     const master = current.current?.value ?? "";
-    if (master === "") {
+    if (!via.passkey && master === "") {
       fail("current", t("security.error.enterCurrentMaster"));
       return null;
     }
@@ -105,7 +108,12 @@ export function RekeyDialog({
       fail("keyFile", t("auth.keyFile.choose"));
       return null;
     }
-    return { master, next, bytes, choice };
+    try {
+      return { reEntry: via.passkey ? await via.ask() : { master, keyFile: bytes }, next, bytes, choice };
+    } catch (err) {
+      bytes?.fill(0);
+      throw err;
+    }
   };
 
   /** A refusal of the offer or the re-key: shown at the field it concerns. */
@@ -136,7 +144,7 @@ export function RekeyDialog({
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
-    if ((current.current?.value ?? "") === "") return fail("current", t("security.error.enterCurrentMaster"));
+    if (!via.passkey && (current.current?.value ?? "") === "") return fail("current", t("security.error.enterCurrentMaster"));
     if (otherSlots > 0 && !consent) return fail("consent", t("rekey.form.otherSlotsRequired"));
     setBusy(true);
     const checked = await passphrase.check(min);
@@ -144,7 +152,7 @@ export function RekeyDialog({
       setBusy(false);
       return fail("next", checked.problem.message);
     }
-    if (checked.passphrase.normalize("NFC") === (current.current?.value ?? "").normalize("NFC")) {
+    if (!via.passkey && checked.passphrase.normalize("NFC") === (current.current?.value ?? "").normalize("NFC")) {
       setBusy(false);
       return fail("next", t("rekey.form.sameMaster"));
     }
@@ -153,7 +161,7 @@ export function RekeyDialog({
     try {
       form = await readForm();
       if (form === null) return setBusy(false);
-      const next = await api.offerRekey({ master: form.master, keyFile: form.bytes }, form.choice, form.next, consent);
+      const next = await api.offerRekey(form.reEntry, form.choice, form.next, consent);
       setOffer(next);
       const notice = leakCheckNotice(next.leakCheck);
       if (notice !== null) notify(notice, "info");
@@ -177,7 +185,7 @@ export function RekeyDialog({
     }
     setBusy(true);
     try {
-      const done = await api.rekey({ master: form.master, keyFile: form.bytes }, form.choice, form.next, consent, groups);
+      const done = await api.rekey(form.reEntry, form.choice, form.next, consent, groups);
       clearAll();
       setOffer(null);
       setOutcome(done);
@@ -283,17 +291,20 @@ export function RekeyDialog({
             <p className="small">{t("rekey.explain.rotate")}</p>
             <p className="small">{t("rekey.explain.sync")}</p>
           </section>
-          <PassphraseInput
-            label={t("security.field.currentMaster")}
-            inputRef={current}
-            disabled={busy}
-            autoFocus
-            invalid={error?.field === "current"}
-            onInput={() => {
-              if (error?.field === "current") setError(null);
-              setDirty(true);
-            }}
-          />
+          {via.choice}
+          {via.passkey ? null : (
+            <PassphraseInput
+              label={t("security.field.currentMaster")}
+              inputRef={current}
+              disabled={busy}
+              autoFocus
+              invalid={error?.field === "current"}
+              onInput={() => {
+                if (error?.field === "current") setError(null);
+                setDirty(true);
+              }}
+            />
+          )}
           {errorLine("current")}
           {keyFile.needed ? (
             <KeyFilePicker

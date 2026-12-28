@@ -2244,3 +2244,13 @@ html:has(.topbar) {
 .choice-list .check {
   margin: 8px 0;
 }
+
+/* Unlocking with a passkey: the main button, then the master passphrase below it */
+.unlock-passkey {
+  margin: 0 0 14px;
+}
+
+.unlock-or {
+  margin: 14px 0 0;
+  text-align: center;
+}

@@ -1,9 +1,9 @@
 import { useId, useRef, useState, type FormEvent } from "react";
-import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
+import { api, ApiError, hasReason, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import { AuthFooter } from "../components/AppVersion";
 import { Brand } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
-import { LockIcon, PowerIcon, ShieldIcon } from "../components/Icons";
+import { KeyIcon, LockIcon, PowerIcon, ShieldIcon } from "../components/Icons";
 import { PassphraseInput } from "../components/PassphraseInput";
 import { ReadOnlyBanner } from "../components/ReadOnly";
 import { keyFileName } from "../components/KeyFile";
@@ -11,6 +11,7 @@ import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
 import { readKeyFileInput } from "../lib/keyFileInput";
+import { askPasskey, passkeysSupported } from "../lib/passkey";
 
 export function Unlock({
   notice,
@@ -37,6 +38,11 @@ export function Unlock({
   const [busy, setBusy] = useState(false);
   // Show the picker also when a preloaded key file turned out wrong or the server asks for one.
   const [forcePicker, setForcePicker] = useState(false);
+  const { master: hasMaster, passkeys } = info.slots;
+  const canUsePasskeys = passkeysSupported();
+  const passkeyButton = useRef<HTMLButtonElement>(null);
+  const [asking, setAsking] = useState(false); // the browser asks for the passkey
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
   const needsPicker = (info.keyFile.required && !info.keyFile.preloaded) || forcePicker;
 
   const fail = (message: string, field: "passphrase" | "keyFile") => {
@@ -62,6 +68,7 @@ export function Unlock({
     setBusy(true);
     setError(null);
     setErrorField(null);
+    setPasskeyError(null);
     let keyFile: Uint8Array<ArrayBuffer> | null = null;
     try {
       const read = await readKeyFile();
@@ -99,6 +106,27 @@ export function Unlock({
     }
   };
 
+  /** Only after a click: the browser never asks for a passkey by itself (and Safari wants a gesture). */
+  const withPasskey = async () => {
+    setBusy(true);
+    setAsking(true);
+    setPasskeyError(null);
+    setError(null);
+    setErrorField(null);
+    try {
+      await api.unlockWithPasskey(await askPasskey());
+      onUnlocked();
+    } catch (err) {
+      setBusy(false);
+      setAsking(false);
+      if (hasReason(err, "NO_VAULT") || hasReason(err, "VAULT_TOO_NEW")) onNoVault();
+      else if (err instanceof ApiError && err.kind === "invalid") {
+        setPasskeyError(err.message);
+        window.setTimeout(() => passkeyButton.current?.focus(), 0);
+      } else handleError(err);
+    }
+  };
+
   return (
     <main className="auth-page">
       <div className="auth-brand">
@@ -115,60 +143,89 @@ export function Unlock({
             {notice}
           </p>
         ) : (
-          <p className="muted">{t("auth.unlock.lead")}</p>
+          <p className="muted">
+            {t(!hasMaster ? "passkey.unlock.lead" : passkeys > 0 && canUsePasskeys ? "passkey.unlock.leadBoth" : "auth.unlock.lead")}
+          </p>
         )}
         <ReadOnlyBanner readOnly={info.readOnly} />
-        <form onSubmit={submit} noValidate aria-busy={busy}>
-          <PassphraseInput
-            label={t("auth.master.label")}
-            inputRef={input}
-            disabled={busy}
-            autoFocus
-            invalid={errorField === "passphrase"}
-            describedBy={errorField === "passphrase" && error ? errorId : undefined}
-          />
-          {needsPicker ? (
-            <div className="field">
-              <label htmlFor={fileId}>{t("auth.keyFile.label")}</label>
-              <input
-                ref={fileInput}
-                id={fileId}
-                className="input file-input"
-                type="file"
-                accept=".key,text/plain"
-                disabled={busy}
-                aria-describedby={errorField === "keyFile" && error ? `${fileHintId} ${errorId}` : fileHintId}
-                aria-invalid={errorField === "keyFile" || undefined}
-                onChange={() => {
-                  if (errorField === "keyFile") {
-                    setError(null);
-                    setErrorField(null);
-                  }
-                }}
-              />
-              <p id={fileHintId} className="field-hint">
-                {rich("auth.keyFile.hint", { fileName: <span className="mono">{keyFileName(info.vault.name)}</span> })}
+        {passkeys > 0 && canUsePasskeys ? (
+          <div className="unlock-passkey">
+            <button
+              ref={passkeyButton}
+              type="button"
+              className="button button-primary button-block"
+              onClick={() => void withPasskey()}
+              disabled={busy}
+              autoFocus
+            >
+              {asking ? <span className="spinner" aria-hidden="true" /> : <KeyIcon />}
+              {t(asking ? "passkey.unlock.waiting" : "passkey.unlock.submit")}
+            </button>
+            {passkeyError ? (
+              <p className="form-error" role="alert">
+                {passkeyError}
               </p>
-            </div>
-          ) : info.keyFile.required && info.keyFile.preloaded ? (
-            <p className="keyfile-note small">
-              <ShieldIcon className="icon-inline" /> {t("auth.unlock.keyFilePreloaded")}
-            </p>
-          ) : null}
-          {error ? (
-            <p id={errorId} className="form-error" role="alert">
-              {error}
-            </p>
-          ) : null}
-          <button type="submit" className="button button-primary button-block" disabled={busy}>
-            {busy ? <span className="spinner" aria-hidden="true" /> : null}
-            {busy ? t("auth.unlock.unlocking") : t("auth.unlock.submit")}
-          </button>
-        </form>
+            ) : null}
+            {hasMaster ? <p className="unlock-or small muted">{t("passkey.unlock.or")}</p> : null}
+          </div>
+        ) : !hasMaster ? (
+          <p className="warning" role="alert">
+            {t("passkey.error.unsupported")}
+          </p>
+        ) : null}
+        {hasMaster ? (
+          <form onSubmit={submit} noValidate aria-busy={busy && !asking}>
+            <PassphraseInput
+              label={t("auth.master.label")}
+              inputRef={input}
+              disabled={busy}
+              autoFocus={passkeys === 0 || !canUsePasskeys}
+              invalid={errorField === "passphrase"}
+              describedBy={errorField === "passphrase" && error ? errorId : undefined}
+            />
+            {needsPicker ? (
+              <div className="field">
+                <label htmlFor={fileId}>{t("auth.keyFile.label")}</label>
+                <input
+                  ref={fileInput}
+                  id={fileId}
+                  className="input file-input"
+                  type="file"
+                  accept=".key,text/plain"
+                  disabled={busy}
+                  aria-describedby={errorField === "keyFile" && error ? `${fileHintId} ${errorId}` : fileHintId}
+                  aria-invalid={errorField === "keyFile" || undefined}
+                  onChange={() => {
+                    if (errorField === "keyFile") {
+                      setError(null);
+                      setErrorField(null);
+                    }
+                  }}
+                />
+                <p id={fileHintId} className="field-hint">
+                  {rich("auth.keyFile.hint", { fileName: <span className="mono">{keyFileName(info.vault.name)}</span> })}
+                </p>
+              </div>
+            ) : info.keyFile.required && info.keyFile.preloaded ? (
+              <p className="keyfile-note small">
+                <ShieldIcon className="icon-inline" /> {t("auth.unlock.keyFilePreloaded")}
+              </p>
+            ) : null}
+            {error ? (
+              <p id={errorId} className="form-error" role="alert">
+                {error}
+              </p>
+            ) : null}
+            <button type="submit" className={`button button-block${passkeys > 0 && canUsePasskeys ? "" : " button-primary"}`} disabled={busy}>
+              {busy && !asking ? <span className="spinner" aria-hidden="true" /> : null}
+              {busy && !asking ? t("auth.unlock.unlocking") : t("auth.unlock.submit")}
+            </button>
+          </form>
+        ) : null}
         {info.slots.recovery && info.readOnly === null ? (
           <p className="center small forgot">
             <button type="button" className="link-button" onClick={onForgot} disabled={busy}>
-              {t("auth.master.forgot")}
+              {t(hasMaster ? "auth.master.forgot" : "passkey.unlock.notWorking")}
             </button>
           </p>
         ) : null}

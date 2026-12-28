@@ -13,6 +13,7 @@ import { useApp } from "../context";
 import { useI18n } from "../i18n";
 import { useApiKeepAlive } from "../lib/useKeepAlive";
 import { leakCheckNotice } from "../lib/leakCheck";
+import { askPasskey, passkeysSupported } from "../lib/passkey";
 
 type Step = "code" | "master" | "newCode" | "done";
 
@@ -42,6 +43,9 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
   const keyFile = useReEntryKeyFile();
   const [removeKeyFile, setRemoveKeyFile] = useState(false);
   const removeId = useId();
+  /** No master passphrase from now on: offered only on a vault with passkeys, and only after one of them opened it. */
+  const [withoutMaster, setWithoutMaster] = useState(false);
+  const methodName = useId();
   const master = useRef<string | null>(null);
   const choice = useRef<KeyFileChoice>({ kind: "none" });
   const [copies, setCopies] = useState<readonly string[]>([]);
@@ -115,6 +119,19 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
     e.preventDefault();
     setBusy(true);
     setError(null);
+    if (withoutMaster) {
+      try {
+        await api.testPasskey(await askPasskey());
+        master.current = null;
+        setStep("newCode");
+      } catch (err) {
+        if (err instanceof ApiError && err.kind === "invalid") setError(err.message);
+        else handleError(err);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     const checked = await passphrase.check(info.minMasterLength);
     if (!checked.ok) {
       setBusy(false);
@@ -145,12 +162,18 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
 
   const finish = async (groups: [string, string]) => {
     const next = master.current;
-    if (next === null) return;
-    const leakCheck = await api.recoverFinish(choice.current, next, groups);
-    wipe();
-    notify(t("auth.recover.doneNotice"), "success");
-    const notice = leakCheckNotice(leakCheck);
-    if (notice !== null) notify(notice, "info");
+    if (withoutMaster) {
+      await api.recoverFinishWithoutMaster(groups);
+      wipe();
+      notify(t("passkey.recover.done"), "success");
+    } else {
+      if (next === null) return;
+      const leakCheck = await api.recoverFinish(choice.current, next, groups);
+      wipe();
+      notify(t("auth.recover.doneNotice"), "success");
+      const notice = leakCheckNotice(leakCheck);
+      if (notice !== null) notify(notice, "info");
+    }
     try {
       setCopies(await api.oldCopies());
     } catch {
@@ -244,38 +267,55 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
           </form>
         ) : step === "master" ? (
           <form onSubmit={(e) => void submitMaster(e)} noValidate aria-busy={busy}>
-            <p className="muted">{t("auth.recover.masterLead")}</p>
-            <NewPassphraseFields
-              model={passphrase}
-              min={info.minMasterLength}
-              onInput={() => setError(null)}
-              disabled={busy}
-              autoFocus
-              firstLabel={t("auth.master.newLabel")}
-              secondLabel={t("auth.master.repeatNewLabel")}
-              errorId={error ? errorId : undefined}
-            />
-            {hasKeyFile ? (
-              <div className="field">
-                {!removeKeyFile && keyFile.needed ? (
-                  <KeyFilePicker
-                    inputRef={keyFile.inputRef}
-                    disabled={busy}
-                    invalid={false}
-                    hint={rich("auth.recover.keyFileKept", { fileName: <span className="mono">{keyFileName(info.vault.name)}</span> })}
-                  />
-                ) : null}
-                <label className="check" htmlFor={removeId}>
-                  <input id={removeId} type="checkbox" checked={removeKeyFile} disabled={busy} onChange={(e) => setRemoveKeyFile(e.target.checked)} />
-                  <span>{t("auth.master.removeKeyFile")}</span>
+            {info.slots.passkeys > 0 && passkeysSupported() ? (
+              <fieldset className="choice-list">
+                <legend>{t("passkey.recover.legend")}</legend>
+                <label className="check">
+                  <input type="radio" name={methodName} checked={!withoutMaster} disabled={busy} onChange={() => setWithoutMaster(false)} />
+                  <span>{t("passkey.recover.master")}</span>
                 </label>
-                {removeKeyFile ? (
-                  <p className="warning small">
-                    <AlertIcon /> {t("auth.master.removeKeyFileWarning")}
-                  </p>
-                ) : null}
-              </div>
+                <label className="check">
+                  <input type="radio" name={methodName} checked={withoutMaster} disabled={busy} onChange={() => setWithoutMaster(true)} />
+                  <span>{t("passkey.recover.none")}</span>
+                </label>
+              </fieldset>
             ) : null}
+            <p className="muted">{t(withoutMaster ? "passkey.recover.noneHint" : "auth.recover.masterLead")}</p>
+            {withoutMaster ? null : (
+              <>
+                <NewPassphraseFields
+                  model={passphrase}
+                  min={info.minMasterLength}
+                  onInput={() => setError(null)}
+                  disabled={busy}
+                  autoFocus
+                  firstLabel={t("auth.master.newLabel")}
+                  secondLabel={t("auth.master.repeatNewLabel")}
+                  errorId={error ? errorId : undefined}
+                />
+                {hasKeyFile ? (
+                  <div className="field">
+                    {!removeKeyFile && keyFile.needed ? (
+                      <KeyFilePicker
+                        inputRef={keyFile.inputRef}
+                        disabled={busy}
+                        invalid={false}
+                        hint={rich("auth.recover.keyFileKept", { fileName: <span className="mono">{keyFileName(info.vault.name)}</span> })}
+                      />
+                    ) : null}
+                    <label className="check" htmlFor={removeId}>
+                      <input id={removeId} type="checkbox" checked={removeKeyFile} disabled={busy} onChange={(e) => setRemoveKeyFile(e.target.checked)} />
+                      <span>{t("auth.master.removeKeyFile")}</span>
+                    </label>
+                    {removeKeyFile ? (
+                      <p className="warning small">
+                        <AlertIcon /> {t("auth.master.removeKeyFileWarning")}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
+            )}
             {error ? (
               <p id={errorId} className="form-error" role="alert">
                 {error}
@@ -286,7 +326,7 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
                 {t("common.cancel")}
               </button>
               <button type="submit" className="button button-primary" disabled={busy || passphrase.suggesting}>
-                {t("auth.recover.nextNewCode")}
+                {t(withoutMaster ? "passkey.recover.test" : "auth.recover.nextNewCode")}
               </button>
             </div>
           </form>
@@ -304,7 +344,7 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
           />
         ) : step === "done" ? (
           <>
-            <p>{t("auth.recover.done")}</p>
+            <p>{t(withoutMaster ? "passkey.recover.doneText" : "auth.recover.done")}</p>
             {copies.length > 0 ? <OldCopies initial={copies} afterChange headingLevel={2} /> : null}
             <div className="dialog-actions">
               <button type="button" className="button button-primary" onClick={onDone} autoFocus>

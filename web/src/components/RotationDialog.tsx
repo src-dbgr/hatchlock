@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { Entry, ForgetOutcome, RotationItem, RotationList } from "../api/types";
+import type { Entry, ForgetOutcome, ReEntry, RotationItem, RotationList } from "../api/types";
+import { PasskeyError } from "../lib/passkey";
 import { useApp } from "../context";
 import { formatDate, safeHttpUrl } from "../lib/format";
 import { useI18n } from "../i18n";
@@ -9,6 +10,7 @@ import { AlertIcon, ExternalIcon } from "./Icons";
 import { DEFAULT_POLICY } from "./PolicyFields";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { PassphraseInput } from "./PassphraseInput";
+import { useReEntryMethod } from "./ReEntryMethod";
 
 /**
  * The rotation list after a re-key (concept unlock-and-recovery 9.3; GET /api/rotation): the entries whose secrets
@@ -38,6 +40,7 @@ export function RotationDialog({
   // the forget step removes passwords for good: the master again (and the key file), like an export
   const masterRef = useRef<HTMLInputElement>(null);
   const keyFile = useReEntryKeyFile();
+  const via = useReEntryMethod();
   const [forgetError, setForgetError] = useState<string | null>(null);
   const listId = useId();
   const readOnly = info.readOnly !== null;
@@ -105,7 +108,7 @@ export function RotationDialog({
 
   const runForget = async () => {
     const master = masterRef.current?.value ?? "";
-    if (master === "") {
+    if (!via.passkey && master === "") {
       setForgetError(t("security.error.enterCurrentMaster"));
       masterRef.current?.focus();
       return;
@@ -114,14 +117,20 @@ export function RotationDialog({
     setForgetError(null);
     let bytes: Uint8Array | null = null;
     try {
-      const read = await keyFile.read();
-      if (!read.ok) {
-        setForgetError(read.message);
-        return;
+      let reEntry: ReEntry;
+      if (via.passkey) {
+        reEntry = await via.ask();
+      } else {
+        const read = await keyFile.read();
+        if (!read.ok) {
+          setForgetError(read.message);
+          return;
+        }
+        bytes = read.bytes;
+        if (masterRef.current) masterRef.current.value = "";
+        reEntry = { master, keyFile: bytes };
       }
-      bytes = read.bytes;
-      if (masterRef.current) masterRef.current.value = "";
-      setForgotten(await api.forgetBeforeRekey({ master, keyFile: bytes }));
+      setForgotten(await api.forgetBeforeRekey(reEntry));
       setForget("idle");
       setList(null);
       setClosed(true);
@@ -133,6 +142,8 @@ export function RotationDialog({
       else if (failure !== null) {
         keyFile.force();
         setForgetError(UNLOCK_FAILURE_MESSAGES[failure]);
+      } else if (err instanceof PasskeyError || hasReason(err, "WRONG_PASSKEY")) {
+        setForgetError((err as ApiError).message);
       } else {
         handleError(err);
         if (hasReason(err, "ROTATION_OPEN")) await load();
@@ -264,14 +275,17 @@ export function RotationDialog({
                   <p>
                     <AlertIcon /> {t("rotation.forget.confirm")}
                   </p>
-                  <PassphraseInput
-                    label={t("security.field.currentMaster")}
-                    inputRef={masterRef}
-                    disabled={forget === "busy"}
-                    invalid={forgetError !== null}
-                    onInput={() => setForgetError(null)}
-                  />
-                  {keyFile.needed ? (
+                  {via.choice}
+                  {via.passkey ? null : (
+                    <PassphraseInput
+                      label={t("security.field.currentMaster")}
+                      inputRef={masterRef}
+                      disabled={forget === "busy"}
+                      invalid={forgetError !== null}
+                      onInput={() => setForgetError(null)}
+                    />
+                  )}
+                  {!via.passkey && keyFile.needed ? (
                     <KeyFilePicker inputRef={keyFile.inputRef} disabled={forget === "busy"} invalid={false} onChange={() => setForgetError(null)} />
                   ) : null}
                   {forgetError !== null ? (

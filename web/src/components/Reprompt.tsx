@@ -7,6 +7,7 @@ import { Dialog } from "./Dialog";
 import { FormError } from "./EntryDialogs";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { PassphraseInput } from "./PassphraseInput";
+import { useReEntryMethod } from "./ReEntryMethod";
 
 const direct: Confirm = (run) => run();
 const RepromptContext = createContext<Confirm>(direct);
@@ -85,7 +86,7 @@ export function RepromptProvider({ children }: { children: ReactNode }) {
 }
 
 /**
- * The master passphrase (and the key file of a vault that needs one) for POST /api/reprompt. Like
+ * A passkey, or the master passphrase (and the key file of a vault that needs one), for POST /api/reprompt. Like
  * the export's re-entry; the passphrase stays in its input and is cleared once sent.
  */
 function ReEntryDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
@@ -93,6 +94,7 @@ function ReEntryDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () 
   const { t } = useI18n();
   const masterRef = useRef<HTMLInputElement>(null);
   const keyFile = useReEntryKeyFile();
+  const via = useReEntryMethod();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ field: "master" | "keyFile"; message: string } | null>(null);
 
@@ -105,21 +107,24 @@ function ReEntryDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const input = masterRef.current;
-    if (!input) return;
-    if (input.value === "") return fail("master", t("entries.master.missing"));
+    if (!via.passkey && (input?.value ?? "") === "") return fail("master", t("entries.master.missing"));
     setBusy(true);
     setError(null);
     let bytes: Uint8Array | null = null;
     try {
-      const read = await keyFile.read();
-      if (!read.ok) {
-        setBusy(false);
-        return fail("keyFile", read.message);
+      if (via.passkey || input === null) {
+        await api.openReprompt(await via.ask());
+      } else {
+        const read = await keyFile.read();
+        if (!read.ok) {
+          setBusy(false);
+          return fail("keyFile", read.message);
+        }
+        bytes = read.bytes;
+        const sending = api.openReprompt({ master: input.value, keyFile: bytes });
+        input.value = "";
+        await sending;
       }
-      bytes = read.bytes;
-      const sending = api.openReprompt({ master: input.value, keyFile: bytes });
-      input.value = "";
-      await sending;
       setBusy(false);
       onDone();
     } catch (err) {
@@ -141,16 +146,21 @@ function ReEntryDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () 
 
   return (
     <Dialog
-      title={t("entries.master.title")}
+      title={via.choice === null ? t("entries.master.title") : t("passkey.reEntry.title")}
       onClose={onCancel}
       busy={busy}
-      description={t("entries.reprompt.description")}
+      description={via.choice === null ? t("entries.reprompt.description") : t("passkey.reEntry.reprompt")}
     >
       <form onSubmit={(e) => void onSubmit(e)} noValidate className="form" aria-busy={busy}>
-        <PassphraseInput label={t("entries.master.label")} inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} onInput={() => setError(null)} />
-        {keyFile.needed ? <KeyFilePicker inputRef={keyFile.inputRef} disabled={busy} invalid={error?.field === "keyFile"} /> : null}
+        {via.choice}
+        {via.passkey ? null : (
+          <>
+            <PassphraseInput label={t("entries.master.label")} inputRef={masterRef} disabled={busy} autoFocus invalid={error?.field === "master"} onInput={() => setError(null)} />
+            {keyFile.needed ? <KeyFilePicker inputRef={keyFile.inputRef} disabled={busy} invalid={error?.field === "keyFile"} /> : null}
+          </>
+        )}
         <FormError message={error?.message ?? null} />
-        {busy ? (
+        {busy && !via.passkey ? (
           <p className="muted small" role="status">
             {t("entries.reprompt.checkingHint")}
           </p>

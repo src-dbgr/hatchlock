@@ -74,20 +74,34 @@ export const server: Translation<typeof source> = {
   },
   "server.SAME_MASTER": "Das neue Master-Passwort ist dasselbe wie das aktuelle.",
   "server.MASTER_REQUIRED": "Dieses Token wurde ausserhalb des Tresors erstellt; geben Sie das Master-Passwort ein, um es zu importieren.",
-  "server.MASTER_RE_ENTRY_ONLY": "Diese Version bestätigt heikle Aktionen nur mit dem Master-Passwort.",
-  "server.NO_MASTER": "Dieser Tresor wird mit einem Passkey entsperrt. Verwenden Sie die Hatchlock-Version, die Passkeys eingeführt hat, oder eine neuere, oder Ihren Wiederherstellungscode.",
+  "server.MASTER_RE_ENTRY_ONLY": "Diese Aktion braucht das Master-Passwort selbst; ein Passkey genügt nicht.",
+  "server.NO_MASTER": "Dieser Tresor hat kein Master-Passwort. Verwenden Sie einen seiner Passkeys oder Ihren Wiederherstellungscode.",
   "server.SLOT_NOT_FOUND": "Der Tresor hat dieses Gerät nicht mehr (es wurde vielleicht inzwischen entfernt). Nichts wurde geändert.",
   "server.SLOT_NOT_REMOVABLE.master": "Das Master-Passwort wird hier nicht entfernt: Legen Sie stattdessen ein neues fest. Nichts wurde geändert.",
   "server.SLOT_NOT_REMOVABLE.recovery": "Der Wiederherstellungscode wird nie entfernt, nur durch einen neuen ersetzt. Nichts wurde geändert.",
-  "server.SLOT_NOT_REMOVABLE.passkey": "Diese Version entfernt keine Passkeys. Nichts wurde geändert.",
   "server.SLOT_NOT_REMOVABLE.newer": "Diesen Zugang zum Tresor hat eine neuere Hatchlock-Version hinzugefügt; diese Version lässt ihn unverändert. Nichts wurde geändert.",
   "server.SLOT_POLICY.unknownSlot": "Der Tresor lässt sich auf eine Art entsperren, die diese Version nicht kennt.",
   "server.SLOT_POLICY.tooMany": "Der Tresor hätte zu viele Zugänge derselben Art.",
-  "server.SLOT_POLICY.noRecovery": "Der Tresor braucht einen Wiederherstellungscode und ein Master-Passwort.",
-  "server.SLOT_POLICY.noMaster": "Der Tresor braucht neben seinem Wiederherstellungscode ein Master-Passwort.",
-  "server.RE_ENTRY_REQUIRED.reprompt": "«{title}» verlangt zuerst nochmals das Master-Passwort.",
-  "server.RE_ENTRY_REQUIRED.recoveryCode": "Ein neuer Wiederherstellungscode ersetzt den aktuellen: Bestätigen Sie ihn mit Ihrem Master-Passwort.",
-  "server.RE_ENTRY_REQUIRED.browser": "«{title}» verlangt das Master-Passwort in der App, bevor der Browser es erhält.",
+  "server.SLOT_POLICY.noRecovery": "Der Tresor braucht einen Wiederherstellungscode und ein Master-Passwort oder einen Passkey.",
+  "server.SLOT_POLICY.noMaster": "Der Tresor braucht neben seinem Wiederherstellungscode ein Master-Passwort oder einen Passkey: Den letzten Zugang können Sie nicht entfernen. Legen Sie zuerst ein Master-Passwort fest oder fügen Sie einen weiteren Passkey hinzu.",
+  "server.RE_ENTRY_REQUIRED.reprompt": "Bei «{title}» müssen Sie zuerst bestätigen, dass Sie es sind.",
+  "server.RE_ENTRY_REQUIRED.recoveryCode": "Ein neuer Wiederherstellungscode ersetzt den aktuellen: Bestätigen Sie, dass Sie es sind.",
+  "server.RE_ENTRY_REQUIRED.browser": "«{title}» verlangt Ihre Bestätigung in der App, bevor der Browser etwas erhält.",
+  "server.WRONG_PASSKEY":
+    "Dieser Passkey hat den Tresor auf diesem Gerät nicht geöffnet. Nehmen Sie einen anderen Weg und fügen Sie danach im Dialog «Sicherheit» den Passkey dieses Geräts hinzu.",
+  "server.NO_PASSKEY": "Dieser Tresor hat keinen Passkey (mehr).",
+  "server.PASSKEY_CHECK_FAILED": "Die Antwort des Passkeys konnte nicht angenommen werden. Versuchen Sie es nochmals.",
+  "server.PASSKEY_CHECK_FAILED.challenge": "Die Anfrage an den Passkey ist abgelaufen. Versuchen Sie es nochmals.",
+  "server.PASSKEY_CHECK_FAILED.userVerification":
+    "Der Passkey hat ohne Prüfung von Fingerabdruck, Gesicht oder PIN geantwortet; Hatchlock hat ihn darum nicht angenommen. Legen Sie für den Sicherheitsschlüssel eine PIN fest oder nehmen Sie einen anderen Passkey.",
+  "server.PASSKEY_EXISTS": "Dieser Passkey öffnet den Tresor schon. Nichts wurde geändert.",
+  "server.PASSKEY_EXPIRED":
+    "Das Hinzufügen des Passkeys wurde unterbrochen (der Tresor wurde gesperrt, oder es wurde neu begonnen). Nichts wurde geändert; beginnen Sie nochmals.",
+  "server.PASSKEY_NAME_INVALID": "Der Name eines Passkeys darf höchstens {max} Zeichen haben und keine unsichtbaren.",
+  "server.PASSKEY_NO_PRF":
+    "Dieser Passkey-Anbieter unterstützt das Entsperren nicht (ihm fehlt die PRF-Erweiterung). Nehmen Sie einen anderen, etwa den Ihres Geräts oder einen Sicherheitsschlüssel.",
+  "server.PASSKEY_PROOF_REQUIRED":
+    "Ohne Master-Passwort öffnen nur Ihre Passkeys den Tresor: Bestätigen Sie mit einem Passkey, der bleibt, damit sicher ist, dass einer funktioniert. Nichts wurde geändert.",
   "server.WORD_COUNT": "Die Anzahl Wörter muss zwischen {min} und {max} liegen.",
 
   // ---- Fehler: Wiederherstellungscode ----

@@ -3,7 +3,7 @@ import { entropyBits } from "./entropy.ts";
 import { suggestPassphrase } from "./passphrase.ts";
 import { parseSecretFrame } from "../src/lib/secretFrame.ts";
 import { parseUnlockFrame } from "../src/lib/unlockFrame.ts";
-import { DEV_KEY_FILE, HttpError, newKeyFileText, validatePolicy, type ReadOnlyReason, type RecoveryOfferState } from "./vault.ts";
+import { DEV_KEY_FILE, HttpError, newKeyFileText, PASSKEY_CONFIRMED, validatePolicy, type MockAssertion, type MockVault, type ReadOnlyReason, type RecoveryOfferState } from "./vault.ts";
 import { VaultDirectory } from "./vaults.ts";
 import { MockBridge } from "./bridge.ts";
 import { pageProof, PROOF_PATH } from "../src/lib/instanceProof.ts";
@@ -173,7 +173,7 @@ export class MockServer {
 
     // The restricted state RECOVERING (docs/API.md) allows only the end of the recover flow, the
     // state, a suggestion, the keep-alive, lock and quit.
-    if (!ALWAYS_ROUTES.has(route) && vault.state === "RECOVERING" && route !== "POST /api/recover/finish") {
+    if (!ALWAYS_ROUTES.has(route) && vault.state === "RECOVERING" && !RECOVERING_ROUTES.has(route)) {
       return error(423, "The vault is being recovered: set a new master passphrase and confirm the new recovery code, or cancel.", "RECOVERING");
     }
 
@@ -204,7 +204,7 @@ export class MockServer {
     if (route === "PUT /api/vault/master") {
       vault.requireUnlocked();
       const fields = frameFields(body, RE_ENTRY_FIELDS + 3);
-      const reEntry = readReEntry(fields, 0);
+      const reEntry = readReEntry(vault, fields, 0);
       const newKeyFile = vault.newKeyFileOf(choiceOf(fields[RE_ENTRY_FIELDS]!), ascii(fields[RE_ENTRY_FIELDS + 1]!));
       const next = utf8(fields[RE_ENTRY_FIELDS + 2]!);
       await this.delay(3000); // two Argon2id runs
@@ -215,7 +215,7 @@ export class MockServer {
       vault.requireUnlocked();
       const commit = route === "POST /api/vault/rekey";
       const fields = frameFields(body, RE_ENTRY_FIELDS + 4 + (commit ? 2 : 0));
-      const reEntry = readReEntry(fields, 0);
+      const reEntry = readReEntry(vault, fields, 0);
       const newKeyFile = vault.newKeyFileOf(choiceOf(fields[RE_ENTRY_FIELDS]!), ascii(fields[RE_ENTRY_FIELDS + 1]!));
       const next = utf8(fields[RE_ENTRY_FIELDS + 2]!);
       const consentField = fields[RE_ENTRY_FIELDS + 3]!;
@@ -231,7 +231,7 @@ export class MockServer {
     }
     if (route === "GET /api/rotation") return json(200, vault.rotationList());
     if (route === "POST /api/rotation/forget") {
-      const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
+      const reEntry = readReEntry(vault, frameFields(body, RE_ENTRY_FIELDS), 0);
       return json(200, vault.forgetBeforeRekey(reEntry.keyFile, reEntry.master));
     }
     const rotationDone = /^POST \/api\/rotation\/([^/]+)\/done$/.exec(route);
@@ -264,17 +264,38 @@ export class MockServer {
       vault.unlock(master, keyFile);
       return empty();
     }
+    if (route === "POST /api/passkey/options") return json(200, vault.passkeyOptions());
+    if (route === "POST /api/unlock/passkey") {
+      vault.unlockWithPasskey(readAssertion(frameFields(body, 2), 0));
+      return empty();
+    }
+    if (route === "POST /api/slots/passkey/options") {
+      vault.requireUnlocked();
+      const fields = frameFields(body, RE_ENTRY_FIELDS + 1);
+      const reEntry = readReEntry(vault, fields, 0);
+      return json(200, vault.offerPasskey(reEntry.keyFile, reEntry.master, utf8(fields[RE_ENTRY_FIELDS]!)));
+    }
+    if (route === "POST /api/slots/passkey") {
+      const fields = frameFields(body, 3);
+      return json(201, vault.addPasskey(readAssertion(fields, 0), fields[2]!.length === 0 ? [] : (JSON.parse(utf8(fields[2]!)) as string[])));
+    }
+    if (route === "POST /api/slots/passkey/test") return json(200, vault.testPasskey(readAssertion(frameFields(body, 2), 0)));
+    if (route === "POST /api/vault/master/remove") {
+      vault.requireUnlocked();
+      vault.removeMaster(readReEntry(vault, frameFields(body, RE_ENTRY_FIELDS), 0).passkey);
+      return empty();
+    }
     if (route === "GET /api/slots") return json(200, vault.slotList());
     if (route === "POST /api/slots/remove") {
       const fields = frameFields(body, RE_ENTRY_FIELDS + 1);
-      const reEntry = readReEntry(fields, 0);
+      const reEntry = readReEntry(vault, fields, 0);
       const id = ascii(fields[RE_ENTRY_FIELDS]!);
       if (!/^[0-9a-fA-F]{32}$/.test(id)) throw new HttpError(400, "Malformed request", "MALFORMED_REQUEST");
       await this.delay(1000); // Argon2id for the re-entry
-      return json(200, vault.removeDeviceSlot(reEntry.keyFile, reEntry.master, id));
+      return json(200, vault.removeSlot(reEntry.keyFile, reEntry.master, id, reEntry.passkey));
     }
     if (route === "POST /api/slots/recovery/new") {
-      const reEntry = body.length === 0 ? null : readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
+      const reEntry = body.length === 0 ? null : readReEntry(vault, frameFields(body, RE_ENTRY_FIELDS), 0);
       if (reEntry !== null) await this.delay(1000);
       return offerResponse(vault.offerRecoveryCode(reEntry));
     }
@@ -291,6 +312,11 @@ export class MockServer {
     }
     if (route === "POST /api/recover/finish") {
       const fields = frameFields(body, 5);
+      if (choiceOf(fields[0]!) === 3) {
+        if (fields[1]!.length + fields[2]!.length > 0) throw new HttpError(400, "Malformed request", "MALFORMED_REQUEST");
+        vault.recoverFinishWithoutMaster(utf8(fields[3]!), utf8(fields[4]!));
+        return empty();
+      }
       const newKeyFile = vault.newKeyFileOf(choiceOf(fields[0]!), ascii(fields[1]!));
       await this.delay(3000); // Argon2id for the master and the recovery code
       vault.recoverFinish(newKeyFile, utf8(fields[2]!), utf8(fields[3]!), utf8(fields[4]!));
@@ -329,7 +355,7 @@ export class MockServer {
       vault.requireUnlocked();
       const fields = frameFields(body, 1 + RE_ENTRY_FIELDS);
       const parsed = parseJson(Buffer.from(fields[0]!));
-      const reEntry = readReEntry(fields, 1);
+      const reEntry = readReEntry(vault, fields, 1);
       await this.delay(1000); // derives the key of the foreign token
       return json(201, roundEntry(vault.importTokenWithMaster(parsed, reEntry.keyFile, reEntry.master)));
     }
@@ -341,7 +367,7 @@ export class MockServer {
     if (route === "POST /api/export/age") {
       vault.requireUnlocked();
       const fields = frameFields(body, RE_ENTRY_FIELDS + 1);
-      const reEntry = readReEntry(fields, 0);
+      const reEntry = readReEntry(vault, fields, 0);
       const pass = utf8(fields[RE_ENTRY_FIELDS]!);
       if (pass === "") throw new HttpError(400, "The export passphrase is required");
       if ([...pass].length < 12) throw new HttpError(400, "The export passphrase needs at least 12 characters");
@@ -354,7 +380,7 @@ export class MockServer {
     if (route === "POST /api/export/json-age") {
       vault.requireUnlocked();
       const fields = frameFields(body, RE_ENTRY_FIELDS + 1);
-      const reEntry = readReEntry(fields, 0);
+      const reEntry = readReEntry(vault, fields, 0);
       const pass = utf8(fields[RE_ENTRY_FIELDS]!);
       if (pass === "") throw new HttpError(400, "The export passphrase is required");
       if ([...pass].length < 12) throw new HttpError(400, "The export passphrase needs at least 12 characters");
@@ -367,7 +393,7 @@ export class MockServer {
     if (route === "POST /api/export/selected") {
       vault.requireUnlocked();
       const fields = frameFields(body, RE_ENTRY_FIELDS + 2);
-      const reEntry = readReEntry(fields, 0);
+      const reEntry = readReEntry(vault, fields, 0);
       const pass = utf8(fields[RE_ENTRY_FIELDS]!);
       const idText = utf8(fields[RE_ENTRY_FIELDS + 1]!).trim();
       if (idText === "") throw new HttpError(400, "Select at least one entry to export", "NO_ENTRIES_SELECTED");
@@ -382,7 +408,7 @@ export class MockServer {
     }
     if (route === "POST /api/export/json") {
       vault.requireUnlocked();
-      const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
+      const reEntry = readReEntry(vault, frameFields(body, RE_ENTRY_FIELDS), 0);
       await this.delay(1500);
       vault.verifyReEntry(reEntry.keyFile, reEntry.master);
       const content = vault.exportJson();
@@ -390,7 +416,7 @@ export class MockServer {
     }
     if (route === "POST /api/export/csv") {
       vault.requireUnlocked();
-      const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
+      const reEntry = readReEntry(vault, frameFields(body, RE_ENTRY_FIELDS), 0);
       await this.delay(1500);
       vault.verifyReEntry(reEntry.keyFile, reEntry.master);
       const csv = vault.exportCsv();
@@ -532,7 +558,7 @@ export class MockServer {
           bridge.removePairingOf(id);
           break;
         default: {
-          const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
+          const reEntry = readReEntry(vault, frameFields(body, RE_ENTRY_FIELDS), 0);
           vault.verifyReEntry(reEntry.keyFile, reEntry.master);
           bridge.grant(id);
         }
@@ -561,7 +587,7 @@ export class MockServer {
     }
     if (route === "POST /api/tags/rename") return json(200, vault.renameTag(parseJson(body)));
     if (route === "POST /api/reprompt") {
-      const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
+      const reEntry = readReEntry(vault, frameFields(body, RE_ENTRY_FIELDS), 0);
       await this.delay(1000); // Argon2id
       return json(200, { openUntil: vault.openReprompt(reEntry.keyFile, reEntry.master) });
     }
@@ -670,17 +696,34 @@ function frameFields(body: Uint8Array, n: number): Uint8Array[] {
   }
 }
 
-/** Fields of a master re-entry (docs/API.md "Re-entry"): kind (one byte, 1), key file text, passphrase. */
+/** Fields of a master re-entry (docs/API.md "Re-entry"): kind (one byte), then the two fields of the kind. */
 const RE_ENTRY_FIELDS = 3;
 
-/** A master re-entry at `index`; key file "" = none (the server then uses the preloaded one). */
-function readReEntry(fields: Uint8Array[], index: number): { keyFile: string; master: string } {
+/**
+ * A re-entry at `index`: the master with its key file ("" = none, the server then uses the preloaded one), or a
+ * passkey, which is checked here (`passkey` is the slot it opened).
+ */
+function readReEntry(vault: MockVault, fields: Uint8Array[], index: number): { keyFile: string; master: string; passkey: string | null } {
   const kind = fields[index]!;
-  if (kind.length !== 1) throw new HttpError(400, "Malformed request");
-  if (kind[0] !== 1) throw new HttpError(400, "This version confirms sensitive operations with the master passphrase only");
+  if (kind.length === 1 && kind[0] === 2) {
+    vault.requireUnlocked();
+    return { keyFile: "", master: PASSKEY_CONFIRMED, passkey: vault.openPasskey(readAssertion(fields, index + 1)).id };
+  }
+  if (kind.length !== 1 || kind[0] !== 1) throw new HttpError(400, "Malformed request", "MALFORMED_REQUEST");
   const master = utf8(fields[index + 2]!);
   if (master === "") throw new HttpError(400, "The master passphrase is required");
-  return { keyFile: ascii(fields[index + 1]!).trim(), master };
+  return { keyFile: ascii(fields[index + 1]!).trim(), master, passkey: null };
+}
+
+/** A passkey assertion (docs/API.md "Passkey assertion"): a frame with the public parts, then the PRF output. */
+function readAssertion(fields: Uint8Array[], index: number): MockAssertion {
+  const [credentialId, authenticatorData, clientDataJSON] = frameFields(fields[index]!, 3).map((part) => Buffer.from(part));
+  return {
+    credentialId: credentialId!,
+    authenticatorData: authenticatorData!,
+    clientDataJSON: clientDataJSON!,
+    prf: Buffer.from(fields[index + 1]!),
+  };
 }
 
 /** The key file choice byte of a master slot spec. */
@@ -731,6 +774,7 @@ function offerResponse(offer: RecoveryOfferState): MockResponse {
 }
 
 /** Allowed in the restricted state RECOVERING. */
+const RECOVERING_ROUTES = new Set(["POST /api/recover/finish", "POST /api/passkey/options", "POST /api/slots/passkey/test"]);
 const ALWAYS_ROUTES = new Set(["GET /api/state", "POST /api/lock", "POST /api/quit", "POST /api/ping", "POST /api/passphrase"]);
 
 /**
@@ -832,6 +876,11 @@ const OCTET_ROUTES = new Set([
   "POST /api/entries/login",
   "POST /api/rotation/forget",
   "POST /api/slots/remove",
+  "POST /api/unlock/passkey",
+  "POST /api/slots/passkey/options",
+  "POST /api/slots/passkey",
+  "POST /api/slots/passkey/test",
+  "POST /api/vault/master/remove",
 ]);
 
 /** Replaced by PUT /api/vault/master in vault format 6: the server answers 404. */

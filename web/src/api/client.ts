@@ -25,6 +25,9 @@ import type {
   LeakCheck,
   NewEntry,
   PassphraseSuggestion,
+  PasskeyAssertion,
+  PasskeyOffer,
+  PasskeyOptions,
   Policy,
   PolicyStrength,
   ReEntry,
@@ -72,7 +75,8 @@ export class ApiError extends Error {
     super(serverText(reason, data) ?? message);
     this.name = "ApiError";
     this.status = status;
-    this.kind = kindForStatus(status);
+    // a passkey that opens nothing is shown where it was asked for, not as a wrong passphrase
+    this.kind = reason === "WRONG_PASSKEY" ? "invalid" : kindForStatus(status);
     this.reason = reason;
     this.data = data;
     this.serverMessage = message;
@@ -81,12 +85,12 @@ export class ApiError extends Error {
 
 export type UnlockFailure = "keyFileRequired" | "wrongKeyFile" | "wrongMaster";
 
-/** Maps the unlock error reasons; a 401 without a reason counts as a wrong passphrase. */
+/** Maps the unlock error reasons of the master; a 401 without a reason counts as a wrong passphrase. */
 export function unlockFailure(err: unknown): UnlockFailure | null {
   if (!(err instanceof ApiError)) return null;
   if (err.reason === "KEY_FILE_REQUIRED") return "keyFileRequired";
   if (err.reason === "WRONG_KEY_FILE") return "wrongKeyFile";
-  if (err.reason === "WRONG_MASTER" || err.status === 401) return "wrongMaster";
+  if (err.reason === "WRONG_MASTER" || (err.status === 401 && err.reason !== "WRONG_PASSKEY")) return "wrongMaster";
   return null;
 }
 
@@ -487,12 +491,41 @@ async function recoveryOffer(res: Response): Promise<RecoveryOffer> {
   return { code, groups: [first, second], sequence };
 }
 
-/** Kind byte of a master re-entry (docs/API.md "Re-entry"). */
+/** Kind bytes of a re-entry (docs/API.md "Re-entry"). */
 const RE_ENTRY_MASTER = 1;
+const RE_ENTRY_PASSKEY = 2;
 
-/** The three fields of a master re-entry: kind, key file text (empty: none or the preloaded one), passphrase. */
+/** The two fields of a passkey assertion: a frame of its own with the public parts, and the PRF output. */
+function assertionFields(passkey: PasskeyAssertion): FrameField[] {
+  return [buildSecretFrame([passkey.credentialId, passkey.authenticatorData, passkey.clientDataJSON]), passkey.prf];
+}
+
+/**
+ * The three fields of a re-entry: its kind; then key file text (empty: none or the preloaded one) and
+ * passphrase, or the assertion of a passkey.
+ */
 function reEntryFields(reEntry: ReEntry): FrameField[] {
-  return [Uint8Array.of(RE_ENTRY_MASTER), reEntry.keyFile, reEntry.master];
+  return "passkey" in reEntry
+    ? [Uint8Array.of(RE_ENTRY_PASSKEY), ...assertionFields(reEntry.passkey)]
+    : [Uint8Array.of(RE_ENTRY_MASTER), reEntry.keyFile, reEntry.master];
+}
+
+/** Builds a frame with a re-entry, then `rest` (and `before` in front); a passkey's PRF output is zeroed at once. */
+function reEntryFrame(reEntry: ReEntry, rest: readonly FrameField[] = [], before: readonly FrameField[] = []): Uint8Array<ArrayBuffer> {
+  try {
+    return buildSecretFrame([...before, ...reEntryFields(reEntry), ...rest]);
+  } finally {
+    if ("passkey" in reEntry) reEntry.passkey.prf.fill(0);
+  }
+}
+
+/** Builds a frame with a passkey assertion, then `rest`; the PRF output is zeroed at once. */
+function assertionFrame(passkey: PasskeyAssertion, rest: readonly FrameField[] = []): Uint8Array<ArrayBuffer> {
+  try {
+    return buildSecretFrame([...assertionFields(passkey), ...rest]);
+  } finally {
+    passkey.prf.fill(0);
+  }
 }
 
 /** The key file of a master slot spec: the choice byte (0 none, 1 this file, 2 preloaded), then the text. */
@@ -549,7 +582,7 @@ export const api = {
     recoveryOffer(
       reEntry === null
         ? await request("POST", "/api/slots/recovery/new")
-        : await sendSecret("POST", "/api/slots/recovery/new", buildSecretFrame(reEntryFields(reEntry))),
+        : await sendSecret("POST", "/api/slots/recovery/new", reEntryFrame(reEntry)),
     ),
 
   /** Saves the code offered last, confirmed by its two groups as typed. */
@@ -574,6 +607,36 @@ export const api = {
   unlock: (passphrase: string, keyFile: Uint8Array | null = null): Promise<void> =>
     postUnlockFrame("/api/unlock", passphrase, keyFile),
 
+  /** What the browser needs to ask for a passkey of the vault (an unlock, a re-entry, a test). */
+  passkeyOptions: async (): Promise<PasskeyOptions> => json<PasskeyOptions>(await request("POST", "/api/passkey/options")),
+
+  /** Unlocks with a passkey. Secret frame: the assertion. */
+  unlockWithPasskey: async (passkey: PasskeyAssertion): Promise<void> => {
+    await sendSecret("POST", "/api/unlock/passkey", assertionFrame(passkey));
+  },
+
+  /** The first step of adding a passkey: the re-entry and its name; answers what create() and get() need. */
+  offerPasskey: async (reEntry: ReEntry, name: string): Promise<PasskeyOffer> =>
+    json<PasskeyOffer>(await sendSecret("POST", "/api/slots/passkey/options", reEntryFrame(reEntry, [name]))),
+
+  /** Adds the offered passkey. Secret frame: its assertion, the transports the browser named (JSON). */
+  addPasskey: async (passkey: PasskeyAssertion, transports: readonly string[]): Promise<SlotInfo> =>
+    json<SlotInfo>(await sendSecret("POST", "/api/slots/passkey", assertionFrame(passkey, [jsonBytes(transports)]))),
+
+  /** Whether a passkey still opens the vault; answers the slot it opened (also in the recover flow). */
+  testPasskey: async (passkey: PasskeyAssertion): Promise<SlotInfo> =>
+    json<SlotInfo>(await sendSecret("POST", "/api/slots/passkey/test", assertionFrame(passkey))),
+
+  /** Removes the master passphrase; the re-entry must be a passkey. */
+  removeMaster: async (reEntry: ReEntry): Promise<void> => {
+    await sendSecret("POST", "/api/vault/master/remove", reEntryFrame(reEntry));
+  },
+
+  /** Ends the recover flow without a master passphrase, after a passkey passed testPasskey in it. */
+  recoverFinishWithoutMaster: async (groups: [string, string]): Promise<void> => {
+    await sendSecret("POST", "/api/recover/finish", buildSecretFrame([Uint8Array.of(3), null, null, groups[0], groups[1]]));
+  },
+
   /** Generates a new key file text. Does not change the vault. */
   newKeyFile: async (): Promise<string> => (await request("POST", "/api/keyfile/new")).text(),
 
@@ -587,7 +650,7 @@ export const api = {
    */
   setMaster: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string): Promise<LeakCheck> =>
     leakCheckOf(
-      await sendSecret("PUT", "/api/vault/master", buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master]),
+      await sendSecret("PUT", "/api/vault/master", reEntryFrame(reEntry, [...keyFileChoiceFields(keyFile), master]),
         leakCheckHeaders()),
     ),
 
@@ -597,7 +660,7 @@ export const api = {
    */
   offerRekey: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string, removeOtherSlots: boolean): Promise<RecoveryOffer> => {
     const res = await sendSecret("POST", "/api/vault/rekey/new",
-      buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0)]),
+      reEntryFrame(reEntry, [...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0)]),
       leakCheckHeaders());
     return { ...(await recoveryOffer(res)), leakCheck: leakCheckOf(res) };
   },
@@ -606,16 +669,16 @@ export const api = {
   rekey: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string, removeOtherSlots: boolean, groups: [string, string]): Promise<RekeyOutcome> =>
     json<RekeyOutcome>(
       await sendSecret("POST", "/api/vault/rekey",
-        buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0), groups[0], groups[1]]),
+        reEntryFrame(reEntry, [...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0), groups[0], groups[1]]),
         leakCheckHeaders()),
     ),
 
   /** Every key slot of the unlocked vault: master, passkeys, recovery code, devices (GET /api/slots). */
   slots: async (): Promise<SlotInfo[]> => json<SlotInfo[]>(await request("GET", "/api/slots")),
 
-  /** Removes a device slot (POST /api/slots/remove) with a re-entry; answers the slot removed. */
-  removeDeviceSlot: async (reEntry: ReEntry, id: string): Promise<SlotInfo> =>
-    json<SlotInfo>(await sendSecret("POST", "/api/slots/remove", buildSecretFrame([...reEntryFields(reEntry), id]))),
+  /** Removes a passkey or device slot (POST /api/slots/remove) with a re-entry; answers the slot removed. */
+  removeSlot: async (reEntry: ReEntry, id: string): Promise<SlotInfo> =>
+    json<SlotInfo>(await sendSecret("POST", "/api/slots/remove", reEntryFrame(reEntry, [id]))),
 
   /** The open rotation list of the last re-key; 409 NO_ROTATION without one. */
   rotation: async (): Promise<RotationList> => json<RotationList>(await request("GET", "/api/rotation")),
@@ -630,7 +693,7 @@ export const api = {
    * for good, so it brings a re-entry, like an export.
    */
   forgetBeforeRekey: async (reEntry: ReEntry): Promise<ForgetOutcome> =>
-    json<ForgetOutcome>(await sendSecret("POST", "/api/rotation/forget", buildSecretFrame(reEntryFields(reEntry)))),
+    json<ForgetOutcome>(await sendSecret("POST", "/api/rotation/forget", reEntryFrame(reEntry))),
 
   /** Keep-alive: counts as activity for the server's idle lock. */
   ping: async (): Promise<void> => {
@@ -675,7 +738,7 @@ export const api = {
 
   /** Repeats an import that answered MASTER_REQUIRED, with a re-entry (secret frame: JSON, re-entry). */
   importEntryWithMaster: async (entry: ImportEntry, reEntry: ReEntry): Promise<Entry> =>
-    json<Entry>(await sendSecret("POST", "/api/entries/import-with-master", buildSecretFrame([jsonBytes(entry), ...reEntryFields(reEntry)]))),
+    json<Entry>(await sendSecret("POST", "/api/entries/import-with-master", reEntryFrame(reEntry, [], [jsonBytes(entry)]))),
 
   /**
    * CSV import. `csv` is NOT zeroed here (preview and import send the same file);
@@ -704,7 +767,7 @@ export const api = {
    */
   exportEncrypted: async (reEntry: ReEntry, passphrase: string, content: "json" | "csv" = "csv"): Promise<ExportFile> =>
     exportFile(
-      await sendSecret("POST", content === "json" ? "/api/export/json-age" : "/api/export/age", buildSecretFrame([...reEntryFields(reEntry), passphrase]),
+      await sendSecret("POST", content === "json" ? "/api/export/json-age" : "/api/export/age", reEntryFrame(reEntry, [passphrase]),
         leakCheckHeaders()),
     ),
 
@@ -713,12 +776,12 @@ export const api = {
    * export passphrase, the entry ids separated by commas. Always encrypted. The caller zeroes the returned bytes.
    */
   exportSelected: async (reEntry: ReEntry, passphrase: string, ids: readonly string[]): Promise<ExportFile> =>
-    exportFile(await sendSecret("POST", "/api/export/selected", buildSecretFrame([...reEntryFields(reEntry), passphrase, ids.join(",")]),
+    exportFile(await sendSecret("POST", "/api/export/selected", reEntryFrame(reEntry, [passphrase, ids.join(",")]),
       leakCheckHeaders())),
 
   /** Unencrypted export (the complete Bitwarden JSON, or Bitwarden CSV, in plain text). Secret frame: re-entry. */
   exportPlain: async (reEntry: ReEntry, content: "json" | "csv" = "csv"): Promise<ExportFile> =>
-    exportFile(await sendSecret("POST", content === "json" ? "/api/export/json" : "/api/export/csv", buildSecretFrame(reEntryFields(reEntry)))),
+    exportFile(await sendSecret("POST", content === "json" ? "/api/export/json" : "/api/export/csv", reEntryFrame(reEntry))),
 
   /**
    * Copies of the open vault that still open with an earlier master passphrase and key file
@@ -841,7 +904,7 @@ export const api = {
 
   /** A re-entry opens the entries with re-prompt for two minutes. */
   openReprompt: async (reEntry: ReEntry): Promise<void> => {
-    await sendSecret("POST", "/api/reprompt", buildSecretFrame(reEntryFields(reEntry)));
+    await sendSecret("POST", "/api/reprompt", reEntryFrame(reEntry));
   },
 
   attachments: async (id: string): Promise<Attachment[]> => json<Attachment[]>(await request("GET", `${entryPath(id)}/attachments`)),
@@ -947,7 +1010,7 @@ export const api = {
 
   /** A re-entry in the app for an entry with re-prompt: a grant for one fill in that browser on that site. */
   grantBrowserReprompt: async (id: string, reEntry: ReEntry): Promise<void> => {
-    await sendSecret("POST", `/api/browsers/confirmations/${encodeURIComponent(id)}/reprompt`, buildSecretFrame(reEntryFields(reEntry)));
+    await sendSecret("POST", `/api/browsers/confirmations/${encodeURIComponent(id)}/reprompt`, reEntryFrame(reEntry));
   },
 };
 

@@ -960,10 +960,11 @@ For an unlock (`LOCKED`), a re-entry or a test (`UNLOCKED`, `RECOVERING`). No bo
 
 ```json
 { "challenge": "…", "rpId": "localhost",
-  "credentials": [ { "id": "…", "prfSalt": "…", "transports": ["internal"] } ] }
+  "credentials": [ { "slot": "0a1b2c3d…", "id": "…", "prfSalt": "…", "transports": ["internal"] } ] }
 ```
 
-One entry per passkey slot; `transports` is empty while locked (the names are encrypted). The frontend calls
+One entry per passkey slot; `slot` is its id as in `GET /api/slots` (to test one passkey, the frontend asks for
+that one only); `transports` is empty while locked (the names are encrypted). The frontend calls
 `navigator.credentials.get()` with exactly these credentials in `allowCredentials`, `userVerification: "required"`
 and `extensions.prf.evalByCredential` = each credential's salt, right after a click of the user. · `409 NO_PASSKEY`
 the vault has none · `409` no vault, or `VAULT_TOO_NEW`. The PRF salts are not secret in themselves, but go only to
