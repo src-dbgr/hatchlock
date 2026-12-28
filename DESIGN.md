@@ -656,7 +656,8 @@ sequences of slot operations against a model of these sets (`SlotPolicyPropertyT
   of the key file (on, off, replace) is one call (`setMaster`): the re-entry, then a new slot
   (new id, new kek salt when the master changes, `DK` wrapped anew under the new `SK_M`)
   replaces the old one, if there is one, in one transaction. After a re-entry with a passkey the current
-  master is not needed, so a forgotten one can be replaced. On any error nothing has changed. No record is
+  master is not needed, so a forgotten one can be replaced. The current key file is not in that request either (nor in
+  the recover flow), so a key file other than the vault's own is refused there instead of becoming the one it needs. On any error nothing has changed. No record is
   re-encrypted, no password changes. The new master is always typed, also when only the key
   file changes; on a key-file vault the request names what happens to the key file (kept,
   replaced or explicitly removed), so a slot is never written without the factor it had
@@ -2720,7 +2721,8 @@ slot = credential id, PRF salt (public parameters) || seal(SK_P, aad, DK) || sea
   user verification gives another output, which fails the tag as well (vectors in `passkey-vectors.json`).
 * **Adding one.** Re-entry and name, then `create()` and, always, a `get()` with the same salt; only the output of
   `get()` makes the slot, the same path as an unlock. An output already returned by `create()` must be equal. The
-  server hands out the salt with an offer that is good for one commit in this unlock, so the commit itself needs no second
+  server hands out the salt with an offer that is good for one commit in this unlock; the challenge is bound to that salt, so an
+  answer to an offer that another tab, a lock or another vault has superseded writes nothing. So the commit itself needs no second
   re-entry, as for a new recovery code. `user.id` is random for every passkey, so none replaces another one on the
   authenticator.
 * **Never an open question.** The page names the vault's own credential ids in every `get()`, and asks only after

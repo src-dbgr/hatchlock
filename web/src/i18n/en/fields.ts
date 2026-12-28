@@ -97,9 +97,9 @@ export const fields = {
   "fields.expires.hint": "YYYY-MM-DD, YYYY-MM or MM/YY. The list marks it 30 days before. Leave it empty for none.",
   "fields.expires.clear": "Clear expiry date",
   "fields.favorite.label": "Favourite: list it first",
-  "fields.reprompt.label": "Ask for the master passphrase before showing secrets",
-  "fields.reprompt.clearing": "Turning this off asks for the master passphrase once more.",
-  "fields.reprompt.hint": "Its passwords, hidden values and one-time codes are shown or copied only after the master passphrase; one confirmation opens such entries for two minutes. This guards an unattended session; it is not extra encryption.",
+  "fields.reprompt.label": "Ask me to confirm before showing secrets",
+  "fields.reprompt.clearing": "Turning this off asks you to confirm once more.",
+  "fields.reprompt.hint": "Its passwords, hidden values and one-time codes are shown or copied only after you confirm that it is you; one confirmation opens such entries for two minutes. This guards an unattended session; it is not extra encryption.",
 
   "fields.newEntry.create": "Create entry",
 

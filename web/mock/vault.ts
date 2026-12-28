@@ -520,6 +520,7 @@ export class MockVault {
   recoverFinish(newKeyFile: string | null, master: string, first: string, second: string): void {
     if (this.state !== "RECOVERING") throw new HttpError(409, "The vault is not being recovered");
     this.checkMinLength(master);
+    this.requireOwnKeyFile(newKeyFile);
     const pending = this.confirmed(first, second, "RECOVER");
     this.master = master.normalize("NFC");
     this.keyFile = newKeyFile;
@@ -545,6 +546,8 @@ export class MockVault {
   passkeys: MockPasskey[] = [];
   private challenges: { value: string; purpose: "ASSERT" | "ENROL" }[] = [];
   private passkeyOffer: { prfSalt: Buffer; label: string } | null = null;
+  /** The challenge of the current offer: an answer to another one adds nothing. */
+  private offerChallenge = "";
   private passkeyTested = false;
 
   private challenge(purpose: "ASSERT" | "ENROL"): string {
@@ -616,8 +619,9 @@ export class MockVault {
     if (this.passkeys.length >= 16) throw new HttpError(409, "A vault has at most 16 passkeys", "SLOT_POLICY", { problem: "tooMany" });
     this.checkCredentials(master, keyFile);
     this.passkeyOffer = { prfSalt: randomBytes(32), label: label.trim() };
+    this.offerChallenge = this.challenge("ENROL");
     return {
-      challenge: this.challenge("ENROL"),
+      challenge: this.offerChallenge,
       rpId: "localhost",
       userId: randomBytes(16).toString("base64url"),
       prfSalt: this.passkeyOffer.prfSalt.toString("base64url"),
@@ -630,7 +634,8 @@ export class MockVault {
     this.requireUnlocked();
     this.requireWritable();
     this.checkAssertion(a, "ENROL");
-    if (this.passkeyOffer === null) throw new HttpError(409, "This passkey setup is no longer valid.", "PASSKEY_EXPIRED");
+    const { challenge } = JSON.parse(a.clientDataJSON.toString("utf8")) as { challenge: string };
+    if (this.passkeyOffer === null || challenge !== this.offerChallenge) throw new HttpError(409, "This passkey setup is no longer valid.", "PASSKEY_EXPIRED");
     if (this.passkeys.some((p) => p.credentialId.equals(a.credentialId))) {
       throw new HttpError(409, "This passkey opens the vault already. Nothing was changed.", "PASSKEY_EXISTS");
     }
@@ -645,6 +650,12 @@ export class MockVault {
     this.passkeyOffer = null;
     this.passkeys.push(passkey);
     return passkeySlot(passkey);
+  }
+
+  /** POST /api/slots/passkey/cancel */
+  cancelPasskey(body: unknown): void {
+    this.requireUnlocked();
+    if ((body as { challenge?: unknown }).challenge === this.offerChallenge) this.passkeyOffer = null;
   }
 
   /** POST /api/slots/passkey/test */
@@ -806,6 +817,13 @@ export class MockVault {
     }
   }
 
+  /** After a passkey and in the recover flow: the key file named must be the vault's own; none removes it. */
+  private requireOwnKeyFile(newKeyFile: string | null): void {
+    if (this.keyFile !== null && newKeyFile !== null && newKeyFile !== this.keyFile) {
+      throw new HttpError(401, "Wrong key file", "WRONG_KEY_FILE");
+    }
+  }
+
   /**
    * PUT /api/vault/master: a new master slot, the only way to change the master passphrase or the
    * key file. The re-entry is the current master and key file ("" = none or the preloaded one);
@@ -818,7 +836,9 @@ export class MockVault {
     this.requireUnlocked();
     this.checkMinLength(newMaster);
     this.requireWritable();
-    const sameMaster = reEntryMaster.normalize("NFC") === newMaster.normalize("NFC");
+    const withPasskey = reEntryMaster === PASSKEY_CONFIRMED;
+    if (withPasskey) this.requireOwnKeyFile(newKeyFile);
+    const sameMaster = (withPasskey ? this.master : reEntryMaster.normalize("NFC")) === newMaster.normalize("NFC");
     if (sameMaster && newKeyFile === this.keyFile) {
       throw new HttpError(400, "The new master passphrase is the same as the current one.", "SAME_MASTER");
     }
@@ -897,7 +917,7 @@ export class MockVault {
     this.requireUnlocked();
     this.checkMinLength(newMaster);
     this.requireWritable();
-    if (reEntryMaster.normalize("NFC") === newMaster.normalize("NFC")) {
+    if ((reEntryMaster === PASSKEY_CONFIRMED ? this.master : reEntryMaster.normalize("NFC")) === newMaster.normalize("NFC")) {
       throw new HttpError(400, "A re-key needs a new master passphrase: the one you typed is the current one.", "SAME_MASTER");
     }
     const { passkeys, devices } = this.otherSlots;
@@ -908,8 +928,9 @@ export class MockVault {
   }
 
   /** POST /api/vault/rekey/new */
-  offerRekey(reEntryKeyFile: string, reEntryMaster: string, newMaster: string, consent: boolean): RecoveryOfferState {
+  offerRekey(reEntryKeyFile: string, reEntryMaster: string, newMaster: string, consent: boolean, newKeyFile: string | null = null): RecoveryOfferState {
     this.rekeyChecks(reEntryKeyFile, reEntryMaster, newMaster, consent);
+    if (reEntryMaster === PASSKEY_CONFIRMED) this.requireOwnKeyFile(newKeyFile);
     return this.offer("REKEY", (this.recovery?.sequence ?? 0) + 1);
   }
 

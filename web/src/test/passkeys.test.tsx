@@ -7,7 +7,7 @@ import { parseSecretFrame } from "../lib/secretFrame";
 import type { MockOptions } from "../../mock/server.ts";
 import { axeViolations } from "./axe";
 import { installPasskeys, removePasskeys } from "./fakePasskey";
-import { confirmRecoveryCode, formError, installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
+import { confirmRecoveryCode, DEV_KEY_FILE, formError, installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
 
 const NEW_MASTER = "violet harbour candle orbit";
 const TOKEN = `spm1:${"A".repeat(60)}`;
@@ -120,6 +120,49 @@ describe("passkeys: adding one", () => {
     await screen.findByRole("dialog", { name: "Security" });
     expect(passkeys.create).toHaveBeenCalledTimes(1);
     expect(vault.passkeys).toHaveLength(1);
+  });
+
+  it("overwrites the output of create() at once, whatever happens next", async () => {
+    const { user, passkeys, vault } = await start();
+    passkeys.prfAtCreate = true;
+    passkeys.get.mockRejectedValueOnce(new DOMException("fake", "NotAllowedError"));
+    await addPasskey(user);
+    await waitFor(() => expect(formError()).toMatch(/was not confirmed/));
+    expect(passkeys.outputs).toHaveLength(1);
+    expect(new Uint8Array(passkeys.outputs[0]!)).toEqual(new Uint8Array(32));
+    // and still notices a different one after the second try
+    for (const secret of passkeys.credentials.values()) secret.withUv = Buffer.alloc(32, 7);
+    await user.click(screen.getByRole("button", { name: "Confirm the new passkey" }));
+    await waitFor(() => expect(formError()).toMatch(/inconsistent results/));
+    expect(vault.passkeys).toHaveLength(0);
+    for (const output of passkeys.outputs) expect(new Uint8Array(output)).toEqual(new Uint8Array(32));
+  });
+
+  it("drops the setup on the server when the user gives up or closes the dialog", async () => {
+    const { user, mock } = await start();
+    const toCreate = async () => {
+      const dialog = await screen.findByRole("dialog", { name: "Security" });
+      await user.click(within(dialog).getByRole("button", { name: "Add a passkey" }));
+      await user.type(screen.getByLabelText("Current master passphrase"), SAMPLE_MASTER);
+      await user.click(screen.getByRole("button", { name: "Continue" }));
+      await screen.findByRole("button", { name: "Create the passkey" });
+    };
+    await openSecurity(user);
+    await toCreate();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/slots/passkey/cancel")).toHaveLength(1));
+    await toCreate();
+    await user.click(screen.getByRole("button", { name: "Close dialog" }));
+    const discard = screen.queryByRole("button", { name: /Discard/ });
+    if (discard !== null) await user.click(discard);
+    await waitFor(() => expect(mock.callsTo("POST", "/api/slots/passkey/cancel")).toHaveLength(2));
+  });
+
+  it("does not cancel a setup that was completed", async () => {
+    const { user, mock } = await start();
+    await added(user);
+    await user.click(screen.getByRole("button", { name: "Close dialog" }));
+    expect(mock.callsTo("POST", "/api/slots/passkey/cancel")).toHaveLength(0);
   });
 
   it("says that the device has a passkey for this vault already", async () => {
@@ -317,6 +360,27 @@ describe("passkeys: a vault without a master passphrase", () => {
     await user.click(screen.getByRole("button", { name: "Add entry" }));
     await waitFor(() => expect(formError()).toBe("The two passphrases differ."));
     expect(mock.callsTo("POST", "/api/entries/import-with-master")).toHaveLength(0);
+  });
+});
+
+describe("passkeys: a new master passphrase on a vault with a key file", () => {
+  it("refuses another key file than the vault's own", async () => {
+    const { user, vault } = await start();
+    await added(user);
+    vault.setSeedKeyFile(DEV_KEY_FILE, false);
+    await user.click(screen.getByRole("button", { name: "Close dialog" }));
+    window.dispatchEvent(new Event("focus")); // the tab reads the state again
+    const dialog = await openSecurity(user);
+    await within(dialog).findByText("Master passphrase with key file, or passkey");
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    await user.upload(await screen.findByLabelText("Key file"), new File([`spmk1:${"A".repeat(48)}`], "other.key"));
+    await user.type(screen.getByLabelText("New master passphrase"), NEW_MASTER);
+    await user.type(screen.getByLabelText("Repeat new master passphrase"), NEW_MASTER);
+    await user.click(screen.getByRole("button", { name: "Change master passphrase" }));
+    await waitFor(() => expect(formError()).toBe("Wrong key file"));
+    await user.upload(screen.getByLabelText("Key file"), new File([DEV_KEY_FILE], "vault.key"));
+    await user.click(screen.getByRole("button", { name: "Change master passphrase" }));
+    await waitFor(() => expect(toasts().join()).toContain("Master passphrase changed."));
   });
 });
 

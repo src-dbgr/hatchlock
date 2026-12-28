@@ -223,7 +223,7 @@ export class MockServer {
       const consent = consentField[0] === 1;
       if (!commit) {
         await this.delay(1000);
-        return offerResponse(vault.offerRekey(reEntry.keyFile, reEntry.master, next, consent));
+        return offerResponse(vault.offerRekey(reEntry.keyFile, reEntry.master, next, consent, newKeyFile));
       }
       await this.delay(3000);
       return json(200, vault.rekey(reEntry.keyFile, reEntry.master, newKeyFile, next, consent,
@@ -296,6 +296,10 @@ export class MockServer {
     if (route === "POST /api/slots/passkey") {
       const fields = frameFields(body, 3);
       return json(201, vault.addPasskey(readAssertion(fields, 0), fields[2]!.length === 0 ? [] : (JSON.parse(utf8(fields[2]!)) as string[])));
+    }
+    if (route === "POST /api/slots/passkey/cancel") {
+      vault.cancelPasskey(parseJson(body));
+      return empty();
     }
     if (route === "POST /api/slots/passkey/test") return json(200, vault.testPasskey(readAssertion(frameFields(body, 2), 0)));
     if (route === "POST /api/vault/master/remove") {

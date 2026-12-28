@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from "react";
-import { api, ApiError, hasReason } from "../api/client";
+import { api, ApiError, hasReason, UNLOCK_FAILURE_MESSAGES } from "../api/client";
 import type { KeyFileChoice, RecoveryOffer } from "../api/types";
 import { AuthFooter } from "../components/AppVersion";
 import { Brand } from "../components/Brand";
@@ -183,7 +183,11 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
   };
 
   const finishFailed = (err: unknown) => {
-    if (err instanceof ApiError && err.kind === "invalid") {
+    if (hasReason(err, "WRONG_KEY_FILE")) {
+      keyFile.force(); // also for the one given at start
+      setError(UNLOCK_FAILURE_MESSAGES.wrongKeyFile);
+      setStep("master");
+    } else if (err instanceof ApiError && err.kind === "invalid") {
       // e.g. the new master is too short after all: back to it, the flow goes on
       setError(err.message);
       setStep("master");

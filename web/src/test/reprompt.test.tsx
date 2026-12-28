@@ -18,7 +18,7 @@ describe("re-prompt", () => {
   it("asks for the master passphrase, opens the entries with POST /api/reprompt and repeats the request", async () => {
     const mock = installMock();
     const { user, card } = await openEntry("Jane Doe");
-    expect(within(card.closest("li")!).getByText("Asks for the master passphrase")).toBeTruthy();
+    expect(within(card.closest("li")!).getByText("Asks you to confirm")).toBeTruthy();
     const show = within(card).getByRole("button", { name: "Show Passport of Jane Doe" });
     await user.click(show);
     const dialog = await screen.findByRole("dialog", { name: "Master passphrase needed" });
@@ -91,7 +91,7 @@ describe("re-prompt", () => {
 
     await user.click(within(card).getByRole("button", { name: /Edit/ }));
     let dialog = await screen.findByRole("dialog", { name: "Edit Visa" });
-    await user.click(within(dialog).getByRole("checkbox", { name: "Ask for the master passphrase before showing secrets" }));
+    await user.click(within(dialog).getByRole("checkbox", { name: "Ask me to confirm before showing secrets" }));
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(content()).toEqual([true]);
@@ -99,8 +99,8 @@ describe("re-prompt", () => {
 
     await user.click(within(card).getByRole("button", { name: /Edit/ }));
     dialog = await screen.findByRole("dialog", { name: "Edit Visa" });
-    await user.click(within(dialog).getByRole("checkbox", { name: "Ask for the master passphrase before showing secrets" }));
-    expect(within(dialog).getByText("Turning this off asks for the master passphrase once more.")).toBeTruthy();
+    await user.click(within(dialog).getByRole("checkbox", { name: "Ask me to confirm before showing secrets" }));
+    expect(within(dialog).getByText("Turning this off asks you to confirm once more.")).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     const ask = await screen.findByRole("dialog", { name: "Master passphrase needed" });
     await user.type(within(ask).getByLabelText("Master passphrase"), SAMPLE_MASTER);

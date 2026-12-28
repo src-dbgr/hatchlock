@@ -43,11 +43,14 @@ export async function askPasskey(slot?: string): Promise<PasskeyAssertion> {
   return assertion(slot === undefined ? options : { ...options, credentials: options.credentials.filter((c) => c.slot === slot) });
 }
 
-/** What create() gave: the new credential, and its PRF output if the authenticator computed one already. */
+/**
+ * What create() gave: the new credential and, if the authenticator computed a PRF output already, the SHA-256 of it. The
+ * output itself is overwritten at once: it is only compared, and the user may leave before the second step.
+ */
 export interface CreatedPasskey {
   credentialId: string;
   transports: string[];
-  prf: Uint8Array | null;
+  prfDigest: Uint8Array | null;
 }
 
 /** Creates the offered passkey. It opens nothing yet: confirmPasskey asks for it once. */
@@ -73,8 +76,17 @@ export async function createPasskey(offer: PasskeyOffer, vaultName: string): Pro
   return {
     credentialId: toBase64Url(new Uint8Array(credential.rawId)),
     transports: typeof response.getTransports === "function" ? response.getTransports() : [],
-    prf: prfOutput(credential),
+    prfDigest: await digestOf(prfOutput(credential)),
   };
+}
+
+async function digestOf(prf: Uint8Array | null): Promise<Uint8Array | null> {
+  if (prf === null) return null;
+  try {
+    return new Uint8Array(await crypto.subtle.digest("SHA-256", prf as Uint8Array<ArrayBuffer>));
+  } finally {
+    prf.fill(0);
+  }
 }
 
 /**
@@ -87,11 +99,12 @@ export async function confirmPasskey(offer: PasskeyOffer, created: CreatedPasske
     rpId: offer.rpId,
     credentials: [{ slot: "", id: created.credentialId, prfSalt: offer.prfSalt, transports: created.transports }],
   });
-  if (created.prf !== null) {
-    const same = created.prf.length === answer.prf.length && created.prf.every((byte, i) => byte === answer.prf[i]);
-    created.prf.fill(0);
-    created.prf = null;
-    if (!same) {
+  if (created.prfDigest !== null) {
+    const answered = await crypto.subtle.digest("SHA-256", answer.prf as Uint8Array<ArrayBuffer>).catch((err: unknown) => {
+      answer.prf.fill(0);
+      throw err;
+    });
+    if (toBase64Url(new Uint8Array(answered)) !== toBase64Url(created.prfDigest)) {
       answer.prf.fill(0);
       throw new PasskeyError("inconsistent");
     }

@@ -77,7 +77,7 @@ export const server: Translation<typeof source> = {
   "server.MASTER_REQUIRED": "Dieses Token wurde ausserhalb des Tresors erstellt; geben Sie das Master-Passwort ein, um es zu importieren.",
   "server.MASTER_RE_ENTRY_ONLY": "Diese Aktion braucht das Master-Passwort selbst; ein Passkey genügt nicht.",
   "server.NO_MASTER": "Dieser Tresor hat kein Master-Passwort. Verwenden Sie einen seiner Passkeys oder Ihren Wiederherstellungscode.",
-  "server.SLOT_NOT_FOUND": "Der Tresor hat dieses Gerät nicht mehr (es wurde vielleicht inzwischen entfernt). Nichts wurde geändert.",
+  "server.SLOT_NOT_FOUND": "Dieser Passkey oder dieses Gerät ist nicht mehr im Tresor (vielleicht inzwischen entfernt). Nichts wurde geändert.",
   "server.SLOT_NOT_REMOVABLE.master": "Das Master-Passwort wird hier nicht entfernt: Legen Sie stattdessen ein neues fest. Nichts wurde geändert.",
   "server.SLOT_NOT_REMOVABLE.recovery": "Der Wiederherstellungscode wird nie entfernt, nur durch einen neuen ersetzt. Nichts wurde geändert.",
   "server.SLOT_NOT_REMOVABLE.newer": "Diesen Zugang zum Tresor hat eine neuere Hatchlock-Version hinzugefügt; diese Version lässt ihn unverändert. Nichts wurde geändert.",

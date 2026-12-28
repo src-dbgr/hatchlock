@@ -114,7 +114,7 @@ describe("devices with Touch ID or Face ID", () => {
     mock.server.dir.current.deviceSlots = [];
     await user.type(within(remove).getByLabelText("Current master passphrase"), SAMPLE_MASTER);
     await user.click(within(remove).getByRole("button", { name: "Remove device" }));
-    await waitFor(() => expect(formError()).toMatch(/no such device any more/));
+    await waitFor(() => expect(formError()).toMatch(/no longer in the vault/));
   });
 
   it("speaks German", async () => {

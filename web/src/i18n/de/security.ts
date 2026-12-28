@@ -31,7 +31,7 @@ export const security: Translation<typeof source> = {
   "security.notify.keyFileReplaced":
     "Schlüsseldatei ersetzt. Die alte Schlüsseldatei öffnet den Tresor nicht mehr. Bewahren Sie eine Sicherung auf!",
   "security.notify.keyFileAdded": "Der Tresor ist jetzt mit der Schlüsseldatei geschützt. Bewahren Sie eine Sicherung auf!",
-  "security.notify.keyFileRemoved": "Schlüsseldatei entfernt. Der Tresor ist nur noch durch das Master-Passwort geschützt.",
+  "security.notify.keyFileRemoved": "Schlüsseldatei entfernt. Das Master-Passwort gilt jetzt ohne sie.",
   "security.notify.recoveryCodeSet":
     "Wiederherstellungscode {sequence} ist eingerichtet und öffnet jetzt diesen Tresor; Ihr bisheriger Code tut das nicht mehr. Hatchlock behält keine Kopie: Bewahren Sie das neue Blatt sicher auf und vernichten Sie das alte.",
   "security.changed.recoveryCodeSet":
@@ -66,7 +66,7 @@ export const security: Translation<typeof source> = {
   "security.recovery.lead":
     "Ein neuer Wiederherstellungscode ersetzt den aktuellen, sobald Sie ihn notiert und bestätigt haben. Bis dahin bleibt der aktuelle Code gültig. Bestätigen Sie, dass Sie es sind.",
   "security.remove.warning":
-    "Der Tresor ist dann nur noch durch Ihr Master-Passwort geschützt. Eine gestohlene Tresordatei kann durch Erraten des Master-Passworts angegriffen werden.",
+    "Ihr Master-Passwort gilt dann ohne die Schlüsseldatei; eine gestohlene Tresordatei kann so durch Erraten des Master-Passworts angegriffen werden.",
 
   // Browsers dialog
   "security.browsers.title": "Browser",
@@ -174,7 +174,7 @@ export const security: Translation<typeof source> = {
   "security.request.who": "{browser} («{label}»)",
   "security.request.lookups": "Der Browser {who} hat seit dem Entsperren des Tresors 200 Websites abgefragt.",
   "security.request.reprompt":
-    "Der Browser {who} fragt nach «{entry}» auf {host}. Dieser Eintrag verlangt zuerst Ihr Master-Passwort.",
+    "Der Browser {who} fragt nach «{entry}» auf {host}. Dieser Eintrag verlangt zuerst Ihre Bestätigung in dieser App.",
   "security.request.secret": "Der Browser {who} möchte {what} von «{entry}» auf {host}.",
   "security.request.cardEach": "Jede Karte, die der Browser ausfüllt, braucht Ihren Klick hier; er nennt die Karte und die Seite.",
   "security.request.identityScope": "Der Browser {who} möchte Namen, Adressen und weitere Angaben Ihrer Identitäten in Webformulare ausfüllen.",
@@ -186,7 +186,7 @@ export const security: Translation<typeof source> = {
   "security.request.limitUnlock":
     "Er hat seit dem Entsperren 20 Passwörter und Codes erhalten; für jedes weitere ist hier Ihr Klick nötig.",
   "security.request.tooEarly": "Sehen Sie sich die Anfrage eine Sekunde lang an, bevor Sie sie erlauben.",
-  "security.request.enterMaster": "Master-Passwort eingeben…",
+  "security.request.enterMaster": "Bestätigen, dass Sie es sind…",
   "security.request.allowLater": "Nach einer Sekunde verfügbar",
   "security.request.allowLookups": "200 weitere Abfragen erlauben",
   "security.request.allowOnce": "Einmal erlauben",

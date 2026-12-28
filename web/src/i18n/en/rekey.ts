@@ -30,7 +30,7 @@ export const rekey = {
   "rekey.explain.does":
     "The vault gets a new data key, a new master passphrase and a new recovery code, in one step. Every password stays exactly the same right now, so nothing breaks.",
   "rekey.explain.protects":
-    "Protected afterwards: whoever has the former key, the old master passphrase or recovery code, or a copy of the file from before, cannot open the vault from now on, nor anything you add or change later.",
+    "Protected afterwards: whoever has the former key, an old master passphrase, recovery code, passkey or device, or a copy of the file from before, cannot open the vault from now on, nor anything you add or change later.",
   "rekey.explain.notProtected":
     "Not protected: a copy from before (a backup, sync history, a lost laptop) still opens with the secrets of its time, and the passwords in it stay valid at the sites until you change them there.",
   "rekey.explain.sync":
@@ -61,7 +61,7 @@ export const rekey = {
   "rekey.done.removedSlots": "{passkeys} passkey(s) and {devices} device(s) no longer open the vault.",
   "rekey.done.backupHeading": "Make a new backup",
   "rekey.done.backupText":
-    "Backups from before the re-key still open with the old master passphrase and recovery code, and give everything they held. Make a backup of the re-keyed vault now and remove the old ones where you keep them.",
+    "Backups from before the re-key still open with what opened them then (the old master passphrase and recovery code, passkeys and devices), and give everything they held. Make a backup of the re-keyed vault now and remove the old ones where you keep them.",
   "rekey.done.backup": "Make a backup now",
   "rekey.done.backingUp": "Backing up…",
   "rekey.done.backedUp": "Backup saved: {file}",

@@ -93,6 +93,15 @@ export function SecurityDialog({
   const [passkeyOffer, setPasskeyOffer] = useState<PasskeyOffer | null>(null);
   const [created, setCreated] = useState<CreatedPasskey | null>(null);
   const [passkeyName, setPasskeyName] = useState("");
+  /** The challenge of the offer the server still holds; dropped there when the user gives up or leaves the dialog. */
+  const openOffer = useRef<string | null>(null);
+  const dropOffer = () => {
+    const challenge = openOffer.current;
+    openOffer.current = null;
+    // nothing to tell the user if it fails: the offer ends with the next lock or after five minutes anyway
+    if (challenge !== null) api.cancelPasskey(challenge).catch(() => undefined);
+  };
+  useEffect(() => dropOffer, []); // when the dialog goes away
   /** The passkey being tested (its slot id). */
   const [testing, setTesting] = useState<string | null>(null);
 
@@ -322,6 +331,7 @@ export function SecurityDialog({
     e.preventDefault();
     void withReEntry(async (reEntry) => {
       const next = await api.offerPasskey(reEntry, passkeyName);
+      openOffer.current = next.challenge;
       setCreated(null);
       setPasskeyOffer(next);
       go("createPasskey");
@@ -340,6 +350,7 @@ export function SecurityDialog({
       const passkey = created ?? (await createPasskey(passkeyOffer, info.vault.name));
       setCreated(passkey);
       const slot = await api.addPasskey(await confirmPasskey(passkeyOffer, passkey), passkey.transports);
+      openOffer.current = null; // used up
       notify(t("passkey.notify.added", { label: deviceName(slot) }), "success");
       setPasskeyOffer(null);
       setCreated(null);
@@ -353,6 +364,7 @@ export function SecurityDialog({
         // this passkey cannot be added: the next try starts over, with a new offer
         setCreated(null);
         setPasskeyOffer(null);
+        dropOffer();
         go("addPasskey");
       }
       if (err instanceof ApiError && err.kind === "invalid") fail(null, err.message);
@@ -360,6 +372,13 @@ export function SecurityDialog({
     } finally {
       setBusy(false);
     }
+  };
+
+  const cancelPasskey = () => {
+    dropOffer();
+    setPasskeyOffer(null);
+    setCreated(null);
+    go("status");
   };
 
   const testPasskey = async (slot: SlotInfo) => {
@@ -926,7 +945,7 @@ export function SecurityDialog({
           {errorLine}
           {created !== null && !busy ? <p className="small muted">{t("passkey.create.leftover")}</p> : null}
           <div className="dialog-actions">
-            <button type="button" className="button" onClick={() => go("status")} disabled={busy}>
+            <button type="button" className="button" onClick={cancelPasskey} disabled={busy}>
               {t("common.cancel")}
             </button>
             <button type="button" className="button button-primary" onClick={() => void addPasskey()} disabled={busy || readOnly} data-autofocus>

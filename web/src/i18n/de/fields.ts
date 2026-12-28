@@ -88,9 +88,9 @@ export const fields: Translation<typeof source> = {
   "fields.expires.hint": "JJJJ-MM-TT, JJJJ-MM oder MM/JJ. Die Liste markiert den Eintrag 30 Tage vorher. Leer lassen für kein Ablaufdatum.",
   "fields.expires.clear": "Ablaufdatum entfernen",
   "fields.favorite.label": "Favorit: zuoberst auflisten",
-  "fields.reprompt.label": "Vor dem Anzeigen von Geheimnissen nach dem Master-Passwort fragen",
-  "fields.reprompt.clearing": "Wenn Sie dies ausschalten, wird noch einmal nach dem Master-Passwort gefragt.",
-  "fields.reprompt.hint": "Seine Passwörter, verborgenen Werte und Einmalcodes werden erst nach dem Master-Passwort angezeigt oder kopiert; eine Bestätigung öffnet solche Einträge für zwei Minuten. Das schützt eine unbeaufsichtigte Sitzung; es ist keine zusätzliche Verschlüsselung.",
+  "fields.reprompt.label": "Vor dem Anzeigen von Geheimnissen eine Bestätigung verlangen",
+  "fields.reprompt.clearing": "Wenn Sie dies ausschalten, müssen Sie es noch einmal bestätigen.",
+  "fields.reprompt.hint": "Seine Passwörter, verborgenen Werte und Einmalcodes werden erst angezeigt oder kopiert, wenn Sie bestätigen, dass Sie es sind; eine Bestätigung öffnet solche Einträge für zwei Minuten. Das schützt eine unbeaufsichtigte Sitzung; es ist keine zusätzliche Verschlüsselung.",
 
   "fields.newEntry.create": "Eintrag erstellen",
 

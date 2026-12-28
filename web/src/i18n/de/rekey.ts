@@ -27,7 +27,7 @@ export const rekey: Translation<typeof en> = {
   "rekey.explain.does":
     "Der Tresor erhält in einem Schritt einen neuen Datenschlüssel, ein neues Master-Passwort und einen neuen Wiederherstellungscode. Jedes Passwort bleibt vorerst genau gleich, es geht also nichts kaputt.",
   "rekey.explain.protects":
-    "Danach geschützt: Wer den bisherigen Schlüssel, das alte Master-Passwort oder den alten Wiederherstellungscode oder eine Kopie der Datei von vorher hat, kann den Tresor von nun an nicht mehr öffnen, auch nichts, was Sie später hinzufügen oder ändern.",
+    "Danach geschützt: Wer den bisherigen Schlüssel, ein altes Master-Passwort, einen alten Wiederherstellungscode, Passkey oder ein Gerät von vorher oder eine Kopie der Datei von vorher hat, kann den Tresor von nun an nicht mehr öffnen, auch nichts, was Sie später hinzufügen oder ändern.",
   "rekey.explain.notProtected":
     "Nicht geschützt: Eine Kopie von vorher (ein Backup, der Verlauf einer Synchronisation, ein verlorener Laptop) öffnet sich weiterhin mit den Geheimnissen ihrer Zeit, und die Passwörter darin bleiben auf den Websites gültig, bis Sie sie dort ändern.",
   "rekey.explain.sync":
@@ -57,7 +57,7 @@ export const rekey: Translation<typeof en> = {
   "rekey.done.removedSlots": "{passkeys} Passkey(s) und {devices} Gerät(e) öffnen den Tresor nicht mehr.",
   "rekey.done.backupHeading": "Neues Backup erstellen",
   "rekey.done.backupText":
-    "Backups von vor dem Neuverschlüsseln öffnen sich weiterhin mit dem alten Master-Passwort und dem alten Wiederherstellungscode und geben alles preis, was sie enthielten. Erstellen Sie jetzt ein Backup des neu verschlüsselten Tresors und entfernen Sie die alten dort, wo Sie sie aufbewahren.",
+    "Backups von vor dem Neuverschlüsseln öffnen sich weiterhin mit dem, was sie damals öffnete (altes Master-Passwort, alter Wiederherstellungscode, Passkeys und Geräte), und geben alles preis, was sie enthielten. Erstellen Sie jetzt ein Backup des neu verschlüsselten Tresors und entfernen Sie die alten dort, wo Sie sie aufbewahren.",
   "rekey.done.backup": "Jetzt ein Backup erstellen",
   "rekey.done.backingUp": "Backup wird erstellt…",
   "rekey.done.backedUp": "Backup gespeichert: {file}",

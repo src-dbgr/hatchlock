@@ -2066,7 +2066,9 @@ L. **localhost** (section 6), its own release after U, **after a second
    *Not built:* creating a vault with a passkey instead of a master, and the offer to add one right after
    creation (13.1), and keeping passkeys through a re-key (9.2). To confirm on real devices: section 7.3, and whether
    every browser asks for the second prompt of an enrollment (`get()` after `create()`) without another click; if one
-   does not, the app shows a button for it.
+   does not, the app shows a button for it. The same for unlock and every re-entry, above all in Safari, which wants a
+   user gesture: `get()` follows the click only after the page proof and the request for the options, and in an export or
+   a new master also after the strength check of the passphrase.
 4. **Re-key and guided rotation**: "what leaked" step, re-key with kept
    passkeys, rotation list in the state record, checklist, forget step, backup
    reminder, CLI `hatch rekey` for master-only vaults. Tests: every password

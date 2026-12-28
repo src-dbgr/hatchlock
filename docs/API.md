@@ -898,7 +898,8 @@ chooses it) unless the user explicitly removes it.
 its passkeys. Only after a passkey of the vault passed `POST /api/slots/passkey/test` in this flow
 (`409 PASSKEY_PROOF_REQUIRED` otherwise), so that nobody ends up with passkeys that do not work.
 → `204` · `400` too short / `PASSPHRASE_BREACHED` ("Leak check of a new passphrase") /
-`RECOVERY_CODE_CONFIRMATION` (nothing written, still `RECOVERING`) ·
+`RECOVERY_CODE_CONFIRMATION` (nothing written, still `RECOVERING`) · `401 WRONG_KEY_FILE` the vault has a key file and
+this is another one (likewise) ·
 `409 RECOVERY_CODE_EXPIRED`. Cancelling is `POST /api/lock`: nothing changed, the old code and
 master still work.
 
@@ -990,14 +991,20 @@ The frontend then calls `navigator.credentials.create()` (`user.id` = `userId`, 
 = `existing`; user verification required; `residentKey: "discouraged"`; `prf.eval.first` = `prfSalt`) and right after
 it `get()` for the new credential with the same salt: only the output of `get()` is used, and if `create()` returned
 one too, both must be equal. The offer is good for one `POST /api/slots/passkey`, which is why that request needs no
-second re-entry; the next offer, a lock or five minutes end it. · `409 SLOT_POLICY` 16 passkeys already · errors of
+second re-entry; the next offer, a lock, `POST /api/slots/passkey/cancel` or five minutes end it. · `409 SLOT_POLICY` 16 passkeys already · errors of
 the re-entry · `409 VAULT_READ_ONLY` · `423`.
 
 #### `POST /api/slots/passkey` – add the passkey
 Body: secret frame with three fields: (1) and (2) the assertion of the new passkey, answering the challenge of the
-offer; (3) its transports (`response.getTransports()`) as a JSON array, or empty. One transaction writes the slot. →
+offer; (3) its transports (`response.getTransports()`) as a JSON array, or empty. The challenge belongs to the PRF salt
+of its offer: an answer to an offer that is no longer the current one writes nothing (`409 PASSKEY_EXPIRED`). One
+transaction writes the slot. →
 `201 Slot` · `400 PASSKEY_CHECK_FAILED` / `PASSKEY_NO_PRF` · `409 PASSKEY_EXPIRED` · `409 PASSKEY_EXISTS` ·
 `409 VAULT_READ_ONLY` · `423`.
+
+#### `POST /api/slots/passkey/cancel` – give up adding a passkey
+Vault must be unlocked. Body `{ "challenge": "…" }`, that of the offer: drops it, if it is still the current one, and
+leaves any other. → `204`, also if there is nothing to drop.
 
 #### `POST /api/slots/passkey/test` – does a passkey still open the vault?
 `UNLOCKED` or `RECOVERING`. Body: secret frame with the two fields of a passkey assertion. Changes nothing in the
@@ -1074,7 +1081,7 @@ when the user ticked "Remove the key file from this vault".
 | change the master, keep the key file | current master (+ key file) | 1 with the same key file, or 2 | new |
 | turn the key file on, or replace it | current master (+ current key file) | 1 with the new key file | the same |
 | turn the key file off | current master + key file | 0 | the same |
-| replace a forgotten master, or set one | passkey | 0, 1 or 2, always explicit | new |
+| replace a forgotten master, or set one | passkey | 0, or 1 or 2 with the vault's own key file, always explicit | new |
 
 The new passphrase must be at least `minMasterLength` characters (`400`). If it is the same
 passphrase as the re-entry's after Unicode NFC normalisation (the encoding the key derivation
@@ -1082,10 +1089,13 @@ uses) and the key file stays the same, nothing would change: `400 SAME_MASTER` (
 passphrase is the same as the current one."), before any Argon2id run, whether or not the
 re-entry is right. Then the re-entry is checked (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`,
 `400 KEY_FILE_REQUIRED`). Choice 1 without a key file, a key file with choice 0 or 2, choice 2
-without `--keyfile`, or another choice byte: `400`. A new master is checked against the file of
+without `--keyfile`, or another choice byte: `400`. After a re-entry with a passkey the current key file is not in the
+request, so on a vault with one, a key file other than the vault's own is refused (`401 WRONG_KEY_FILE`, before any
+Argon2id run) rather than bound to the new slot by mistake; remove it (choice 0) to use another one afterwards. If the
+new master opens the current slot and the key file stays, that is `400 SAME_MASTER` as well. A new master is checked against the file of
 `X-Breach-File` before the re-entry ("Leak check of a new passphrase"). **No password changes**: the data key stays
 the same, only the master slot is new (one transaction). → `204` · `409 VAULT_READ_ONLY` ·
-`423` locked. Takes about 3 s (two Argon2id runs; one when only the key file changes, or with a passkey). The
+`423` locked. Takes about 3 s (two Argon2id runs; one when only the key file changes). The
 command line (`hatch master`, `hatch keyfile on|off`) does the same.
 
 ### Re-key and rotation
@@ -1108,7 +1118,7 @@ that is the re-entry's after NFC (`400 SAME_MASTER`, before any Argon2id run), t
 `X-Breach-File` (`400 PASSPHRASE_BREACHED`, "Leak check of a new passphrase"), passkey or device slots without
 consent (`409 REKEY_REMOVES_SLOTS`), room in the keyring for the former data key (`409 REKEY_KEYRING_FULL`),
 then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). After a re-entry with a
-passkey the new master is tried on the current master slot (one Argon2id run): `400 SAME_MASTER` if it opens it. →
+passkey, a key file other than the vault's own is `401 WRONG_KEY_FILE`, and the new master is tried on the current master slot (one Argon2id run): `400 SAME_MASTER` if it opens it. →
 `200` with a new
 recovery code exactly as `POST /api/slots/recovery/new` (the code as `text/plain`, `X-Recovery-Groups`,
 `X-Recovery-Sequence`); it replaces any code offered before. · `409 VAULT_READ_ONLY` · `423`.
@@ -1203,7 +1213,7 @@ vault; `hatch vaults restore <file> <name>` takes one in as a new vault.
 Body `{ "file": "vault (conflicted copy 2026-12-24).db" }`: a file name of
 `conflictCopies`, nothing else (no path). The vault must be unlocked and writable.
 The file is copied into a private temporary file and verified with the vault's
-key (DESIGN.md 9.22); it is never changed. Every version of every entry is kept
+key (DESIGN.md 9.21); it is never changed. Every version of every entry is kept
 (see "Conflict copies"); unlock methods are never taken from the copy. One
 transaction: a refusal writes nothing.
 → `200 { "changed": true, "added": 1, "updated": 2, "removed": 0, "copies": ["<id>"], "heldSlots": 0, "settings": [] }`

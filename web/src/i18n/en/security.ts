@@ -30,7 +30,7 @@ export const security = {
   "security.notify.noKeyFile": "This vault has no key file (any more).",
   "security.notify.keyFileReplaced": "Key file replaced. The old key file no longer opens the vault. Keep a backup!",
   "security.notify.keyFileAdded": "Vault is now protected with the key file. Keep a backup!",
-  "security.notify.keyFileRemoved": "Key file removed. The vault is protected by the master passphrase only.",
+  "security.notify.keyFileRemoved": "Key file removed. The master passphrase now works without it.",
   "security.notify.recoveryCodeSet":
     "Recovery code {sequence} is set up and now opens this vault; your previous code no longer does. Hatchlock keeps no copy: keep the new sheet safe and destroy the old one.",
   "security.changed.recoveryCodeSet":
@@ -63,7 +63,7 @@ export const security = {
   "security.recovery.lead":
     "A new recovery code replaces the current one once you have written it down and confirmed it. Until then the current code stays valid. Confirm that it is you.",
   "security.remove.warning":
-    "The vault will then be protected by your master passphrase only. A stolen vault file can be attacked by guessing the passphrase.",
+    "Your master passphrase will then work without the key file, so a stolen vault file can be attacked by guessing the passphrase.",
 
   // Browsers dialog
   "security.browsers.title": "Browsers",
@@ -164,7 +164,7 @@ export const security = {
   "security.request.label": "Browser request",
   "security.request.who": "{browser} (“{label}”)",
   "security.request.lookups": "The browser {who} has looked up 200 websites since the vault was unlocked.",
-  "security.request.reprompt": "The browser {who} asks for “{entry}” on {host}. This entry asks for your master passphrase first.",
+  "security.request.reprompt": "The browser {who} asks for “{entry}” on {host}. This entry asks you to confirm in this app first.",
   "security.request.secret": "The browser {who} asks for the {what} of “{entry}” on {host}.",
   "security.request.cardEach": "Every card the browser fills needs your click here; it names the card and the page.",
   "security.request.identityScope": "The browser {who} asks to fill names, addresses and other details of your identities into web forms.",
@@ -174,7 +174,7 @@ export const security = {
   "security.request.limitDaily": "It has had 60 passwords and codes today; each further one needs your click here.",
   "security.request.limitUnlock": "It has had 20 passwords and codes since the unlock; each further one needs your click here.",
   "security.request.tooEarly": "Look at the request for a second before you allow it.",
-  "security.request.enterMaster": "Enter master passphrase…",
+  "security.request.enterMaster": "Confirm that it is you…",
   "security.request.allowLater": "Available after a second",
   "security.request.allowLookups": "Allow 200 more lookups",
   "security.request.allowOnce": "Allow once",

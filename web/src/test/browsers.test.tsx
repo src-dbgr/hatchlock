@@ -112,7 +112,7 @@ describe("browser requests at the top of the vault", () => {
     const request = await screen.findByRole("region", { name: "Browser request" });
     expect(request.textContent).toContain("asks for “Bank” on bank.example");
     expect(within(request).queryByRole("button", { name: "Allow once" })).toBeNull();
-    await user.click(within(request).getByRole("button", { name: "Enter master passphrase…" }));
+    await user.click(within(request).getByRole("button", { name: "Confirm that it is you…" }));
     const dialog = await screen.findByRole("dialog", { name: "Allow this login in the browser?" });
     expect(dialog.textContent).toContain("one fill, within two minutes");
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);

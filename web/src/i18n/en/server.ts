@@ -75,7 +75,7 @@ export const server = {
   "server.MASTER_REQUIRED": "This token was created outside the vault; enter the master passphrase to import it.",
   "server.MASTER_RE_ENTRY_ONLY": "This action needs the master passphrase itself; a passkey is not enough.",
   "server.NO_MASTER": "This vault has no master passphrase. Use one of its passkeys, or your recovery code.",
-  "server.SLOT_NOT_FOUND": "The vault has no such device any more (it may have been removed meanwhile). Nothing was changed.",
+  "server.SLOT_NOT_FOUND": "This passkey or device is no longer in the vault (it may have been removed meanwhile). Nothing was changed.",
   "server.SLOT_NOT_REMOVABLE.master": "The master passphrase is not removed here: set a new one instead. Nothing was changed.",
   "server.SLOT_NOT_REMOVABLE.recovery": "The recovery code is never removed, only replaced by a new one. Nothing was changed.",
   "server.SLOT_NOT_REMOVABLE.newer": "This way to unlock the vault was added by a newer Hatchlock; this version keeps it as it is. Nothing was changed.",

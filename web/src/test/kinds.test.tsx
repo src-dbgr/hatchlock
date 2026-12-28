@@ -29,7 +29,7 @@ describe("entry kinds", () => {
     await user.type(within(dialog).getByLabelText(/^Expiry/), "03/29");
     await user.type(within(dialog).getByLabelText(/^Security code/), "987");
     // a new card asks for the master passphrase first by default (also before a browser fills it)
-    expect((within(dialog).getByLabelText(/^Ask for the master passphrase/) as HTMLInputElement).checked).toBe(true);
+    expect((within(dialog).getByLabelText(/^Ask me to confirm/) as HTMLInputElement).checked).toBe(true);
     await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
@@ -70,7 +70,7 @@ describe("entry kinds", () => {
     expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Keep editing" }));
     await user.click(within(dialog).getByRole("button", { name: "Switch and clear" }));
     expect(within(dialog).queryByLabelText(/^Expiry/)).toBeNull();
-    expect((within(dialog).getByLabelText(/^Ask for the master passphrase/) as HTMLInputElement).checked).toBe(false);
+    expect((within(dialog).getByLabelText(/^Ask me to confirm/) as HTMLInputElement).checked).toBe(false);
     await user.type(within(dialog).getByLabelText("Title"), "Door codes");
     await user.type(within(dialog).getByLabelText(/^Notes/), "Front 1234");
     await user.type(within(dialog).getByLabelText("Main website"), "https://example.com");

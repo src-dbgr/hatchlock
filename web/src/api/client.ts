@@ -631,6 +631,11 @@ export const api = {
   addPasskey: async (passkey: PasskeyAssertion, transports: readonly string[]): Promise<SlotInfo> =>
     json<SlotInfo>(await sendSecret("POST", "/api/slots/passkey", assertionFrame(passkey, [jsonBytes(transports)]))),
 
+  /** The user gave up adding the passkey: the server drops the offer with this challenge. */
+  cancelPasskey: async (challenge: string): Promise<void> => {
+    await request("POST", "/api/slots/passkey/cancel", { kind: "json", value: { challenge } });
+  },
+
   /** Whether a passkey still opens the vault; answers the slot it opened (also in the recover flow). */
   testPasskey: async (passkey: PasskeyAssertion): Promise<SlotInfo> =>
     json<SlotInfo>(await sendSecret("POST", "/api/slots/passkey/test", assertionFrame(passkey))),
