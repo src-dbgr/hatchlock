@@ -1,0 +1,168 @@
+{
+  "about" : "Known-answer vectors of the passkey slot (docs/vault-format-7.md, 4.4; docs/API.md, \"Passkey assertion\"). Byte values are lower-case hex; JSON values are given as text. Written by PasskeyVectorsTest (Java), recomputed by check_passkey_vectors.py (Python). Schema in README.md next to this file.",
+  "slots" : [ {
+    "name" : "security key",
+    "inputs" : {
+      "credRandomWithUserVerification" : "fb8222df8ef9563f41dc00d003468abc7be20f4068f1ffe6515cd41bffb5492c",
+      "credRandomWithoutUserVerification" : "a1d0e8df08d8cbb7e53189c522c9948d84124d4473fbb1532619a528a0de898f",
+      "prfSalt" : "f1b4d76a2632b105f1a5a2e6711f9e7b8f80c57e1b715b16d7980a010ae52738",
+      "wrapNonce" : "a05a8ba2688ab48bf7e21b6ef945fcfeb6303a08e18b7ca7db004d142ca912d6",
+      "metaNonce" : "7656e973c802f2e353427c7bd51928318c81bbcfc5d04688c0944181ef85a436",
+      "credentialId" : "2f0adbf724b9263b0a61bf97917e542a9773be0575750527e57bad185303eeaac5e6e01931a16e24416306cdaa92c74ddd3ceab3b26847b5b19511a4998b6356",
+      "slotId" : "9ed863b6fa79de18ad6f35f3c3de5adc",
+      "dataKey" : "ae4fadb03347616488a58df5d6a9934538a1a40d5c592680cf97e327f79f3f1dc63a767312e4008954d89031474285e6d7f39529c933b2033f40a23d4b08f1be",
+      "metaJson" : "{\"label\":\"YubiKey blue\",\"created\":\"2026-12-28T09:00:00Z\",\"transports\":[\"usb\",\"nfc\"]}"
+    },
+    "hmacSecretSalt" : "58d03d0acbd05d97db310ada71385db072f53d10db647425599d080fe1b8ed6d",
+    "prfOutput" : "037252d6da28917506f634495eb5985e92eed269598cbd7cb94223569fe8d845",
+    "prfOutputWithoutUserVerification" : "bd0f7c4314c657b24937a70d78d3628e677a5bb11175172ca3c7841099d7bd6f",
+    "params" : "0100402f0adbf724b9263b0a61bf97917e542a9773be0575750527e57bad185303eeaac5e6e01931a16e24416306cdaa92c74ddd3ceab3b26847b5b19511a4998b6356f1b4d76a2632b105f1a5a2e6711f9e7b8f80c57e1b715b16d7980a010ae52738",
+    "aad" : "vault-slot/passkey/9ed863b6fa79de18ad6f35f3c3de5adc/875b4a28b91c8041529f119cf83f868da6adc34bdee9103e20d6c8dafb8674ed7a504682d7219712b82955a513427db22d2629a87997cb3fb877ab1e6cdbe564",
+    "slotKey" : "57b30ec7c4f4ff47601b8c2e4b5923bf65f11b977487701f771e044e2ba84b0361c73ea74be20508b56461426eee847a3864c0a976c58f6b234488090cd9c2ec",
+    "wrapped" : "01a05a8ba2688ab48bf7e21b6ef945fcfeb6303a08e18b7ca7db004d142ca912d60d7cd224c9c203756848d751a07bbb371040839d75dddb9ab64714b09f96bb9cb3fd9d9ca14262f1b170470c442ef487b202376e65c33966e4ee441c06766f8af494ee6a66f8612808a9f27a249fe77d16ab10450f87c40cd2b0a0aa086aabe8d2f847d7bd066199fe308db25a120fefa1ae667287a884462fe03b512d74b00b",
+    "recordKey" : "dcc5e68652a1b7e9895ee799f29c386f4524761c0b7231eb00203f6259d93b717bcd3c983b1d7622377e04fdc759ac8a09bbaefbeadfc58a8e16bd870e1a43bc",
+    "metaAad" : "vault-slot-meta/9ed863b6fa79de18ad6f35f3c3de5adc",
+    "meta" : "017656e973c802f2e353427c7bd51928318c81bbcfc5d04688c0944181ef85a436c2e20335af25c79163a0f5dc5b1d6d3a8d2f3988c7effcefd9e96d4f0fb180df3f66314320c5a0c13274b5b24708d7d710bc44101286ac2509e3df7edd6f17d2db7e24b1e150e609bb034f4c9261512852dbe8f9d52ea4862b4f517fa1c2878b2f438aaf6f00d43e2a98a1f285969549f8f8caa867d31d7a0af81fd4bffb8ece53cec0698af236d2f8735d89ce374e4b1bfe6d79"
+  }, {
+    "name" : "shortest credential id",
+    "inputs" : {
+      "credRandomWithUserVerification" : "dda2ccc54187864a7182670b047496ae94ce039661c7ff192c5233bb220199fb",
+      "credRandomWithoutUserVerification" : "e125e46d6589eea252d2cae56a59a81f4b70d9f6e5317ebc0794fa79edbc9556",
+      "prfSalt" : "3a0cf07b8baa88ad010403ab5189583134c0819dc4116965d129611bd7e80567",
+      "wrapNonce" : "bb608ea65c01819b32a3ee277564afdb2abffaeb2be2f7b77b90e7cf8a1782ba",
+      "metaNonce" : "f7c2afd5618064c74d551a7dd18b0b440a92b6b93100a7e3c911976424836e83",
+      "credentialId" : "b3",
+      "slotId" : "3925c7155f4c26113882a36baf01448a",
+      "dataKey" : "ba28426b443d2ee8f332995d762ba72985cf0b852166e9e7844dc8f39399c2895ea78dd6af5116a79774a23746c56d0255f6b67672684e37253edcc9d6f7c515",
+      "metaJson" : "{\"label\":\"\"}"
+    },
+    "hmacSecretSalt" : "7692cc4f2d26c40c26fc7d20da7037ef9bf6552318c081dd73e99f8a33758f73",
+    "prfOutput" : "419583913bcc125162287d94fc4fbfb608f019c7aaf33a645a50e9c8e9644e2b",
+    "prfOutputWithoutUserVerification" : "884335223a090c26097312b7f24b2b24bf20117db3e6f364943ae45120690519",
+    "params" : "010001b33a0cf07b8baa88ad010403ab5189583134c0819dc4116965d129611bd7e80567",
+    "aad" : "vault-slot/passkey/3925c7155f4c26113882a36baf01448a/3884ae028b0381f00fee97088e9163ea9a489345182d4fa3decce2cfe8acc075d5c815e96c1d0ece61433248594d55f1919b20e6d4c07f6c6c61497adbe7814e",
+    "slotKey" : "a26e9beb61c3565bfa4dc3b3d054e6178ba23e28fb119eb954ef760a18ce518e989e0d7c9f5ba30176a792062d8ebf286b34cea00950891c24ea7dfc8b32b18c",
+    "wrapped" : "01bb608ea65c01819b32a3ee277564afdb2abffaeb2be2f7b77b90e7cf8a1782bae278f5b8149dbc8121c4bdbaaf12a4e842cb808b82241e1110cf18000104ad32a078fba7b8d486070771c752780998ce6b231c94a0382a5068573ba6602196489e39dd7306bac1da7196db49ed72f2cc413b9a3923b3e07b2af2cf66bff73462bdc406165be6ffcadbfa5b6d1720d4ac1703ded6ac45f9ccd4e35e62b3c9cfce",
+    "recordKey" : "a263aa6b787eca6a953b204d6959524deeb7755ffce2002776f263b73fb6cae98a5119f48a826c1df86c18a8ed0b31458b7399d0bc00fe8d2710350935d54599",
+    "metaAad" : "vault-slot-meta/3925c7155f4c26113882a36baf01448a",
+    "meta" : "01f7c2afd5618064c74d551a7dd18b0b440a92b6b93100a7e3c911976424836e832a957c2e15a20c51d2ef541981fbde5b1f030e795884091228cf41e9942671769aeb02b30ebfd21f432246935c439ad03e58847a1a22c57017fa3babb9acfe226879fb2c64ff41c94205586d"
+  }, {
+    "name" : "longest credential id",
+    "inputs" : {
+      "credRandomWithUserVerification" : "7f7f3dc0842aebe153344c5348d091e29cde1eb4569075e96bd1525b90cc8812",
+      "credRandomWithoutUserVerification" : "4344e907c2e77975f7b06218470c68d0dbd817c6df06afb7358cdadfc983ebc1",
+      "prfSalt" : "a2857affd72df49053a8928db5ff5efb2c7bbd11fe594ef3a3cc1772e4ddf672",
+      "wrapNonce" : "5f7379fd59344ad3a4cef7706728f982e4a493ed48fd66d54d98831ac548eef0",
+      "metaNonce" : "d63ac305ddb644fb4caa66633303321ef8ef69efaeb4f29300355e8277a1d2c9",
+      "credentialId" : "aa02037dc45af746a70f744270c0656f9a8ece196faf33224b076ea67a6a00607628715c3294459c4a817a41b040c548ffdff04dc620f6074b087d8a4cd9ab3fa1d6b18aa7cab8920029b1987656d26e7407621a135a5395498b1257a8abf53c66b7a13771ba751e11b9f1d8f5910181954984addae66ae3d392e135d8f28ffd000a431ea47b8fdf04fc05f55ffb2f7e7185e934aaed00a1a3f14533a85a2d6d72082af57d6b2907954203a0259ae46a77f728a10864bd6696a4cac924f96d62f4859c1559ec068877edb28bc220b5f1dd079d41fadc4cff7e49de509edcf2527dc471dd4785754b86626c1a13a30888a7565b4f3e8597d19f8c61feac3c325ab6e36abd8dea659e02b297f32ed76b95065dafbd7bd4488a456c52a78a9f0a5f8c8f10e7afece5029f9e25b7dee9ba916cd5ae00f475c00c627a30eb7250baf6f65700bebe932a080cadc375082d524cb3129d172f5374d07fbccf05ae5a5f9622bc083b489c7c5fb5a9a058167f79d7ce98f57e869a5d576f5db73d812df6a4eaf00ea59769344e684293e9bbf2351ff7835d45252113becc09a066ce05bcd32082420e797c95b2a674b08e045ecbac9f78616c80dbc78794ecc2fcc3804742b6781927f3df0ac566b1131bf777df9269441ec56a407563f7cff5eb4b7ad7bff6a51bb3899226fd6fa6caa179da7129f07594f0d4d31bea85a6642665c7aea22e9989b236f5a69bd1788a0b4350a4015a9ec15a4f0f0109530cac308e547e25f3c9f5fa4f36d2a652b05fdac4a825da222bc6dfd2999d12bf7c7ca25c089ba92d30bab1f1db493ddadd14b09190570941574334c4274de5bb43cc5184751c752330af167ebbcac9bd310ac1e7974ee1ec7e3591ae0d5718d36b57c06c9ceaf026270b4559317cd87331fe410cdc09587568560671b7bfdfe0df4a24d044d36580fcc1a82b15257421f420fb66196638fecaad9f509cc58e2561538c1c4c56dbf66f5fd6cd8f5a9d3e395cfdc9afe64901ac52cf496537678bc19dea47157b3fc9c811b35a8c2d5c5a973f75cbb8175f87b090183f0aeec32f172184a2de5886dc4802b028c876f1eca02d6c7c074f5a6e6d3819ab3301c65343804631891daf58852733e338e495e458cb676f30b4b7a8c1e4b5dce49d9e9e9b47ff23adf35e06a928b911d45cdcf3790c16808173ff8471ed476f2e9499667e29315cae286a4592a8523e9db50a8ed2f3280e2481ac5f99ac2a81dbc6c0e28483b53719bd4df513d5de608b1fff17419265ede120a145408983459622b1dd941e8dae93590d76dba600eb5618ca24faf7bad07bb43720528f0672af2ac59909a7edeb2e8801f02f0bb0b85e6c9511ae504630195c0f2f817c3979e1fa4e997945fd57ac512e2453ad7f0fff4a9e48e61abc26801f7fc7d70d2a184b57858a147e6e32ace1",
+      "slotId" : "d716ee507c12cd5932f7bba557ff327e",
+      "dataKey" : "59c6977e5a7b5f32eb69c0c999a4d90ea23ab6bd920969e99aa6009dccb179054f571b22d0618f1485ff4fed10f135e9aa8a12dc5dd6589ab44a4a6b6e92a3cf",
+      "metaJson" : "{\"label\":\"Zürich, Büro\",\"created\":\"2026-12-28T09:00:00.123456Z\",\"transports\":[\"internal\",\"hybrid\"]}"
+    },
+    "hmacSecretSalt" : "ae8c82c4cce3f76d4ced32ac212f048431f143e503a94d9fcea42eeb49c5d297",
+    "prfOutput" : "4624ed5a5e4f0f91fcd43bf6149eb4179c1a0f0e8a90fc80045eae2ec5425eef",
+    "prfOutputWithoutUserVerification" : "04be7cf36ac2087189caa7766dffc93443d633f3bc8ed361e5b9247c712f7778",
+    "params" : "0103ffaa02037dc45af746a70f744270c0656f9a8ece196faf33224b076ea67a6a00607628715c3294459c4a817a41b040c548ffdff04dc620f6074b087d8a4cd9ab3fa1d6b18aa7cab8920029b1987656d26e7407621a135a5395498b1257a8abf53c66b7a13771ba751e11b9f1d8f5910181954984addae66ae3d392e135d8f28ffd000a431ea47b8fdf04fc05f55ffb2f7e7185e934aaed00a1a3f14533a85a2d6d72082af57d6b2907954203a0259ae46a77f728a10864bd6696a4cac924f96d62f4859c1559ec068877edb28bc220b5f1dd079d41fadc4cff7e49de509edcf2527dc471dd4785754b86626c1a13a30888a7565b4f3e8597d19f8c61feac3c325ab6e36abd8dea659e02b297f32ed76b95065dafbd7bd4488a456c52a78a9f0a5f8c8f10e7afece5029f9e25b7dee9ba916cd5ae00f475c00c627a30eb7250baf6f65700bebe932a080cadc375082d524cb3129d172f5374d07fbccf05ae5a5f9622bc083b489c7c5fb5a9a058167f79d7ce98f57e869a5d576f5db73d812df6a4eaf00ea59769344e684293e9bbf2351ff7835d45252113becc09a066ce05bcd32082420e797c95b2a674b08e045ecbac9f78616c80dbc78794ecc2fcc3804742b6781927f3df0ac566b1131bf777df9269441ec56a407563f7cff5eb4b7ad7bff6a51bb3899226fd6fa6caa179da7129f07594f0d4d31bea85a6642665c7aea22e9989b236f5a69bd1788a0b4350a4015a9ec15a4f0f0109530cac308e547e25f3c9f5fa4f36d2a652b05fdac4a825da222bc6dfd2999d12bf7c7ca25c089ba92d30bab1f1db493ddadd14b09190570941574334c4274de5bb43cc5184751c752330af167ebbcac9bd310ac1e7974ee1ec7e3591ae0d5718d36b57c06c9ceaf026270b4559317cd87331fe410cdc09587568560671b7bfdfe0df4a24d044d36580fcc1a82b15257421f420fb66196638fecaad9f509cc58e2561538c1c4c56dbf66f5fd6cd8f5a9d3e395cfdc9afe64901ac52cf496537678bc19dea47157b3fc9c811b35a8c2d5c5a973f75cbb8175f87b090183f0aeec32f172184a2de5886dc4802b028c876f1eca02d6c7c074f5a6e6d3819ab3301c65343804631891daf58852733e338e495e458cb676f30b4b7a8c1e4b5dce49d9e9e9b47ff23adf35e06a928b911d45cdcf3790c16808173ff8471ed476f2e9499667e29315cae286a4592a8523e9db50a8ed2f3280e2481ac5f99ac2a81dbc6c0e28483b53719bd4df513d5de608b1fff17419265ede120a145408983459622b1dd941e8dae93590d76dba600eb5618ca24faf7bad07bb43720528f0672af2ac59909a7edeb2e8801f02f0bb0b85e6c9511ae504630195c0f2f817c3979e1fa4e997945fd57ac512e2453ad7f0fff4a9e48e61abc26801f7fc7d70d2a184b57858a147e6e32ace1a2857affd72df49053a8928db5ff5efb2c7bbd11fe594ef3a3cc1772e4ddf672",
+    "aad" : "vault-slot/passkey/d716ee507c12cd5932f7bba557ff327e/6e97ea712b778c489355d9202383056d9770dc98350b46e6309683165f9c69498fdf5be327f8d6b124a7063fab0fa4f48bbbcfff60aa5b9a4fe6a5b33da30d66",
+    "slotKey" : "e73c0e964671e42ee281570175fd804f5347b395dbc643e1245b804280e5fc22a2db263147aec8e666fad246ba3bdf5302babb7e26b54509bb11ac5d419f971d",
+    "wrapped" : "015f7379fd59344ad3a4cef7706728f982e4a493ed48fd66d54d98831ac548eef03993182a32bf4d82f12f4d756c95bbef12c47c5a7bc1fcf834a549675a15516a78f1d21c64b2c6dc2e03244318513b418ca8b7b90194385a4ea73dbc2583102bda15ca9dddd8f55299dfad7e4f688193f0ee3f3e5de14efa28fc6d2249a4189cc5b5561f3646f957cb769c0ba608299f2c71981d6f9863c4ed12651cb6e21d37",
+    "recordKey" : "d2b39e76d62eff6da7fb9169e0647ed36264d5d39409f3a48a72a2d1031cf507966f21b00a8c75fc15416e27c7fe47fb207efaa99352fb2034193910b4c69199",
+    "metaAad" : "vault-slot-meta/d716ee507c12cd5932f7bba557ff327e",
+    "meta" : "01d63ac305ddb644fb4caa66633303321ef8ef69efaeb4f29300355e8277a1d2c9e18d6b8a9fd6f0a2259ffd71b1991aa9228d34ffc705e2d7f3a6f114db8a0bde82e2203e487acd5da2a1e559713558e85d46f428394f60a98ae986e4348b7a9f10c2ffb2846adaf8d4686dc94aa792cdccb566e72b779c58f6301ad695a45b0a3c9d3ff995215bfdd6e3fc2986eed26ef64d2533cf1ee90285b4a0ce7dd99efe8d38eb588250bda6d116a9a065236106b46b59dd9d517a2b57c40f47174dc6e4715cf35fdc"
+  } ],
+  "assertions" : {
+    "origin" : "http://localhost:53124",
+    "challenge" : "4aa130f3e6a69f13e8d29c889351331767585a021f12408b94436137a6c37b9c",
+    "cases" : [ {
+      "name" : "good",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53124\",\"crossOrigin\":false}",
+      "fails" : null
+    }, {
+      "name" : "backed up, with extension data",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97639d000000010000000000000000000000000000000000000000000000",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53124\",\"crossOrigin\":false}",
+      "fails" : null
+    }, {
+      "name" : "crossOrigin absent, an unknown key",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53124\",\"later\":[1]}",
+      "fails" : null
+    }, {
+      "name" : "no user verification",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630100000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53124\",\"crossOrigin\":false}",
+      "fails" : "userVerification"
+    }, {
+      "name" : "no user presence",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630400000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53124\",\"crossOrigin\":false}",
+      "fails" : "userPresence"
+    }, {
+      "name" : "another RP ID",
+      "authenticatorData" : "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19470500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53124\",\"crossOrigin\":false}",
+      "fails" : "rpId"
+    }, {
+      "name" : "authenticatorData too short",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d976305000000",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53124\",\"crossOrigin\":false}",
+      "fails" : "malformed"
+    }, {
+      "name" : "a creation",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.create\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53124\",\"crossOrigin\":false}",
+      "fails" : "type"
+    }, {
+      "name" : "another challenge",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"origin\":\"http://localhost:53124\",\"crossOrigin\":false}",
+      "fails" : "challenge"
+    }, {
+      "name" : "a padded challenge",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w=\",\"origin\":\"http://localhost:53124\",\"crossOrigin\":false}",
+      "fails" : "challenge"
+    }, {
+      "name" : "another port",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53125\",\"crossOrigin\":false}",
+      "fails" : "origin"
+    }, {
+      "name" : "an IP address",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://127.0.0.1:53124\",\"crossOrigin\":false}",
+      "fails" : "origin"
+    }, {
+      "name" : "https",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"https://localhost:53124\",\"crossOrigin\":false}",
+      "fails" : "origin"
+    }, {
+      "name" : "a trailing slash",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53124/\",\"crossOrigin\":false}",
+      "fails" : "origin"
+    }, {
+      "name" : "cross-origin",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53124\",\"crossOrigin\":true}",
+      "fails" : "crossOrigin"
+    }, {
+      "name" : "a top origin",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53124\",\"crossOrigin\":false,\"topOrigin\":\"http://localhost:53124\"}",
+      "fails" : "crossOrigin"
+    }, {
+      "name" : "a key twice",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "{\"type\":\"webauthn.get\",\"challenge\":\"SqEw8-amnxPo0pyIk1EzF2dYWgIfEkCLlENhN6bDe5w\",\"origin\":\"http://localhost:53124\",\"crossOrigin\":false,\"type\":\"webauthn.get\"}",
+      "fails" : "malformed"
+    }, {
+      "name" : "not an object",
+      "authenticatorData" : "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000001",
+      "clientDataJSON" : "[]",
+      "fails" : "malformed"
+    } ]
+  }
+}

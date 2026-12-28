@@ -47,6 +47,10 @@ jobs:
         # the Java side (Format7VectorsTest) runs in the build step; this is the second implementation
         if: runner.os == 'Linux'
         run: python3 -I src/test/resources/vectors/check_format7_vectors.py
+      - name: Recompute the passkey slot vectors independently (Python)
+        # the Java side (PasskeyVectorsTest) runs in the build step; this is the second implementation
+        if: runner.os == 'Linux'
+        run: python3 -I src/test/resources/vectors/check_passkey_vectors.py
       - name: Recompute the recovery share vectors independently (Python)
         # the Java side (RecoverySharesVectorsTest) runs in the build step; this is the second implementation
         if: runner.os == 'Linux'

@@ -13,6 +13,7 @@ not use the Java code at all.
 | `format6-vectors.json` | key slots (parameters, aad, `SK_M` with and without key file, `SK_P`, `SK_R`, `SK_D`), key file id and text, recovery code, `RK`, record encryption | `Format6VectorsTest` | `check_format6_vectors.py` (standard library; its Argon2id outputs by `check_crypto_vectors.py`) |
 | `format7-vectors.json` | entries, canonical JSON and byte count, secret records, tombstones, state records, attachments and chunks, manifest, TOTP | `Format7VectorsTest` | `check_format7_vectors.py` (standard library) |
 | `device-vectors.json` | the device slot of the native apps: the hybrid derivation of the device key (P-256 ECDH and ML-KEM-768), `SK_D`, the wrap and the meta record, the record binding and the enrollment record on the device, invalid points and records (below) | `DeviceVectorsTest` | `check_crypto_vectors.py` |
+| `passkey-vectors.json` | the passkey slot: PRF output of an authenticator from the PRF salt, parameters, aad, `SK_P`, the wrap and the meta record; which assertions the server refuses, and why (below) | `PasskeyVectorsTest`, `PasskeyAssertionVectorsTest` | `check_passkey_vectors.py` (standard library) |
 | `recovery-shares-vectors.json` | the k-of-n recovery shares: field, split, draw order, share text and reader, the combine procedure with its candidate order, refused combinations and shares (below) | `RecoverySharesVectorsTest` | `check_recovery_shares_vectors.py` (standard library) |
 | `sync-merge-vectors.json` | the merge of folder sync: hashes and derived ids, materialisation, entries and conflict copies, tombstones, the state record, keyring, held slot changes, sequence numbers, epochs and the catch-up, the snapshot envelope and its `unlock` block, the largest values (below) | `SyncMergeVectorsTest` | `check_sync_vectors.py` (standard library; loads `check_format7_vectors.py` for JSON) |
 | `bridge-vectors.json` | browser bridge protocol; format in `bridge-vectors.md` | `BridgeVectorsTest` | the extension's own tests; the cryptographic part also by `check_crypto_vectors.py` |
@@ -25,13 +26,14 @@ age v1 specification (C2SP), scrypt recipient only.
 ## Running the checks
 
 Java (part of the build): `mvn verify`, or only these tests:
-`mvn test -Dtest='CryptoVectorsTest,Argon2idDefaultVectorTest,RekeyVectorsTest,DeviceVectorsTest,Format6VectorsTest,Format7VectorsTest,RecoverySharesVectorsTest,BridgeVectorsTest,SyncMergeVectorsTest'`.
+`mvn test -Dtest='CryptoVectorsTest,Argon2idDefaultVectorTest,RekeyVectorsTest,DeviceVectorsTest,PasskeyVectorsTest,PasskeyAssertionVectorsTest,Format6VectorsTest,Format7VectorsTest,RecoverySharesVectorsTest,BridgeVectorsTest,SyncMergeVectorsTest'`.
 
 Python 3.10 or later (the oldest version the pinned packages are resolved for), from the root of the repository:
 
 ```sh
 python3 -I src/test/resources/vectors/check_format6_vectors.py
 python3 -I src/test/resources/vectors/check_format7_vectors.py
+python3 -I src/test/resources/vectors/check_passkey_vectors.py
 python3 -I src/test/resources/vectors/check_recovery_shares_vectors.py
 python3 -I src/test/resources/vectors/check_sync_vectors.py
 
@@ -180,6 +182,25 @@ each; `DeviceVectorsTest` checks this, and Bouncy Castle's ML-KEM gives the same
 `ek_se` and `m`. `check_crypto_vectors.py` derives `ek_se` from the seed and decapsulates `ct` with
 pyca/cryptography (it has no encapsulation with a given `m`), recomputes both ECDH directions, every derivation,
 the wrap, the meta record, the binding and the record, and applies the reader rules to every record.
+
+## `passkey-vectors.json`
+
+The passkey slot of format 7 (`docs/vault-format-7.md`, 4.2 to 4.5) with the authenticator in front of it. All byte
+strings are hex; aads and JSON values are text.
+
+```
+hmacSecretSalt = SHA-256("WebAuthn PRF" || 0x00 || prf salt)            the browser (WebAuthn Level 3, prf extension)
+PRF output     = HMAC-SHA-256(CredRandom, hmacSecretSalt)               the authenticator (CTAP2 hmac-secret)
+SK_P           = HKDF-Expand(HKDF-Extract(salt = slot id, PRF output), "seed-perm-pw-mgr/v1/vault/slot/passkey", 64)
+```
+
+| Key | Content |
+|---|---|
+| `slots` | `name`; `inputs`: `credRandomWithUserVerification` and `credRandomWithoutUserVerification` (the two secrets an authenticator keeps per credential), `prfSalt`, `credentialId` (1, 64 and 1 023 bytes), `slotId`, `dataKey` (`DK`), `wrapNonce`, `metaNonce`, `metaJson`; then `hmacSecretSalt`, `prfOutput`, `prfOutputWithoutUserVerification` (does not open the slot), `params`, `aad`, `slotKey` (`SK_P`), `wrapped` = `seal(SK_P, aad, DK)`, `recordKey` (`RK`), `metaAad`, `meta` = `seal(RK, metaAad, metaJson)` |
+| `assertions` | the `origin` and the open `challenge` of the server; `cases`: `name`, `authenticatorData`, `clientDataJSON`, `fails` (the `what` of `PASSKEY_CHECK_FAILED`, docs/API.md "Passkey assertion"; `null` if accepted) |
+
+Platform authenticators may compute the PRF output in another way of their own; the vault only needs that it is the
+same every time.
 
 ## `recovery-shares-vectors.json`
 
