@@ -750,6 +750,10 @@ normalisation. Browsers send the host in lower case.
 * The response is `{proof, vault, version}`. Any local user can call the
   challenge and learn the open vault's name and the app version, as the vault
   name today (section 12).
+* `/api/proof` with another method or without a well-formed nonce gets no proof
+  and counts against the rate limit of refused requests, not against that of
+  the page proof: a website can send such requests (a plain `GET` without
+  `Origin`), but not the nonce header, which needs a preflight.
 * Everything else in DESIGN 10 is unchanged: no CORS headers, CSP, rate limits,
   constant `403` with `Connection: close`, body never read without the token.
 
@@ -782,7 +786,10 @@ other `localhost` ports have other origins and cannot read this origin's
 `sessionStorage`. Browser extensions with access to all sites can, as today.
 
 **The tab after the server is gone.** Once the instance has quit, another user
-can bind `127.0.0.1:P` and `[::1]:P`. A tab that is still open would send its
+can bind `127.0.0.1:P` or `[::1]:P`. **One of the two is enough:** nothing
+listens on the other one any more, so a browser that tries it first is refused
+and goes on to the one that answers. (While the instance runs, it holds both,
+6.2.) A tab that is still open would send its
 next request to them, with the session token in its header and perhaps the
 master passphrase in its body; a reload of the tab would load *their* page
 under the *same* origin, in a tab the user trusts, where it could ask for the
@@ -805,28 +812,41 @@ master or trigger a passkey prompt. The frontend therefore:
   back/forward cache or gets the focus, on every screen with a session, so a
   tab left open learns that the app is gone before anything is typed into it.
   Nothing is sent without a token at all.
-* **On a wrong or missing proof**: nothing is sent; the tab forgets the token
+* **Loads no code after the start.** The proof covers the tab's own requests,
+  not a script the browser would fetch later: that one would come from whatever
+  answers by then, and run in the open tab. The frontend is therefore one
+  script, without chunks loaded on demand (DESIGN, section 10, "One script").
+* **On a wrong or missing proof**, or an error status instead of one (other than
+  `429` and `503`): nothing is sent; the tab forgets the token
   (in memory and in `sessionStorage`), replaces the page with "Hatchlock has
   stopped. Something else now answers at this tab's address, so the tab sent
   it nothing.", and after a few seconds navigates to `about:blank` with
   `location.replace`, so that neither a reload nor the back button reaches the
-  port again.
-* **On a failed request** (no answer at all, to the proof or the request): it
+  port again. Whoever answers without a valid proof may be anyone, so no text,
+  reason or value of that answer is used or shown, only its status.
+* **On a `429` to the proof** (too many requests): it asks up to three more
+  times within two seconds, each time with a fresh nonce, then says that nothing
+  was sent; the tab stays as it is.
+* **On a failed request** (no answer at all, to the proof or the request, or no
+  proof within ten seconds, counted while the computer is awake): it
   retries once after five seconds, because transient failures exist (Chrome's
   `ERR_NETWORK_CHANGED` after a Wi-Fi change or wake, a local flood that fills
   the server's connections or rate limit). The retry asks for a fresh proof
-  too. Only if the retry fails as well does it treat the server as gone: clear
+  too; a wrong proof or a `503` on the retry counts as described here for any
+  request. Only if the retry gets no answer either does it treat the server as gone: clear
   `sessionStorage` and replace the page with a static "Hatchlock has stopped.
   Start it again from your applications." (no unlock form, no further retry,
   no automatic reload).
 * **On Quit, and on a `503` of a server that is shutting down**: it shows the
   message for a few seconds, then navigates to `about:blank` with
-  `location.replace`. The tab is then empty; that is intended and the message
+  `location.replace`. Quit counts as done without an answer too (the server may
+  stop first), but only if the request went out; if the proof before it got no
+  answer, it is a failed request as above. The tab is then empty; that is intended and the message
   said why.
 
 What remains: the proof and the request that follows it are two requests, so
-an instance that quits and a program that binds both addresses in the
-moment between them (a few milliseconds on loopback) would receive that one
+an instance that quits and a program that binds its port (one address is
+enough) in the moment between them (a few milliseconds on loopback) would receive that one
 request. A `GET` within a second of the last proof
 carries the token, which ends with the instance and is
 worthless then, and no secret (a `GET` carries none). A manual reload of a tab that was left on the
@@ -963,7 +983,7 @@ A second start (new version), step by step:
 8. **Accepted window.** Between the last verified challenge and the browser
    loading the page (the starter exits, the system opens the redirect file,
    the browser connects), the instance could quit and another program bind
-   both addresses of its port. The browser would then load that program's
+   its port, on one of the two addresses or both (6.5). The browser would then load that program's
    page, which can read the token from the fragment: worthless by then, since
    it ends with the instance, but the page could ask for the master in a tab
    that looks like Hatchlock's. The page proof (6.5) does not help here: the
@@ -1011,7 +1031,7 @@ that came from the network or from another process. Each links to a
 | old starter, new instance | nothing opened | old message ("in use" / "does not answer") |
 | request with `Host: 127.0.0.1:P` (typed by hand) | `403` | the browser's error page; the start message names `http://localhost:P` |
 | server stopped while a tab is open, nothing answers | – | "Hatchlock has stopped" after one retry (6.5) |
-| server stopped while a tab is open, something else answers there | nothing sent | "Hatchlock has stopped", then `about:blank` (6.5, page proof) |
+| server stopped while a tab is open, something else answers there (at once or on the retry) | nothing sent | "Hatchlock has stopped", then `about:blank` (6.5, page proof) |
 | server shutting down (`503`) or Quit | – | message, then `about:blank` (6.5) |
 
 In every refused case the command line keeps working.
@@ -1476,7 +1496,7 @@ Further attackers:
 |---|---|---|
 | a page on another `localhost` port | trigger a prompt for RP ID `localhost`; with the salt and the user's verification, get a PRF output | open anything without the file (7.1); read the session token or call the API (6.4, 6.5) |
 | a local process (any user) that binds loopback ports | while the instance holds both addresses (6.2): nothing; squatting `[::1]:P` for every port: no web start (availability, 6.2); squatting one family at a second start: a refused handoff (6.6); calling the challenge: learn the open vault's name and the app version (6.4) | receive the session token; relay a challenge (6.4) |
-| a local user who binds the port after the instance quit | serve a page at the same origin if the user manually reloads a tab left on the "Hatchlock has stopped" screen after no answer at all (6.5), and ask for the master there; receive the one request a tab sends in the moment between its page proof and that request, if the instance quits and they bind both addresses exactly then; receive the token (worthless once the instance is gone, and no secret) with a `GET` within a second of the last proof; serve their page to a second start that opened the browser just as the instance quit (6.6, step 8) | answer the page proof (they lack the token), so receive a secret or the token from an open tab: the tab checks a fresh proof before every request but a `GET`, before a `GET` one at most a second old, and again on every focus or return to the tab; on a wrong proof it sends nothing, forgets the token and leaves for `about:blank` (6.5) |
+| a local user who binds the port after the instance quit (one of the two addresses is enough, 6.5) | serve a page at the same origin if the user manually reloads a tab left on the "Hatchlock has stopped" screen after no answer at all (6.5), and ask for the master there; receive the one request a tab sends in the moment between its page proof and that request, if the instance quits and they bind the port exactly then; receive the token (worthless once the instance is gone, and no secret) with a `GET` within a second of the last proof; serve their page to a second start that opened the browser just as the instance quit (6.6, step 8) | answer the page proof (they lack the token), so receive a secret or the token from an open tab, or put a text or a script into it (6.5): the tab checks a fresh proof before every request but a `GET`, before a `GET` one at most a second old, and again on every focus or return to the tab; on a wrong proof it sends nothing, forgets the token and leaves for `about:blank` (6.5) |
 | another account that syncs the same cloud folder as the vault | **today**: read `.instance` with the session token from its synced copy and use the running app; fixed in phase 0 by the local instance directory (6.6) | after phase 0: get the token, which is never in the vault folder |
 | someone who can write the vault folder (a shared folder) | before phase 0 / U: plant an instance file (on Windows, where no owner check exists today) and get a lookalike page opened | after: anything; the instance file is per user and checked (6.6) |
 | someone at an unlocked, unattended session | show and copy passwords one by one (as today); **with the device password, pass a passkey re-entry**: export, add their own passkey, change the master (5.3) | anything sensitive without the device password or the master |

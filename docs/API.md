@@ -19,14 +19,19 @@ It serves the frontend (static files) and this JSON API under `/api`.
     sending it (`GET /api/proof`, below): before every request with a body
     (where secrets travel) and every other request but a `GET` with a fresh
     nonce; a `GET` may rely on a proof verified less than a second earlier; and again whenever
-    the tab becomes visible, is restored or gets the focus. A wrong or
-    missing proof sends nothing: the tab forgets the token, shows "Hatchlock
-    has stopped" and after a few seconds leaves for `about:blank` with
-    `location.replace`,
+    the tab becomes visible, is restored or gets the focus. Whoever answers is
+    not proven yet, so of an answer without a valid proof only the status is
+    used, never a text or a `reason`. A wrong or missing proof, or any status
+    but `200`, `429` and `503`, sends nothing: the tab forgets the token, shows
+    "Hatchlock has stopped" and after a few seconds leaves for `about:blank`
+    with `location.replace`. After a `429` it asks three more times within two
+    seconds, then says that nothing was sent; a `503` counts as below; no
+    proof within 10 seconds counts as no answer,
   - after a request that got no answer at all, asks once more after five
     seconds (`GET /api/state`, with its proof); if that gets no answer either,
     it removes the token from `sessionStorage` and shows a static "Hatchlock
-    has stopped" message, with no further request and no automatic reload,
+    has stopped" message, with no further request and no automatic reload; a
+    wrong proof or a `503` on that retry counts as anywhere else,
   - after `POST /api/quit`, and after a `503` (the app is shutting down),
     shows a message for a few seconds and then leaves for `about:blank` with
     `location.replace`.
@@ -38,10 +43,15 @@ It serves the frontend (static files) and this JSON API under `/api`.
   its body is never read. Requests without a valid token have three budgets:
   64 at once and 16 per second for rejected requests, the same for static
   files and `POST /api/instance`, and 64 at once and 32 per second for
-  `GET /api/proof`, so a flood of wrong tokens never blocks a page load, a
-  second start or an open tab. Beyond its budget a request gets `429` without
+  `GET /api/proof` with a well-formed nonce. A request to `/api/proof` with
+  another method or without such a nonce, which is all that another website can
+  send there, counts as rejected. So a flood of wrong tokens or of requests from
+  a website never blocks an open tab, and a flood of wrong tokens never blocks a
+  page load or a second start. Beyond its budget a request gets `429` without
   a body, with `Connection: close` and without any work. Requests with the
-  token are never limited.
+  token are never limited themselves, but the frontend asks for a proof before
+  them: a local process that floods `GET /api/proof` with well-formed nonces can
+  keep an open tab from sending anything while it does (availability only).
 - **Host and Origin.** `Host` must be exactly `localhost:<port>`; this blocks
   DNS rebinding. If `Origin` is present it must be exactly
   `http://localhost:<port>`. Comparisons are exact (no case folding, no trailing
@@ -623,7 +633,8 @@ it holds. The label starts every message with a character no nonce contains
 or the other way round. Known answer (`PageProofTest`,
 `web/src/lib/instanceProof.test.ts`): token `L`×43, nonce `n`×43, origin
 `http://localhost:50123` → `Uu-71ki6BrMFy4F17iZg-LqcPWuFhHqMS8ilVgUEIYI`.
-· `400` missing or malformed nonce · `405` other methods · `503` while the app
+· `400` missing or malformed nonce · `405` other methods (both `429` beyond
+the budget of rejected requests) · `429` beyond its own budget · `503` while the app
 shuts down. Does not count as activity for the auto-lock.
 
 ### `POST /api/instance` – instance challenge (no session token)

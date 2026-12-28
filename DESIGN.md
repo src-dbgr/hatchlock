@@ -247,9 +247,9 @@ names, keyboard patterns, dates, l33t), **only in the browser**:
   estimate adds no copy that could be avoided. A server-side check would need
   the passphrase as a `String` (every strength library works on strings),
   against section 7; no Java strength library is used.
-* zxcvbn is loaded with a dynamic import by the screens that ask for a new
-  master passphrase and by the export dialog (export passphrase, 9.10), not
-  with the main bundle. Nothing is looked up online
+* zxcvbn is part of the page's one script (section 10, "One script"); it is
+  set up only by the screens that ask for a new master passphrase and by the
+  export dialog (export passphrase, 9.10). Nothing is looked up online
   (no breach lists): nothing leaves the computer.
 * **Only zxcvbn's guess estimate is used, not its 0–4 score.** zxcvbn's score
   bands are made for logins on websites (score 4 from 10^10 guesses). Here the
@@ -294,7 +294,7 @@ names, keyboard patterns, dates, l33t), **only in the browser**:
   for 6 words, Very strong; 5 words, 64.6 bits ≈ 10^19, too). Once edited it
   is estimated like any other. The value that was checked is the value that
   is sent; the fields are locked meanwhile.
-* **If zxcvbn cannot be loaded** (a damaged installation), the meter says
+* **If zxcvbn cannot be set up**, the meter says
   "Strength could not be estimated" and the web app accepts any passphrase
   that meets the minimum length: the same rule the server enforces anyway.
   Refusing would lock the user out of creating a vault for no security gain.
@@ -866,7 +866,8 @@ in `ChallengeV2VectorsTest`).
 Between the last verified challenge and the browser loading the page there is
 a short window (the starter exits, the system opens the redirect file, the
 browser connects). If the instance quits within it and another program binds
-both addresses of its port at once, the browser loads that program's page,
+its port at once (one of the two addresses is enough: the browser tries the
+other one when the first refuses), the browser loads that program's page,
 which can read the token from the address. The token is worthless by then (it
 ends with the instance), but the page could ask for the master passphrase in
 a tab that looks like Hatchlock's. This is accepted: it needs the instance to
@@ -899,12 +900,22 @@ Requests without the session token are cheap: a rejected one gets a constant
 `403` with `Connection: close`, its body is never read. Requests without the
 token pass a token bucket: one for rejected requests and one for static files
 and the instance challenge (64 at once, 16 per second each), and one for the
-page proof (64 at once, 32 per second), so a flood of wrong tokens never
-blocks a page reload, a second start or an open tab. Beyond its bucket a
+page proof (64 at once, 32 per second). Method and nonce of a page proof are
+checked before its bucket: a request without a well-formed nonce is charged to
+the bucket of the rejected ones. That is all another website can cause: the
+nonce header needs a CORS preflight, which is refused. So a flood of wrong
+tokens never blocks a page reload, a second start or an open tab, and a website
+never blocks an open tab. Beyond its bucket a
 request gets a bodiless `429` with `Connection: close` and no work. (It must
 be answered: an exchange closed without an answer closes its connection behind
 the JDK server's back, which then counts it against its connection limit for
-good.) Requests with the token are never limited.
+good.) Requests with the token are never limited themselves, but the tab asks
+for a page proof before them, so a local process that floods the page proof
+with well-formed nonces keeps the tab from sending anything, Lock and Quit
+included, for as long as it goes on. The tab repeats a limited proof request
+three times within two seconds and then says that nothing was sent; the
+auto-lock does not depend on the tab. That is availability only, like the
+memory flood below.
 
 The rate limit protects the user's own requests, not the memory. Under the
 Epsilon GC every connection allocates memory for good, about 60 KiB in the
@@ -2584,7 +2595,7 @@ specifies the API.
 | Java option variables (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`) undoing a hardening flag or loading an agent | the relaunch removes them from the app's environment; the app checks the JVM options in effect, not its command line, and refuses to start if a flag was undone, an agent loaded or a heap dump enabled (7.2) |
 | Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server. Moving an attachment (upload, download, 9.15) is refused before anything is read if the used heap plus four times its size would pass 80 % (`vault/HeapCheck`, concept entry-model-2 7.4); request bodies are limited to 64 KiB (`Http.MAX_BODY_BYTES`), except the imports (5 MiB; 16 MiB for a ZIP archive; 64 MiB + 128 KiB for this app's complete export with attachments; the plain import after a heap check for four times the declared length, the encrypted one streamed into a private temporary file) and the upload of an attachment (1 MiB + 4 KiB) |
 | Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections per listener, 64 in all; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
-| A local process flooding the server | requests without the token pass a token bucket (64 at once, 16 per second), so they never block the user's own requests. It cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |
+| A local process flooding the server | requests without the token pass token buckets (9.4: rejected ones, static files and the page proof each have their own), so wrong tokens never block the user's own requests; well-formed page proof requests can use up the page proof's bucket (32 per second) and so hold up an open tab while the flood lasts. The buckets cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |
 | Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 24 MiB: the largest accepted body, 16 MiB, and 8 MiB more) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |
 
 **`localhost`, on both loopback addresses.** WebAuthn needs a domain as RP ID,
@@ -2629,7 +2640,8 @@ request. The app therefore holds both (`LoopbackListeners`):
   browsers that resolve `localhost` themselves are safe either way, and the
   hosts file is the user's and the administrator's.
 * **The tab after the app is gone.** Once Hatchlock has quit, another program
-  may take its address. A tab that is still open would send it its next
+  may take its address; one of the two is enough then, since a browser that is
+  refused at one tries the other. A tab that is still open would send it its next
   request, with the token and perhaps the master passphrase, and a reload would
   load *its* page under the same origin. So the tab has the server prove that it
   is the app before it sends anything (**page proof**, `GET /api/proof`): it
@@ -2640,11 +2652,14 @@ request. The app therefore holds both (`LoopbackListeners`):
   body (all secrets), and every other request but a `GET`, gets a fresh proof;
   a `GET` may rely on one verified less than a second earlier; and the tab asks again whenever it
   becomes visible, is restored or gets the focus, on every screen, so a tab left
-  open notices before anything is typed into it. A wrong or missing proof sends
+  open notices before anything is typed into it. A wrong or missing proof, or an
+  error status other than `429` and `503` instead of one, sends
   nothing: the tab forgets its token, says that Hatchlock has stopped and that
   something else answers at its address, and after a few seconds leaves for
   `about:blank` (`location.replace`), as it does after Quit and after a `503`
-  of a shutting-down app. A request that gets no answer at all is retried once
+  of a shutting-down app. No text, reason or value of an answer without a valid
+  proof is ever used or shown. A request that gets no answer at all, or no proof
+  within ten seconds (counted while the computer is awake), is retried once
   after five seconds (transient failures such as a network change after wake,
   or a local flood that fills the connections, exist); only if the retry gets
   no answer either does the tab forget its token (`sessionStorage`) and show a
@@ -2652,6 +2667,18 @@ request. The app therefore holds both (`LoopbackListeners`):
   and no automatic reload. A manual reload of a tab left on that screen loads
   whatever answers at the address then; that page is not Hatchlock's, but it
   runs under the same origin and could ask for the master passphrase.
+* **One script.** The page proof covers the tab's requests, not what the browser
+  loads by itself: a script fetched later, such as a chunk loaded on demand,
+  would come from whatever answers at the address by then and run in the open
+  tab, with its token and everything typed. So the frontend is a single script
+  that the page names, with nothing loaded on demand: the German catalog and
+  zxcvbn with its dictionaries are part of it and only run when they are needed
+  (about 2.5 MB over loopback; the first render does not wait for zxcvbn to run).
+  The build has no code splitting (`web/vite.config.ts`), and a test builds the
+  app and fails on a second script, a remaining `import()`, a worker or a
+  preload (`web/src/test/bundle.test.ts`). After the start the browser fetches
+  at most an icon from the address, which cannot run script; the one stylesheet
+  comes with the page and refers to nothing at the address.
 
 **Lock on wake.** The monotonic clock (`System.nanoTime()`) does not advance
 while the computer sleeps on macOS and Linux, so an idle lock measured on it
@@ -2690,8 +2717,8 @@ suggested master passphrase leaves the same way as a password (`POST`, raw
 headers.
 
 The strength meter for a new master passphrase (section 6.2) runs zxcvbn-ts
-in the page; it and its dictionaries are separate chunks, loaded only by the
-create screen, "Change master passphrase" and the export dialog.
+in the page; it and its dictionaries are part of the page's script and are set
+up only by the create screen, "Change master passphrase" and the export dialog.
 
 **What the web UI costs.** The browser is not under our control. The typed
 master passphrase and every password that is shown or copied become
