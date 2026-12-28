@@ -45,10 +45,13 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
   // The confirmed key text waits here too: the form (and with it KeyFileSetup, which then reports null)
   // is gone while the code is shown. Null: no key file was asked for.
   const checkedKeyText = useRef<string | null>(null);
+  // Back at the form, the key file the user saved stays the vault's: no second one of the same name.
+  const [savedKeyText, setSavedKeyText] = useState<string | null>(null);
 
   /** Back to the passphrase; `keepOffer` keeps the offered code (the server still holds it). */
   const backToMaster = (message: string | null = null, keepOffer = false) => {
     checkedPassphrase.current = null;
+    setSavedKeyText(checkedKeyText.current);
     checkedKeyText.current = null;
     if (!keepOffer) setOffer(null);
     setOnCode(false);
@@ -211,8 +214,16 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
               <KeyFileExplainer />
               {useKeyFile ? (
                 <>
-                  <KeyFileSetup onReady={setKeyText} disabled={busy} />
-                  <button type="button" className="button button-sm button-ghost" onClick={() => setUseKeyFile(false)} disabled={busy}>
+                  <KeyFileSetup onReady={setKeyText} saved={savedKeyText} disabled={busy} />
+                  <button
+                    type="button"
+                    className="button button-sm button-ghost"
+                    onClick={() => {
+                      setUseKeyFile(false);
+                      setSavedKeyText(null);
+                    }}
+                    disabled={busy}
+                  >
                     {t("auth.create.dontUseKeyFile")}
                   </button>
                 </>

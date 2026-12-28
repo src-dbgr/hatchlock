@@ -26,28 +26,32 @@ export function KeyFileExplainer() {
 interface KeyFileSetupProps {
   /** Called with the key text once the user confirmed saving it, and with null otherwise. */
   onReady: (keyText: string | null) => void;
+  /** A key text the user already saved: shown again as saved instead of making a new one. */
+  saved?: string | null;
   disabled?: boolean;
 }
 
 /**
  * Generates a key file (POST /api/keyfile/new), offers it as a download right away,
  * shows the text for a paper backup and asks the user to confirm saving it.
- * The text lives only while this component is mounted.
+ * The text lives only while this component is mounted, unless the caller keeps it (`saved`).
  */
-export function KeyFileSetup({ onReady, disabled = false }: KeyFileSetupProps) {
+export function KeyFileSetup({ onReady, saved: savedText = null, disabled = false }: KeyFileSetupProps) {
   const { info, clipboard, notify, handleError } = useApp();
   const { t, rich } = useI18n();
   const fileName = keyFileName(info.vault.name);
   const fileNameRef = useRef(fileName);
   fileNameRef.current = fileName;
-  const [keyText, setKeyText] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
+  const [keyText, setKeyText] = useState<string | null>(savedText);
+  const [saved, setSaved] = useState(savedText !== null);
   const checkId = useId();
   const textId = useId();
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
 
+  const first = useRef(savedText);
   useEffect(() => {
+    if (first.current !== null) return () => onReadyRef.current(null);
     let cancelled = false;
     api.newKeyFile().then(
       (text) => {
