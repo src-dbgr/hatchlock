@@ -155,7 +155,13 @@ public final class VaultCli {
     /** Commands that write the vault; on a read-only vault they are refused before anything is asked. */
     private static final Set<String> WRITING = Set.of("init", "add", "rotate", "rm", "import", "set-password", "import-csv",
             "master", "keyfile", "recover", "recovery-code", "field", "new", "attach", "detach", "reprompt",
-            "tag", "favorite", "expires", "rekey", "rotation", "slots");
+            "tag", "favorite", "expires", "rekey", "rotation", "slots", VaultCli.MERGE_COMMAND);
+
+    /**
+     * {@code hatch vaults merge <file> <vault>} runs here as this command on the vault (Main opens it): the
+     * merge needs the vault unlocked.
+     */
+    public static final String MERGE_COMMAND = "vaults-merge";
 
     /** What the recovery code is for and how to keep it (concept 5.4); shown before every new code. */
     static final List<String> RECOVERY_CODE_EXPLANATION = List.of(
@@ -309,6 +315,7 @@ public final class VaultCli {
                 case "rekey" -> rekey(args);
                 case "rotation" -> rotation(args);
                 case "slots" -> slots(args);
+                case MERGE_COMMAND -> mergeCopy(args);
                 default -> throw new IllegalArgumentException("Unknown command \"" + args.command() + "\" - see --help");
             }
             return OK;
@@ -2343,6 +2350,49 @@ public final class VaultCli {
      * {@code hatch slots}: every way to unlock the vault, without secrets; {@code hatch slots remove <id>}: removes a
      * device slot (Touch ID or Face ID of a native app) after a lost or stolen device, with the master typed for it.
      */
+    /**
+     * Merges a conflict copy into the vault (concept folder-sync 8.4): every version of every entry is kept;
+     * where both changed an entry, the later edit is the entry and the other a conflict copy next to it. The
+     * copy itself is not changed. Needs a terminal, as every writing command that asks for confirmation.
+     */
+    private void mergeCopy(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        if (args.positional().size() != 1) {
+            throw new UsageException("Usage: hatch vaults merge <file> <vault>");
+        }
+        if (!interactive) {
+            throw new IllegalArgumentException("hatch vaults merge writes the vault, so it needs a terminal. Nothing was"
+                    + " changed." + noConsoleHint());
+        }
+        Path copy = Path.of(args.positional().getFirst());
+        unlock();
+        terminal.info("Merging " + Printable.of(copy.toString()) + " into this vault ...");
+        app.hatchlock.vault.MergeOutcome outcome = vault.mergeCopy(copy);
+        if (!outcome.changed()) {
+            terminal.info("Nothing to merge: the vault already holds everything in the copy. Nothing was changed.");
+        } else {
+            terminal.info("Merged: " + outcome.added() + " new, " + outcome.updated() + " changed, " + outcome.removed()
+                    + " deleted " + (outcome.added() + outcome.updated() + outcome.removed() == 1 ? "entry" : "entries")
+                    + ".");
+            if (!outcome.copies().isEmpty()) {
+                terminal.warning(outcome.copies().size() + (outcome.copies().size() == 1 ? " entry was" : " entries were")
+                        + " changed in both. No change was lost: the later edit is the entry, the other one a conflict"
+                        + " copy next to it (if one side deleted the entry, the changed version is the copy). Review them"
+                        + " in the app (filter Conflicts), keep one version and"
+                        + " delete the other.");
+            }
+        }
+        if (!outcome.settings().isEmpty()) {
+            terminal.note("Settings taken from the copy: " + String.join(", ", outcome.settings().stream()
+                    .map(key -> key.equals("browserAccess") ? "browser access" : "card number hints").toList())
+                    + ". Check them in the app.");
+        }
+        if (outcome.heldSlots() > 0) {
+            terminal.note("The copy has other unlock methods (master passphrase, recovery code, passkeys). They were not"
+                    + " taken over: this vault opens as before.");
+        }
+        terminal.info("The copy itself was not changed. Delete it when you no longer need it.");
+    }
+
     private void slots(Arguments args) throws WrongMasterException, WrongKeyFileException {
         String action = args.positional().isEmpty() ? "" : args.positional().getFirst();
         switch (action) {

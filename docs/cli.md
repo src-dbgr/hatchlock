@@ -56,7 +56,7 @@ exported, before an attachment of it is saved, and before re-prompt is turned of
 opens every re-prompt entry for two minutes, until the vault locks. Re-prompt guards
 against someone at an unattended session; it is not encryption: the vault is open.
 `hatch --help` lists all commands, including key files (`hatch keyfile`),
-several vaults (`hatch vaults`, see [Several vaults](user-guide.md#several-vaults)) and the export (`hatch export`, `hatch export --plain`, a selection with `hatch export <file> --select`, see
+several vaults (`hatch vaults`, and `hatch vaults merge <file> <vault>` for a sync conflict copy, see [Several vaults](user-guide.md#several-vaults)) and the export (`hatch export`, `hatch export --plain`, a selection with `hatch export <file> --select`, see
 [Share some logins with someone](user-guide.md#share-some-logins-with-someone));
 `hatch <command> --help` shows the details of one, `hatch --version` the version.
 An option a command does not use is an error, not ignored.
@@ -176,7 +176,10 @@ The locks live in a private folder of your user account that is never synced
 (`locks` next to the `instances` folder below), not in the vault folder, so a
 synced vault folder holds only the vaults, their backups and the trash. If that private folder cannot be created, a
 vault cannot be opened ("Could not lock the vault: …") rather than being opened
-without a lock.
+without a lock. Beside `locks`, the folder `sync` holds, per vault, the id under which this
+computer counts its edits of that vault, and how far it counted (it holds no secret and no entry
+names; losing it only gives a new id),
+and `sync/tmp` the temporary copy of a file while it is merged.
 
 ## Finding the running app
 

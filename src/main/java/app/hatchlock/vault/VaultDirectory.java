@@ -371,29 +371,7 @@ public final class VaultDirectory {
     Path restore(Path source, String name, Runnable beforeCommit) {
         requireNewName(name);
         Path from = source.toAbsolutePath().normalize();
-        if (!Files.isRegularFile(from)) {
-            throw new IllegalArgumentException("There is no file " + from);
-        }
-        java.util.Optional<VaultRepository.Header> header = VaultRepository.header(from);
-        if (header.isEmpty()) {
-            throw new IllegalArgumentException(from + " is not a vault file");
-        }
-        int version = header.get().version();
-        if (version > VaultRepository.SCHEMA_VERSION) {
-            throw new VaultTooNewException(version);
-        }
-        if (version > 0 && version < VaultRepository.SCHEMA_VERSION) {
-            throw new IllegalArgumentException(VaultRepository.olderFormat(version).getMessage());
-        }
-        if (!VaultRepository.isVaultVersion(version) || header.get().wal()) {
-            throw new IllegalArgumentException(from + " is not a Hatchlock vault");
-        }
-        if (isHotJournal(from.resolveSibling(from.getFileName() + "-journal"))) {
-            throw new IllegalArgumentException(from + " has an unfinished transaction (a -journal file next to it), so it"
-                    + " cannot be read without changing it. Copy it together with its -journal file to another folder,"
-                    + " under a vault name (e.g. copy.db and copy.db-journal), open that copy once with --vault, then"
-                    + " restore the copy.");
-        }
+        requireReadableSource(from, "restore the copy");
         try {
             createPrivateDirectory(directory);
         } catch (IOException e) {
@@ -420,6 +398,41 @@ public final class VaultDirectory {
                 deleteQuietly(temporary);
                 deleteQuietly(temporary.resolveSibling(temporary.getFileName() + "-journal"));
             }
+        }
+    }
+
+    /**
+     * Checks a vault file to be read as a copy ({@link #restore}, a merge): a regular file of this
+     * format, read from its header before SQLite opens it, without write-ahead logging and without an
+     * unfinished transaction, which SQLite would have to change to read it.
+     *
+     * @param what what the user does with the file afterwards, for the message about a -journal file
+     * @throws VaultTooNewException     if the file has a newer format than this version reads
+     * @throws IllegalArgumentException if the file is no vault file this version can read
+     */
+    static void requireReadableSource(Path from, String what) {
+        if (!Files.isRegularFile(from)) {
+            throw new IllegalArgumentException("There is no file " + from);
+        }
+        java.util.Optional<VaultRepository.Header> header = VaultRepository.header(from);
+        if (header.isEmpty()) {
+            throw new IllegalArgumentException(from + " is not a vault file");
+        }
+        int version = header.get().version();
+        if (version > VaultRepository.SCHEMA_VERSION) {
+            throw new VaultTooNewException(version);
+        }
+        if (version > 0 && version < VaultRepository.SCHEMA_VERSION) {
+            throw new IllegalArgumentException(VaultRepository.olderFormat(version).getMessage());
+        }
+        if (!VaultRepository.isVaultVersion(version) || header.get().wal()) {
+            throw new IllegalArgumentException(from + " is not a Hatchlock vault");
+        }
+        if (isHotJournal(from.resolveSibling(from.getFileName() + "-journal"))) {
+            throw new IllegalArgumentException(from + " has an unfinished transaction (a -journal file next to it), so it"
+                    + " cannot be read without changing it. Copy it together with its -journal file to another folder,"
+                    + " under a vault name (e.g. copy.db and copy.db-journal), open that copy once with --vault, then"
+                    + " " + what + ".");
         }
     }
 
