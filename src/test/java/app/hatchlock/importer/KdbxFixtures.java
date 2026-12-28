@@ -25,7 +25,6 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -280,11 +279,10 @@ final class KdbxFixtures {
     // ------------------------------------------------------------------ the writer
 
     private static byte[] write(Builder b) throws Exception {
-        Random random = new Random(b.seed);
-        byte[] masterSeed = bytes(random, 32);
-        byte[] iv = bytes(random, b.cipher.equals(CHACHA20) ? 12 : 16);
-        byte[] salt = bytes(random, 32);
-        byte[] innerKey = bytes(random, 64);
+        byte[] masterSeed = derived(b.seed, "master seed", 32);
+        byte[] iv = derived(b.seed, "iv", b.cipher.equals(CHACHA20) ? 12 : 16);
+        byte[] salt = derived(b.seed, "kdf salt", 32);
+        byte[] innerKey = derived(b.seed, "inner key", 64);
 
         ByteArrayOutputStream header = new ByteArrayOutputStream();
         header.write(new byte[]{0x03, (byte) 0xD9, (byte) 0xA2, (byte) 0x9A, 0x67, (byte) 0xFB, 0x4B, (byte) 0xB5});
@@ -348,14 +346,8 @@ final class KdbxFixtures {
             }
             payload = zipped.toByteArray();
         }
-        byte[] ciphertext;
-        if (b.badPadding) {
-            Cipher aes = Cipher.getInstance("AES/CBC/NoPadding");
-            aes.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(encryptionKey, "AES"), new IvParameterSpec(iv));
-            ciphertext = aes.doFinal(java.util.Arrays.copyOf(payload, (payload.length / 16 + 1) * 16));
-        } else {
-            ciphertext = encrypt(b.cipher, encryptionKey, iv, payload);
-        }
+        byte[] ciphertext = b.badPadding ? aesCbc(encryptionKey, iv, padded(payload, 0))
+                : encrypt(b.cipher, encryptionKey, iv, payload);
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.write(head);
@@ -376,12 +368,24 @@ final class KdbxFixtures {
         return out.toByteArray();
     }
 
+    /** AES-256-CBC of whole blocks: the caller pads, so that a test can also pad wrongly. */
+    private static byte[] aesCbc(byte[] key, byte[] iv, byte[] blocks) throws Exception {
+        Cipher aes = Cipher.getInstance("AES/CBC/NoPadding");
+        aes.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new IvParameterSpec(iv));
+        return aes.doFinal(blocks);
+    }
+
+    /** The data filled up to the next whole block (always at least one byte) with the given byte. */
+    private static byte[] padded(byte[] data, int fill) {
+        byte[] out = java.util.Arrays.copyOf(data, (data.length / 16 + 1) * 16);
+        java.util.Arrays.fill(out, data.length, out.length, (byte) fill);
+        return out;
+    }
+
     private static byte[] encrypt(String cipher, byte[] key, byte[] iv, byte[] data) throws Exception {
         switch (cipher) {
             case AES -> {
-                Cipher aes = Cipher.getInstance("AES/CBC/PKCS5Padding");
-                aes.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new IvParameterSpec(iv));
-                return aes.doFinal(data);
+                return aesCbc(key, iv, padded(data, 16 - data.length % 16)); // PKCS#7: the pad's length in each byte
             }
             case CHACHA20 -> {
                 Cipher chacha = Cipher.getInstance("ChaCha20");
@@ -516,9 +520,9 @@ final class KdbxFixtures {
         return out.toByteArray();
     }
 
-    private static byte[] bytes(Random random, int n) {
-        byte[] out = new byte[n];
-        random.nextBytes(out);
-        return out;
+    /** A value that a real writer draws at random, here fixed by the seed and its name: the same file every time. */
+    private static byte[] derived(long seed, String name, int n) throws Exception {
+        byte[] hash = MessageDigest.getInstance("SHA-512").digest(concat(le64(seed), name.getBytes(UTF_8)));
+        return java.util.Arrays.copyOf(hash, n);
     }
 }
