@@ -20,11 +20,11 @@ branch as well: the code, its slot, the mandatory step with the grace period, th
 recover state, `hatch recover` and `hatch recovery-code` (DESIGN 9.12). Phase 4 (re-key and guided
 rotation, section 9) is implemented after 2.2.0, as DESIGN 9.20 describes, with three decisions this
 concept left open or could not foresee: the rotation list is derived instead of stored as a list of ids (9.2,
-step 4), a re-key of this version removes passkey and device slots with the user's consent (phase 3 is not
-implemented, 9.2 step 3), and the forget step removes every previous password of the entries from before the
+step 4), a re-key of this version removes passkey and device slots with the user's consent (9.2 step 3), and the forget step removes every previous password of the entries from before the
 re-key (9.3). Phase 5 (memory hardening: `PR_SET_DUMPABLE` and `RLIMIT_CORE` through the Foreign Function
 API, section 11) is implemented after 2.2.0, as DESIGN 7.2 describes, for the app, `hatch` and the relay; on
-Windows nothing is done (DESIGN 7.2 says why). Everything else here is not implemented yet. Section numbers of the form
+Windows nothing is done (DESIGN 7.2 says why). Phase 3 (passkey slots) is implemented after 2.3.0, as DESIGN 9.21
+describes; section 16 lists the details this concept left open and what is not built. Everything else here is not implemented yet. Section numbers of the form
 "DESIGN 9.1" refer to [DESIGN.md](../../DESIGN.md), which describes what the code
 does.*
 
@@ -496,7 +496,7 @@ session**, as the master re-entry for export and key file changes does today
   with the vault's passkeys. Either is sufficient. The recovery code is never
   offered.
 * **It is re-entry, not a fresh proof.** A PRF output is deterministic per
-  credential and salt, and the server checks no challenge, so a PRF output is a
+  credential and salt, and the challenge proves nothing without the signature (7.2), so a PRF output is a
   replayable bearer secret, exactly like the master passphrase. The frontend
   keeps it only for the one request and overwrites the `ArrayBuffer`.
 * **Sensitive:** export (both kinds), every change of the slot set (set, change,
@@ -1125,8 +1125,10 @@ rules (the resolution check of 6.3 then applies to that name); otherwise
   `rpId = "localhost"`, `allowCredentials` = the slots' ids,
   `userVerification = "required"` and
   `extensions.prf.evalByCredential = {<id>: {first: <that slot's salt>}}`.
-* **Challenge.** 32 random bytes from the server, as the API demands; it is not
-  checked, because the signature is not checked.
+* **Challenge.** 32 random bytes from the server. *As built:* the server checks it,
+  with `type`, `origin` and `crossOrigin` of `clientDataJSON`: one it issued itself for this purpose,
+  used once, valid for five minutes. Without the signature this is a consistency check like the flags
+  below, not a proof of freshness: whoever has the PRF output can write any `clientDataJSON`.
 * **No signature verification.** Verifying assertions would bring public-key
   cryptography (ECDSA, Ed25519, RSA) into the app for nothing: the PRF output
   opening an authenticated wrap is the proof of possession. The server still
@@ -1279,8 +1281,9 @@ In one transaction, after re-entry:
    chooses), a new recovery code (always, shown and confirmed before the
    commit), and each passkey the user wants to keep, re-wrapped with a **fresh
    PRF salt** in one ceremony per passkey. Passkeys not touched are dropped.
-   *As built:* passkey slots (phase 3) are not implemented yet, so the re-key removes passkey and
-   device slots and needs the user's consent to do so (`REKEY_REMOVES_SLOTS`).
+   *As built:* passkeys are not wrapped anew yet: the re-key removes passkey and
+   device slots, needs the user's consent to do so (`REKEY_REMOVES_SLOTS`), and always sets a master. The
+   user adds the passkeys again afterwards. The re-entry can be a passkey.
 4. The state record gets a **rotation list**: every entry whose current
    password was readable with the former `DK`: all generated entries with a
    token under the former salt, all stored entries, and entries with imported
@@ -1551,8 +1554,12 @@ Further attackers:
 
 Additions to docs/API.md; frames as in *Secret frames* there. A **re-entry**
 is a frame field group: kind (1 byte: 1 master, 2 passkey) followed by the
-kind's fields (master: key file text, passphrase; passkey: credential id, PRF
-output, authenticatorData). A **master slot spec** is: new master passphrase,
+kind's fields (master: key file text, passphrase; passkey: a frame with credential id,
+authenticatorData and clientDataJSON, then the PRF output). Both kinds have two
+fields, so a re-entry is always three. docs/API.md describes the endpoints as built; for passkeys
+they are `POST /api/passkey/options` (one for unlock, re-entry and test), `/api/unlock/passkey`,
+`/api/slots/passkey/options`, `/api/slots/passkey`, `/api/slots/passkey/test`, `/api/slots/remove` and
+`/api/vault/master/remove`. A **master slot spec** is: new master passphrase,
 key file text (empty = no key file).
 
 | Endpoint | Purpose |
@@ -2044,6 +2051,22 @@ L. **localhost** (section 6), its own release after U, **after a second
    provider without PRF); end-to-end tests in Chrome with a CDP virtual
    authenticator with PRF (`WebAuthn.addVirtualAuthenticator`, `hasPrf`),
    including UV off → refused.
+   *Implemented* (DESIGN 9.21). Decided where this concept left it open, each time for the safer simple way:
+   * The server checks `clientDataJSON` as well (7.2).
+   * The re-entry of an enrollment comes with the request for the options, with the passkey's name; the offer is
+     then good for one commit within this unlock (as for a new recovery code), so a mistyped master is found before
+     a passkey is created, and nobody touches a passkey twice more.
+   * Removing the master needs a passkey as the re-entry, not the master, and on a vault without a master the
+     re-entry for removing a passkey must be another one that stays: proof that the vault can still be opened here. The
+     recover flow asks for the same proof (5.2). Hence there is no `hatch master --remove` (section 8): the command
+     line cannot give it.
+   * A passkey cannot be renamed: a slot's meta record is written once, with the slot. Remove it and add it again.
+   * The end-to-end test needs Playwright, which is no dependency of this project; it is a script to run by hand
+     (`web/e2e/passkeys.mjs`), and unit tests cover the same logic.
+   *Not built:* creating a vault with a passkey instead of a master, and the offer to add one right after
+   creation (13.1), and keeping passkeys through a re-key (9.2). To confirm on real devices: section 7.3, and whether
+   every browser asks for the second prompt of an enrollment (`get()` after `create()`) without another click; if one
+   does not, the app shows a button for it.
 4. **Re-key and guided rotation**: "what leaked" step, re-key with kept
    passkeys, rotation list in the state record, checklist, forget step, backup
    reminder, CLI `hatch rekey` for master-only vaults. Tests: every password

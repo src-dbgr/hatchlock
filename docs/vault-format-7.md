@@ -216,8 +216,8 @@ wrapped   = seal(SK, aad, DK)                                                   
   file" instead of "wrong master"); the slot key still mixes in the whole key.
 * **Passkey.** The PRF output of the WebAuthn PRF extension with `eval.first = prf salt`
   (32 bytes); `rp.id` is `localhost`, user verification required. The credential id is sent in
-  `allowCredentials`. (Passkey slots are used from a later version on; their construction is
-  fixed now.)
+  `allowCredentials`. From the authenticator's secret on, the construction is pinned by
+  `passkey-vectors.json`.
 * **Recovery code.** The secret is 32 random bytes; the code the user writes down encodes the
   secret and a checksum (4.4.1) and is not part of the file. Argon2id gets the 32 raw bytes, not
   the text; its parameters are those of the slot (the reference writes the vault's parameters).

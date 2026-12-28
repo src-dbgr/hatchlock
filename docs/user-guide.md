@@ -1,6 +1,6 @@
 # User guide
 
-How to use Hatchlock day to day: the master passphrase, the recovery code, moving in, the vault in the browser, the leaked-password check, the key file, setting up browsers and several vaults.
+How to use Hatchlock day to day: the master passphrase, the recovery code, moving in, the vault in the browser, passkeys, the leaked-password check, the key file, setting up browsers and several vaults.
 
 ## Getting started
 
@@ -58,9 +58,10 @@ the app asks you to type two of its groups before it saves anything.
   a new master passphrase and write down the **new** recovery code you get. Both are saved
   together at the end; until then nothing changes and the old code keeps working. No password
   changes. Afterwards the old master and the old code no longer open the vault; copies of the
-  file made before still do, and the app offers to move the ones it knows to the trash.
+  file made before still do, and the app offers to move the ones it knows to the trash. If the vault has
+  passkeys, you can also go on without a master passphrase, once one of them has opened the vault.
 - **A new code** (the sheet is lost, or someone may have seen it): *Security → Create a new
-  recovery code*, or `hatch recovery-code new`; it asks for the master passphrase. The old code
+  recovery code*, or `hatch recovery-code new`; it asks you to confirm that it is you. The old code
   works until the new one is confirmed. `hatch recovery-code` shows the number and date of the
   current code (never the code).
 
@@ -145,9 +146,9 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **Tags, favourites, expiry** | Filter the list by a tag (instead of folders), by favourites (always listed first) or by what has expired or expires within 30 days. |
 | **Sort by** | Next to the search: by name (A–Z, Z–A, in the language of the page: "Ärzte" with the A, "Bank 2" before "Bank 10"), by creation or by last change (newest or oldest first). Favourites stay first; the order applies within the favourites and within the rest, to the search results and to the selection for the export. *Expiring* keeps the earliest expiry first (the order only breaks ties). The choice is kept in this browser (it is no secret). There is no "last used" on purpose: it would write the vault on every copy. |
 | **Check passwords** | The password report, computed on this computer: weak, shared and year-old passwords (and leaked ones, see below). *Possible duplicates* lists logins with the same username for the same site, by name or web address, as an import from several password managers leaves them; *Move to trash* removes one after a confirmation (restorable from the trash). |
-| **Import / Export** | Import a CSV export of another password manager (logins), an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries (not those in the trash) with their passwords and fields, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. *Export selected…* writes only the entries you tick (see *Share some logins with someone* below). A damaged value never stops an export: it is left out and named. So is the value of a field of a newer Hatchlock version, which only that version can interpret (back up the vault file to keep it). |
-| **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. *Devices* lists the devices that unlock the vault with Touch ID or Face ID and removes one (see below). *Something leaked?* re-keys the vault (see below). |
-| **Browsers** | The browser profiles paired with this computer for the Hatchlock browser extension (for all vaults, with their last use; *Remove*), *No browser access* for the open vault, and *Browser activity*. When a browser asks to pair, the code to type into the extension shows at the top of the vault; so do the passwords and codes sent to browsers until you mark them as *Seen*, and requests that need you: *Allow once* beyond 20 secrets per unlock or 60 per browser and day, and the master passphrase for an entry with re-prompt. *May save logins* per browser (off by default) lets the extension save a login or generate a password for the website it shows, on your click; the first time a browser asks, the app asks you (*Allow saving logins*). Every save appears under *Browser activity*; beyond 10 saves per unlock or 30 per browser and day, each needs *Allow once*. *Set up browsers* registers the browser connection for the browsers of your user account (see *Setting up browsers* below). The extension itself is not released yet. |
+| **Import / Export** | Import a CSV export of another password manager (logins), an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries (not those in the trash) with their passwords and fields, encrypted with a passphrase (recommended) or as plain CSV; it asks you to confirm with the master passphrase or a passkey. *Export selected…* writes only the entries you tick (see *Share some logins with someone* below). A damaged value never stops an export: it is left out and named. So is the value of a field of a newer Hatchlock version, which only that version can interpret (back up the vault file to keep it). |
+| **Security** | Change the master passphrase; add, replace or remove the key file; add, test or remove a passkey; create a new recovery code (each asks you to confirm with the master passphrase or, where that is enough, a passkey). Shows whether the vault has a recovery code and when it was created. No password changes. *Devices* lists the devices that unlock the vault with Touch ID or Face ID and removes one (see below). *Something leaked?* re-keys the vault (see below). |
+| **Browsers** | The browser profiles paired with this computer for the Hatchlock browser extension (for all vaults, with their last use; *Remove*), *No browser access* for the open vault, and *Browser activity*. When a browser asks to pair, the code to type into the extension shows at the top of the vault; so do the passwords and codes sent to browsers until you mark them as *Seen*, and requests that need you: *Allow once* beyond 20 secrets per unlock or 60 per browser and day, and the master passphrase or a passkey for an entry with re-prompt. *May save logins* per browser (off by default) lets the extension save a login or generate a password for the website it shows, on your click; the first time a browser asks, the app asks you (*Allow saving logins*). Every save appears under *Browser activity*; beyond 10 saves per unlock or 30 per browser and day, each needs *Allow once*. *Set up browsers* registers the browser connection for the browsers of your user account (see *Setting up browsers* below). The extension itself is not released yet. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
 
@@ -158,6 +159,38 @@ is kept in this browser, and *Browser language* follows the browser again. What 
 (errors, import warnings, the hints on a new passphrase) follows the language too; the status texts of
 the browser connection's setup are still in English. The command line (`hatch`) stays in English.
 
+## Unlock with a passkey
+
+In the browser app you can open the vault with a passkey instead of typing the master passphrase: with Touch ID,
+Face ID, Windows Hello, your phone, or a security key with a PIN.
+
+**Add one:** *Security → Passkeys → Add a passkey*. Give it a name ("MacBook Touch ID"), confirm with your master
+passphrase, then follow the browser: it asks twice, once to create the passkey and once to confirm that it opens
+the vault. The browser shows it under **localhost**, as "Hatchlock · " and the name of the vault. From then on the
+unlock screen offers *Unlock with passkey*; the master passphrase still works.
+
+- **One passkey per device.** Add each computer's own, even if your passkeys are synchronised: the same passkey may
+  give another result on another device, and then it does not open the vault there. *Test* shows whether one works.
+- **It needs a browser and a passkey provider with the PRF extension.** Current versions of Chrome, Edge, Firefox and
+  Safari have it for many, but not all, devices, security keys and password managers. The app tells you
+  if yours does not, and adds nothing.
+- **Your device's password usually opens it too.** Whoever knows it (or has the security key and its PIN), and has your
+  vault file, can open the vault. Keep a good device password.
+- **Confirming.** Where the app asks you to confirm that it is you (export, new recovery code, re-prompt and so on), you
+  choose between the passkey and the master passphrase. A forgotten master passphrase can be replaced this way:
+  *Change master passphrase*, confirmed with a passkey.
+- **Cancel prompts you did not start.** Hatchlock asks for a passkey only right after you click.
+
+**Lost the device or key?** *Remove* next to the passkey, or `hatch slots remove <id>`. Copies of the vault made before
+still open with it, so if someone else could unlock that device and has a copy of the file, re-key the vault too
+(*Something leaked?* below). The passkey itself stays on the device: delete it there, under *localhost*. For a
+synchronised passkey also remove the lost device from the account that synchronises it.
+
+**No master passphrase at all.** *Security → Remove master passphrase* leaves only the passkeys and the recovery code.
+Nobody can then guess anything with a stolen vault file. In return `hatch` on the command line can no longer open the
+vault, and if your passkeys fail, only the recovery code brings you back: check that you have it. You confirm with
+a passkey, so that it is certain that one works. *Set a master passphrase* undoes it.
+
 ## Devices with Touch ID or Face ID
 
 A native Hatchlock app on a Mac or an iPhone can add its device to the vault, so that it opens there with
@@ -167,8 +200,8 @@ command line): the name the device was given, Mac or iPhone, the date it was add
 who knows that Mac's login password and has the Mac can open the vault; *protection unknown* means the app
 cannot tell, so assume the weaker one. This app never adds a device and never opens the vault with one.
 
-**A device is lost, stolen or no longer used:** *Remove* next to it (or `hatch slots remove <id>`), and type
-your master passphrase. From then on that device no longer opens the vault file, nor any copy made later.
+**A device is lost, stolen or no longer used:** *Remove* next to it (or `hatch slots remove <id>`), and confirm
+with your master passphrase or a passkey. From then on that device no longer opens the vault file, nor any copy made later.
 **Copies of the vault made before still open with that device**, and a lost iPhone usually holds one. If the
 device may be in someone else's hands (someone who can pass its Touch ID or Face ID, or knows its password),
 re-key the vault as well (next section); the app offers it right after the removal. If the device was erased,
@@ -187,7 +220,7 @@ app, or `hatch rekey` in a terminal.
    the file can have left this computer, the app sends you to *Change master passphrase* or *New
    recovery code* instead: that is enough, and no password changes.
 2. **Re-key.** If the vault folder is in a cloud drive (iCloud, Dropbox, OneDrive …), pause its syncing first and
-   resume it afterwards; the cloud's version history keeps copies from before in any case. Type the current master passphrase and a **new** one (the old one may be known too);
+   resume it afterwards; the cloud's version history keeps copies from before in any case. Type the current master passphrase (or confirm with a passkey) and a **new** one (the old one may be known too);
    the key file stays unless you remove it. The app shows a new recovery code; write it down and type
    two of its groups. Then, in one step, the vault gets a new data key, the new master passphrase and
    the new recovery code, and every record is sealed anew. If anything goes wrong, even a crash or a
@@ -204,7 +237,7 @@ app, or `hatch rekey` in a terminal.
    code keys) at their source, then check them off. *No longer used* deletes an entry for good. Until
    every site has a new password, whoever has an old copy can still log in there.
 5. **Forget the old passwords.** When the list is empty, *Forget passwords from before the re-key*
-   removes the previous passwords of those entries for good (it asks for the master passphrase again). The vault file then holds nothing
+   removes the previous passwords of those entries for good (it asks you to confirm once more). The vault file then holds nothing
    derived from the former key, unless an entry still uses a password from before.
 
 On the command line: `hatch rekey`, then `hatch rotation` (the open entries), `hatch rotate <entry>`,

@@ -582,9 +582,9 @@ recovery slot: SK_R = HKDF-Expand(Argon2id(32 secret bytes, recovery salt, slot 
 
 `seal` is the record encryption of section 9.2. Each **key slot** (a row of the `slots`
 table) wraps the same `DK` under the key of one way in: the master passphrase (with its
-optional key file), the recovery code (9.12), and, defined in the format but used by later
-versions, passkeys (WebAuthn PRF) and the device keys of native apps
-(docs/vault-format-7.md, section 4). This version unlocks with the master slot; the recovery
+optional key file), a passkey (WebAuthn PRF, 9.21), the recovery code (9.12), and the device
+keys of native apps, which this app lists and removes but never uses
+(docs/vault-format-7.md, section 4). The vault unlocks with the master slot or a passkey slot; the recovery
 slot opens nothing but the restricted recover flow (9.12). Opening a slot is the check of its
 secret: a wrong master fails the tag. The slot's associated data
 names its kind, id and the hash of every public parameter (salt, Argon2id parameters, key
@@ -618,11 +618,14 @@ sequences of slot operations against a model of these sets (`SlotPolicyPropertyT
 * **Nothing derived from the master is kept.** After unlocking, the vault holds only `DK`
   and `RK` in wipeable `Secret`s; the master passphrase and `KEK` are wiped right after the
   slot is opened. On lock, both are overwritten.
-* **Re-entry for sensitive operations.** Every operation that needs the master again brings
-  it in its own request, a *re-entry*: an export (9.10), the import of a foreign token (9.5),
-  and every change of the master or the key file. The vault derives `KEK` (one Argon2id run),
-  opens its master slot with it (and the key file, if the slot has one) and compares the data
-  key it yields with the one it holds, in constant time; a wrong master changes nothing. There
+* **Re-entry for sensitive operations.** Every sensitive operation brings proof in its own
+  request, a *re-entry*: an export (9.10), every change of the slots (the master, the key file, passkeys,
+  a new recovery code, a removed device), a re-key and the forget step (9.20), and the import of a
+  foreign token (9.5), which needs the master itself. The user chooses the master or, if the vault has
+  one, a passkey (9.21). For the master the vault derives `KEK` (one Argon2id run),
+  opens its master slot with it (and the key file, if the slot has one); for a passkey it opens that
+  passkey's slot. It compares the data
+  key it yields with the one it holds, in constant time; a wrong secret changes nothing. There
   is no "re-authenticated for a while" state, except for the re-prompt flag of entries
   (9.13): a successful re-entry opens the entries with that flag for two minutes on the wall
   clock, until any lock, and grants nothing else. On a key-file vault the re-entry therefore needs
@@ -630,7 +633,8 @@ sequences of slot operations against a model of these sets (`SlotPolicyPropertyT
 * **Changing the master passphrase writes a new master slot.** Every change of the master or
   of the key file (on, off, replace) is one call (`setMaster`): the re-entry, then a new slot
   (new id, new kek salt when the master changes, `DK` wrapped anew under the new `SK_M`)
-  replaces the old one in one transaction. On any error nothing has changed. No record is
+  replaces the old one, if there is one, in one transaction. After a re-entry with a passkey the current
+  master is not needed, so a forgotten one can be replaced. On any error nothing has changed. No record is
   re-encrypted, no password changes. The new master is always typed, also when only the key
   file changes; on a key-file vault the request names what happens to the key file (kept,
   replaced or explicitly removed), so a slot is never written without the factor it had
@@ -1191,7 +1195,7 @@ Tokens alone (outside the vault, section 3) still give no oracle.
 **With a key file (section 9.3) this oracle disappears**, because without the
 key file the master slot cannot be checked. The other kinds of slot rest on 256-bit secrets
 and give no oracle for the master: the recovery code (9.12, with Argon2id on top), and
-passkeys and device keys (later versions).
+passkeys (9.21) and device keys. A vault without a master slot has no such oracle at all.
 
 ### 9.9 Read-only vaults and copies
 
@@ -1704,12 +1708,12 @@ its groups. Only then does **one transaction** remove the old master and recover
 write the new ones (new salts, sequence + 1); the vault is unlocked. Until that commit nothing
 is written: cancelling, the idle lock, closing the tab or a failed confirmation leave the vault
 byte-identical, and the old code and master keep working; the idle lock and the lock on wake
-end the flow like any other unlocked state. Recovery always sets a new master in
-this version ("no master" needs passkeys, which come later). A read-only vault cannot be
+end the flow like any other unlocked state. Recovery sets a new master, or leaves the vault
+without one if a passkey of the vault opened its slot in this flow (9.21). A read-only vault cannot be
 recovered (the flow ends with a write); it is refused before the code is used.
 
 **A new code** (`hatch recovery-code new`, *Security → Create a new recovery code*) needs a
-re-entry with the master (9.1), since someone at an unattended session must not replace it. It
+re-entry (9.1), since someone at an unattended session must not replace it. It
 is offered, shown and confirmed like the first one; the commit writes the new slot and removes
 the old one in one transaction, and until then the old code stays valid. If that write fails,
 the new code is discarded and the old one stays. The Security dialog and `hatch recovery-code`
@@ -2531,12 +2535,13 @@ T        = 1 ms after the latest of now, every entry's created and every rotatio
   salt and the vault's parameters (9.5). The derivation `Encode(HKDF-Expand(DK, "…/password\0" || body))` is the
   same. Imported tokens keep their keys; stored passwords and every other value are the same bytes under `RK'`.
   `rev` and `updated` do not change (docs/vault-format-7.md 9.8, 19). New tokens use `DK'` and the new salt.
-* **Re-entry and checks first.** The request brings the current master (one Argon2id run), the new master (which
-  must not be the current one: a leak may include it) and the confirmed groups. The code is offered for one choice:
+* **Re-entry and checks first.** The request brings a re-entry (the current master, one Argon2id run, or a passkey),
+  the new master (which must not be the current one: a leak may include it; after a passkey the vault tries the new
+  one on the current master slot, and cannot tell only if that slot has a key file the new one has not) and the confirmed groups. The code is offered for one choice:
   the offer keeps SHA-512 over a random nonce, the new master, the new key file's id and the consent with the
   numbers of slots it removes (wiped with the offer), and the re-key must bring the same (`REKEY_OFFER_MISMATCH`). Before any key derivation: the new
-  master differs, passkey and device slots are removed only with consent (`REKEY_REMOVES_SLOTS`; this version cannot
-  touch a passkey, and device slots enrol again, concept 17.11), and the keyring has room for the former `DK`
+  master differs, passkey and device slots are removed only with consent (`REKEY_REMOVES_SLOTS`; this version does not
+  wrap passkeys anew, and device slots enrol again, concept 17.11), and the keyring has room for the former `DK`
   (`REKEY_KEYRING_FULL`: imports stop at 159 keys, so a first re-key always fits; a further one needs a place, freed
   by the forget step below). In all three Argon2id runs: re-entry, new master, recovery code.
 * **Atomic and crash safe.** One SQLite transaction (`BEGIN IMMEDIATE`, the manifest compared as in every write,
@@ -2606,6 +2611,48 @@ site has the new password the previous ones are no longer needed. It is irrevers
 **Command line.** `hatch rekey` (a terminal is needed: it shows the new recovery code) for vaults with a master
 and no passkey or device slots (concept 8; the others are pointed to the web app), `hatch rotation [done <entry> |
 forget]` for the list.
+
+### 9.21 Passkeys
+
+A passkey slot wraps `DK` under a key only that passkey can make again (concept
+[unlock-and-recovery](docs/concepts/unlock-and-recovery.md), 3.2 and 7; docs/vault-format-7.md, section 4; docs/API.md,
+"Passkeys"):
+
+```
+PRF  = output of the WebAuthn PRF extension for the slot's salt (32 random bytes)      from the authenticator
+SK_P = HKDF-Expand(HKDF-Extract(salt = slot id, IKM = PRF), "…/v1/vault/slot/passkey", 64)
+slot = credential id, PRF salt (public parameters) || seal(SK_P, aad, DK) || seal(RK, …, name, date, transports)
+```
+
+* **What proves possession.** The PRF output opening the authenticated wrap, nothing else. The signature of the
+  assertion is not verified and no public key is stored, so the vault stays free of public-key cryptography. A PRF
+  output is always the same for one passkey and salt: like a typed master passphrase it is a secret that works
+  whenever it is presented. The page overwrites it after sending, the server after use.
+* **What the server checks** (`PasskeyAssertion`, before the vault sees the output): `type`, a challenge it issued
+  itself for this purpose (used once, five minutes, at most eight open), its own exact origin, not inside
+  another page, `rpIdHash` of `localhost`, and the flags for user presence and **user verification**. Without the
+  signature these are consistency checks: they catch a browser, password manager or security key that skips the
+  fingerprint or PIN, not someone who already has the output. With CTAP2 `hmac-secret` an assertion without
+  user verification gives another output, which fails the tag as well (vectors in `passkey-vectors.json`).
+* **Adding one.** Re-entry and name, then `create()` and, always, a `get()` with the same salt; only the output of
+  `get()` makes the slot, the same path as an unlock. An output already returned by `create()` must be equal. The
+  server hands out the salt with an offer that is good for one commit in this unlock, so the commit itself needs no second
+  re-entry, as for a new recovery code. `user.id` is random for every passkey, so none replaces another one on the
+  authenticator.
+* **Never an open question.** The page names the vault's own credential ids in every `get()`, and asks only after
+  a click. Passkeys appear as "Hatchlock · <vault>" under `localhost`.
+* **Without a master.** The allowed sets are those of 9.1. The master can be removed, and a passkey of a vault without
+  a master too, only with a passkey that stays as the re-entry (`PASSKEY_PROOF_REQUIRED`): proof that the vault can still be opened on this
+  computer. The recovery code then is the only other way in. The command line cannot use passkeys and says so
+  before it asks for anything.
+* **How strong it is.** As strong as the device and what unlocks it: many devices accept their password or PIN in place
+  of a fingerprint. Whoever passes that and has a copy of the file has `DK`; whoever has only the file has nothing to
+  guess. The vault is as strong as its weakest slot, so a passkey does not make a weak master safe; removing
+  the master does. `localhost` is shared: another local web app that knew the salt and got the user to confirm
+  a prompt would learn the output, which opens nothing without the vault file.
+* **Tests.** `PasskeySlotsTest` (the vault), `PasskeyAssertionTest` (every refusal), `PasskeyApiTest`,
+  `passkey-vectors.json` with a second implementation in Python, `web/src/test/passkeys.test.tsx`, and
+  `web/e2e/passkeys.mjs` in a real Chrome with a virtual authenticator (run by hand).
 
 ## 10. Local web app
 

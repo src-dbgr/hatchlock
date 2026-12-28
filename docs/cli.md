@@ -41,8 +41,8 @@ hatch master                                # change the master passphrase
 hatch master --breached pwnedpasswords.txt  # ... and refuse one found in leaks (also init, recover, rekey, export)
 hatch recover                               # forgot the master: new master and new code with the recovery code
 hatch recovery-code new                     # a new recovery code (the old one works until you confirm it)
-hatch slots                                 # the ways in: master, recovery code, devices with Touch ID or Face ID
-hatch slots remove 0a1b2c3d                 # remove a lost device (the 8 hex digits hatch slots shows)
+hatch slots                                 # the ways in: master, passkeys, recovery code, devices with Touch ID or Face ID
+hatch slots remove 0a1b2c3d                 # remove the passkey or device of a lost phone or key (the 8 hex digits hatch slots shows)
 hatch rekey                                 # something leaked: new data key, master and recovery code
 hatch rotation                              # after a re-key: the entries whose passwords to change
 hatch rotation done github                  # ... checked off once changed at the site; then: hatch rotation forget
@@ -97,6 +97,10 @@ An option a command does not use is an error, not ignored.
   the output goes (a log); `hatch init --print-recovery-code` prints it anyway: the code alone on
   standard output, everything else on standard error. Write it down by hand; if you print the
   sheet, use a printer connected directly to the computer ("Save as PDF" would put the code on the disk).
+- **Passkeys** work in the browser app only (they need a browser). `hatch slots` lists and removes them.
+  A vault **without a master passphrase** cannot be opened here: every command says so before it asks
+  for anything, `hatch slots` shows only how many ways in there are, and `hatch recover` sets a new master
+  passphrase with the recovery code.
 - **`hatch rekey`** (concept unlock-and-recovery 9; DESIGN.md 9.20) first explains what a re-key
   protects and what not, and asks whether a copy of the file may be elsewhere; if not, `hatch master`
   or `hatch recovery-code new` is enough and nothing changes. Then it asks for the current and a

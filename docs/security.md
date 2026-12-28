@@ -20,7 +20,8 @@ How Hatchlock derives and protects your passwords, what it protects against, and
   and specialised hardware expensive.
 - That key only **unwraps** a random 512-bit data key (from a "key slot"; the vault keeps
   nothing derived from the passphrase once it is open). Changing the master passphrase or the
-  key file writes a new slot for the same data key, so no password changes. The file format is
+  key file writes a new slot for the same data key, so no password changes. A **passkey** is another
+  such slot: the 256-bit value it computes (WebAuthn PRF) unwraps the same data key. The file format is
   specified in [vault-format-7.md](vault-format-7.md).
 - **HKDF-SHA-512** derives an independent password per token. Knowing one
   password reveals nothing about the others. **Rejection sampling** makes
@@ -43,6 +44,7 @@ The reasoning behind every choice is in **[DESIGN.md](../DESIGN.md)**.
 | Someone steals the vault file | Everything is encrypted, saved passwords included. Each guess of the master passphrase costs one Argon2id run with 1 GiB of memory. With a key file, guessing is impossible without it. |
 | Someone tampers with the vault file | Each record is authenticated, and a manifest detects modified, rolled-back or deleted records. |
 | You forget the master passphrase | The recovery code (256 random bits, kept on paper offline) sets a new master. It opens nothing else, and the file holds only its salt; guessing it is out of reach. Whoever has the code and a copy of the file has the vault: keep the sheet like a house key. |
+| Someone sees or records you typing the master passphrase | Unlock with a passkey instead: nothing is typed, and its secret stays in the device or security key. A vault can do without a master passphrase altogether; then a stolen vault file leaves nothing to guess. |
 | A malicious website while the app runs | The app is served at `http://localhost` and listens only on the computer's own addresses, `127.0.0.1` and `::1`, both on the same port so that no other program can take one of them. It needs a secret session token, accepts only `Host: localhost:<port>` and its own `Origin`, and uses a strict CSP. |
 | An unattended computer | The vault locks after 5 minutes without activity, and on wake from sleep. The session token is kept in a private local folder, never in the (possibly synced) vault folder. |
 | Secrets lingering in memory | Secrets are never Java `String`s and are wiped after use. A non-moving garbage collector never copies them, and heap and core dumps are blocked: besides the JVM's own options, every process that may hold a key (the app, `hatch`, the browser relay) turns core dumps off for itself at start, on Linux (`prctl(PR_SET_DUMPABLE, 0)`, which also keeps other programs of your user from reading its memory through `ptrace` or `/proc`, and `RLIMIT_CORE` 0) and macOS (`RLIMIT_CORE` 0). Programs it starts inherit the limit: on Linux, a browser the app starts because none was running writes no core dumps either until you restart it. If that fails, it says so in one line on standard error and keeps running. Java option variables (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`) cannot undo this: the app and `hatch` start their hardened JVM without them or check the options actually in effect, and refuse to start if attach, heap dumps, core dumps, an agent or other loaded code got through; the browser relay makes the same check on its own options and ends without connecting (see [the command line](cli.md#java-option-variables)). |
@@ -54,11 +56,21 @@ Details are in [DESIGN.md](../DESIGN.md) and [SECURITY.md](../SECURITY.md).
 
 - **A weak master passphrase falls** if someone steals the vault file and you
   use no key file. Argon2id only makes each guess expensive.
+- **A passkey is as strong as the device that holds it.** Most devices accept their
+  password or PIN instead of a fingerprint or face. Whoever can unlock the device (or
+  has the security key and its PIN) and has a copy of your vault file can open the vault,
+  and at an unlocked vault can also confirm an export or change how it opens. A synchronised passkey is as
+  safe as the account that synchronises it; if the vault file lies in the same account, that
+  account alone is enough. A passkey does not make a weak master passphrase safe: the vault is
+  as strong as its weakest way in.
+- **Every local web app can ask for passkeys of `localhost`.** The browser's prompt does not name
+  the app. Hatchlock asks only after you click; cancel a prompt you did not expect. What another
+  local app could learn opens nothing without the vault file.
 - **An encrypted export is only as strong as its export passphrase:** whoever
   has the file can guess it offline (each guess costs scrypt with 1 GiB). A key
   file does not protect exports.
 - **Changing the master passphrase does not protect old copies** of the vault
-  file: they still open with the old passphrase. Delete old backups if the
+  file: they still open with the old passphrase. The same holds for a removed passkey. Delete old backups if the
   old passphrase may be known. A **re-key** (*Security → Something leaked?*)
   gives the vault a new key, so that old copies no longer open it; the copies
   themselves still open, and their passwords stay valid at the sites until you
@@ -80,7 +92,7 @@ Details are in [DESIGN.md](../DESIGN.md) and [SECURITY.md](../SECURITY.md).
   that sends local addresses to a proxy (its script returns `DIRECT` for them), or
   use Chrome or Firefox for the app.
 - **Other programs on `localhost`.** Every local web app shares the name
-  `localhost` (and so, later, the passkey RP ID). Another program cannot read
+  `localhost` (and so the passkeys' RP ID, above). Another program cannot read
   Hatchlock's tab or call its API (other origin, no token), but once Hatchlock has
   quit, a program could take its old address. An open tab therefore has the app
   prove that it knows the tab's session token before it sends the token or
