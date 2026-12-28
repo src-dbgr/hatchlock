@@ -38,9 +38,13 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const [offer, setOffer] = useState<RecoveryOffer | null>(null);
   const [offerNotice, setOfferNotice] = useState<string | null>(null);
   const checkedPassphrase = useRef<string | null>(null);
+  // The confirmed key text waits here too: the form (and with it KeyFileSetup, which then reports null)
+  // is gone while the code is shown. Null: no key file was asked for.
+  const checkedKeyText = useRef<string | null>(null);
 
   const backToMaster = (message: string | null = null) => {
     checkedPassphrase.current = null;
+    checkedKeyText.current = null;
     setOffer(null);
     setOfferNotice(null);
     submitting.current = false;
@@ -66,6 +70,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
     try {
       const next = await api.newRecoveryCode(null);
       checkedPassphrase.current = checked.passphrase; // exactly the value that was checked is sent
+      checkedKeyText.current = useKeyFile ? keyText : null;
       setOffer(next);
     } catch (err) {
       submitting.current = false;
@@ -78,13 +83,17 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const create = async (groups: [string, string]) => {
     const master = checkedPassphrase.current;
     if (master === null) return;
-    const keyBytes = useKeyFile && keyText !== null ? keyFileBytesFromText(keyText) : null;
+    const key = checkedKeyText.current;
+    // never a vault without the key file the user asked for
+    if (useKeyFile && key === null) throw new ApiError(400, t("auth.create.saveKeyFileFirst", { label: t("auth.keyFile.saved") }));
+    const keyBytes = key !== null ? keyFileBytesFromText(key) : null;
     try {
       await api.createVault(master, keyBytes, groups);
     } finally {
       keyBytes?.fill(0);
     }
     checkedPassphrase.current = null;
+    checkedKeyText.current = null;
     passphrase.clear();
     onCreated();
   };
