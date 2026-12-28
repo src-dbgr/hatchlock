@@ -2531,7 +2531,6 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
-    /** Reads a secret frame of docs/API.md with exactly {@code fields} fields; the body is wiped. */
     /**
      * The leak check of a new master or export passphrase (DESIGN.md 6.2, docs/API.md "Leak check of a new
      * passphrase"): with the request header {@code X-Breach-File} (the path of a Pwned Passwords file on this
@@ -2561,6 +2560,7 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
+    /** Reads a secret frame of docs/API.md with exactly {@code fields} fields; the body is wiped. */
     private static SecretFrame readFrame(HttpExchange exchange, int fields) throws IOException {
         Http.requireContentType(exchange, "application/octet-stream");
         byte[] body = Http.readBody(exchange);

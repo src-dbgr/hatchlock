@@ -42,10 +42,14 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
   // The code step is shown; false with an offer kept after a leaked passphrase (the code stays the one written down).
   const [onCode, setOnCode] = useState(false);
   const [codeKept, setCodeKept] = useState(false);
+  // The confirmed key text waits here too: the form (and with it KeyFileSetup, which then reports null)
+  // is gone while the code is shown. Null: no key file was asked for.
+  const checkedKeyText = useRef<string | null>(null);
 
   /** Back to the passphrase; `keepOffer` keeps the offered code (the server still holds it). */
   const backToMaster = (message: string | null = null, keepOffer = false) => {
     checkedPassphrase.current = null;
+    checkedKeyText.current = null;
     if (!keepOffer) setOffer(null);
     setOnCode(false);
     setCodeKept(keepOffer);
@@ -73,6 +77,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
     if (offer !== null) {
       // a code was offered and written down before the passphrase was refused: it stays the same
       checkedPassphrase.current = checked.passphrase;
+      checkedKeyText.current = useKeyFile ? keyText : null;
       setOfferNotice(t("auth.create.codeKept"));
       setOnCode(true);
       return;
@@ -80,6 +85,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
     try {
       const next = await api.newRecoveryCode(null);
       checkedPassphrase.current = checked.passphrase; // exactly the value that was checked is sent
+      checkedKeyText.current = useKeyFile ? keyText : null;
       setOffer(next);
       setOnCode(true);
     } catch (err) {
@@ -93,7 +99,10 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
   const create = async (groups: [string, string]) => {
     const master = checkedPassphrase.current;
     if (master === null) return;
-    const keyBytes = useKeyFile && keyText !== null ? keyFileBytesFromText(keyText) : null;
+    const key = checkedKeyText.current;
+    // never a vault without the key file the user asked for
+    if (useKeyFile && key === null) throw new ApiError(400, t("auth.create.saveKeyFileFirst", { label: t("auth.keyFile.saved") }));
+    const keyBytes = key !== null ? keyFileBytesFromText(key) : null;
     let leakCheck;
     try {
       leakCheck = await api.createVault(master, keyBytes, groups);
@@ -101,6 +110,7 @@ export function CreateVault({ onCreated }: { onCreated: () => void }) {
       keyBytes?.fill(0);
     }
     checkedPassphrase.current = null;
+    checkedKeyText.current = null;
     passphrase.clear();
     onCreated();
     const notice = leakCheckNotice(leakCheck);

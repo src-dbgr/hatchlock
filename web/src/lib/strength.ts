@@ -6,7 +6,7 @@
  * dynamic import, so they are not part of the main bundle.
  *
  * If they cannot be loaded, nothing is estimated (null): the app says so and accepts the
- * passphrase if it meets the minimum length, the only rule the server enforces anyway.
+ * passphrase if it meets the rules of the server (minimum length and, with a file, the leak check).
  *
  * Only zxcvbn's guess estimate is used. Its own 0–4 score is not: its bands are made for
  * logins on websites (score 4 from 10^10 guesses), not for an offline attack on a stolen vault
