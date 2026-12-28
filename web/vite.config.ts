@@ -11,12 +11,16 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     // The CSP allows only 'self' scripts and styles: no inline polyfill, no inlined assets.
-    modulePreload: { polyfill: false },
+    modulePreload: false,
     assetsInlineLimit: 0,
     cssCodeSplit: false,
-    // The zxcvbn dictionaries (src/lib/strength.ts) are large on purpose; they are separate
-    // chunks, loaded only by the screens that ask for a new master passphrase.
-    chunkSizeWarningLimit: 1300,
+    // One script, dynamic imports included: a script loaded later would come from whatever answers
+    // at the address by then, and run in the open tab without a page proof (src/lib/instanceProof.ts,
+    // checked by src/test/bundle.test.ts). import() still delays running the code: the German
+    // catalog and zxcvbn run only when they are needed.
+    rolldownOptions: { output: { codeSplitting: false } },
+    // The zxcvbn dictionaries (src/lib/strength.ts) are large on purpose.
+    chunkSizeWarningLimit: 3000,
   },
   server: {
     host: "127.0.0.1",

@@ -8,9 +8,9 @@
  * - `{name}` placeholders; a {@link Plural} message picks its form with `Intl.PluralRules`.
  * - The language comes from the saved choice (localStorage, not a secret), else from
  *   `navigator.languages`, else English. `<html lang>` follows it.
- * - Only English is in the main bundle (fallback and first paint). Every other catalog is a
- *   separate same-origin chunk, loaded with a dynamic import when its language is detected or
- *   chosen; the UI switches when it has arrived ({@link initLanguage}, {@link setLanguage}).
+ * - All catalogs are part of the one script of the app (vite.config.ts): nothing is fetched when
+ *   the language changes. Only English runs at the start (the fallback); a dynamic import runs every
+ *   other catalog when its language is detected or chosen ({@link initLanguage}, {@link setLanguage}).
  *
  * Components call {@link useI18n} so that they render again when the language changes. Code
  * outside components (helpers that return a message) may call {@link t} directly: it always
@@ -41,15 +41,12 @@ type Catalog = Readonly<Record<MessageKey, Message>>;
 const CATALOGS: Partial<Record<Language, Catalog>> = { en };
 
 /**
- * The other languages, each in a chunk of its own. Typed against the English catalog, so a
+ * The other languages, each run on first use. Typed against the English catalog, so a
  * missing or extra key is still a compile error.
  */
 const LOADERS: Record<Exclude<Language, "en">, () => Promise<Translation<Messages>>> = {
   de: () => import("./de").then((m) => m.de),
 };
-
-/** How long the first render waits for the catalog of a non-English language before it shows English. */
-export const FIRST_RENDER_WAIT_MS = 1000;
 
 function isLanguage(value: unknown): value is Language {
   return typeof value === "string" && (LANGUAGES as readonly string[]).includes(value);
@@ -127,7 +124,7 @@ export function loadedLanguages(): Language[] {
   return LANGUAGES.filter((language) => CATALOGS[language] !== undefined);
 }
 
-/** Loads the catalog of a language; false if its chunk could not be loaded. */
+/** Loads the catalog of a language; false if that failed. */
 async function load(language: Language): Promise<boolean> {
   if (CATALOGS[language] !== undefined) return true;
   try {
@@ -166,13 +163,11 @@ function switchTo(language: Language): Promise<void> {
 }
 
 /**
- * Before the first render: loads the catalog of the saved or browser language. Resolves when it
- * is there, or after `waitMs` with English shown (the catalog still switches the page when it
- * arrives), so a German user sees no flash of English and a slow chunk never blocks the app.
+ * Before the first render: loads the catalog of the saved or browser language, so a German user
+ * sees no flash of English. Never rejects: without its catalog the page shows English.
  */
-export function initLanguage(waitMs = FIRST_RENDER_WAIT_MS): Promise<void> {
-  const loading = switchTo(savedLanguage() ?? detectLanguage());
-  return Promise.race([loading, new Promise<void>((resolve) => setTimeout(resolve, waitMs))]);
+export function initLanguage(): Promise<void> {
+  return switchTo(savedLanguage() ?? detectLanguage());
 }
 
 /**
