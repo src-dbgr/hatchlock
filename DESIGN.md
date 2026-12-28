@@ -2548,8 +2548,13 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
 
 * **Device id.** Each vault has an id for this computer: 8 random hex digits in the local file
   `sync/<sha256>.json` beside the lock files (9.4; `<sha256>` as for the lock file), never in
-  the vault or its folder. It is created at the first write and holds no secret. Losing it costs a
-  new id, never data. An instance without a lock (a vault in `backups/`, a read-only folder)
+  the vault or its folder, with the highest counter given out under it for every entry (the entry
+  id hashed). It is created at the first write and holds no secret. Losing it costs a new id, never
+  data. A counter must never stand for two contents, or a merge would drop an edit: at the first
+  write after an unlock the vault must hold exactly the recorded counters, otherwise (a sync service
+  put another computer's file in its place, a restore, a damaged local file) this computer takes a
+  new id. Counters are recorded on disk before the transaction that uses them commits
+  (`DeviceCounters`, `DeviceIdentity`; concept 3.3). An instance without a lock (a vault in `backups/`, a read-only folder)
   has none and writes as a version without sync.
 * **`ext.sync` on every edit.** Every write that changes an entry's content (a new `rev`) sets
   the entry's `ext.sync` (F7 §12.3): its version vector with one more edit of this device, its
@@ -2581,7 +2586,7 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
 * **Conflict review** (concept 9.2). A conflict copy carries `ext.sync.copy` (the entry it was
   split from, and why). The web app marks it ("Second version"), shows a banner and a filter
   *Conflicts*, and offers *Keep this version* (the entry becomes the copy's content, `rev` + 1,
-  its vector the join of both, the copy's secrets sealed anew for it and its attachments moved,
+  an edit like any other for its vector, the copy's secrets sealed anew for it and its attachments moved,
   the entry's own attachments kept; the copy is then purged) and *Delete this version* (the copy
   is purged). A copy that is read-only for this version offers neither.
 

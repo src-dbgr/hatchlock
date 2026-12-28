@@ -216,6 +216,30 @@ never mistakes one for a vault or for a conflict copy of one.
   deletes it after the merge, and tells the user ("This computer syncs as a new device, because
   its vault was restored"). Its new component starts at 0, so no counter is ever reused. A
   generation that only grew (a writer without sync wrote) is normal and changes nothing.
+* **The counters given out (every edit, with or without a sync folder).** All of 5.2 rests on one
+  rule: a pair (device, counter) in the vector of one entry id stands for one content, for ever.
+  Sequence numbers and the generation cannot guard it alone: a sync service that holds the vault file
+  itself (8.4) may put another device's file, with the *same or a higher* generation, in the place
+  of this device's. The configuration therefore also records, for every entry and tombstone, the
+  **highest counter this device gave out** (the entry id as a hash). The device id is used on a live
+  vault only while the vault holds **exactly** these counters:
+  * one is **lower**, or its entry is **missing**: a file without this device's last edits took the
+    vault's place, and the next edit would give a counter out again. New device id;
+  * one is **higher** than recorded: something else gives counters out under this id (an old
+    configuration came back, a cloned computer). New device id; the same if a copy to be merged
+    holds such a counter.
+
+  Counting on above the highest counter would not do: the vector would then claim the edits in the
+  file that was replaced (they are below it), and a merge would drop them. An equal counter is proof
+  only because it is read as **stored**: the edits of a writer without sync, which 5.2 adds to it,
+  are not compared, since two different edits on two computers give the same number. A
+  tombstone without `ext.sync` agrees with every counter: its id never becomes an entry again.
+  The counters are written, with `fsync`, **before** the transaction that uses them commits, and
+  taken back only if it certainly did not commit. A crash in between leaves them ahead of the vault:
+  a new id, never a counter used twice. If they cannot be written, the file is deleted (no file: a
+  new id at the next unlock), or else the edit is refused. Devices that take turns on one file
+  keep their ids, since every file then holds all earlier counters. A new id is used up only when a
+  file really went missing from the line, so the 32 of 4.1 and 4.2 last.
 * **Two devices with one id.** A direct computer-to-computer migration may copy the high-water file
   too. Then two devices publish the same file name, and the sync tool makes conflict copies of it.
   A device notices it when a file with its own id as publisher has, in this epoch, a sequence
@@ -1128,6 +1152,12 @@ which needs no sync set-up: *Manage vaults* → "Possible sync conflict copies" 
   conflict copy) and nothing is decided by guesswork.
 * The source file is never changed. After the merge, the app offers to move it to `.trash/`.
 
+The sync service that made the copy has usually put the other device's file in the place of this
+device's vault, often with a higher generation. The next edit here must then not count on in this
+device's old component: its last counters stand in the copy, for other content. The counter record
+of 3.3 notices it and gives a new device id, so that the copy's versions stay concurrent with
+every edit made in the other device's file.
+
 From the release of phase 1 on, every writer maintains `ext.sync` (with a device id per vault and
 device, even without sync), so that copies made after that release merge with real version
 vectors.
@@ -1194,7 +1224,9 @@ other devices*:
 * **Changes that have not arrived protect nothing yet.** A device that has not received a new
   master or a re-key keeps writing under the old secret or key (7.1, 7.2); the status says which
   device.
-* **Restores rely on the high-water file staying out of backups** (3.3). It comes back, and a
+* **Restores rely on the high-water file staying out of backups** (3.3; the same holds for the
+  counters in the configuration: an old vault that comes back *together with* the equally old
+  configuration looks unchanged, as does the first use after a computer was cloned). It comes back, and a
   restore or clone can keep the old device id, with: Linux backup tools; a direct
   computer-to-computer migration; Windows system image backups and other whole-disk images (they
   ignore File History's choice of folders); macOS clone tools that copy the disk and ignore Time
@@ -1485,7 +1517,10 @@ copies with their derived ids, and the refusals. Cases:
 * **Identity tests:** a cloned configuration on two devices; a live vault restored from a backup;
   a whole home folder restored without the high-water file (new id, no counter reused); a vault
   copied to a new device; a crash between recording a number and the rename (no split reported);
-  this device's id removed elsewhere.
+  this device's id removed elsewhere. For the counters of 3.3: the vault replaced by another device's
+  file with a higher and with the same generation, an entry missing from it, a local file ahead of the
+  vault (a crash), behind it, damaged and missing, devices taking turns on one file (no new id).
+  Lost versions are judged by a recorded history of what the user replaced, not by the vectors.
 * **Re-key tests:** A re-keys while B is offline with edits; B catches up (review copies,
   `ext.sync.rekey` on the rotation list, former key back in the keyring when needed); a forged
   former-epoch file is never merged by A, and by B only before it sees the new epoch; a forged
@@ -1588,12 +1623,17 @@ Small pull requests, each with its DESIGN.md, API.md, user-guide and SECURITY.md
 **Phase 1, decided where this text left room** (all on the conservative side: a spurious copy or a
 refusal rather than a lost edit or an applied change):
 
-* *Decided (2026-12-15):* the local sync configuration of phase 1 holds the device id and the
-  manifest generation of this device's last write (`sync/<sha256>.json`). A missing file, or one
-  that records a later generation than the vault's (the vault went back), gives a new device id
-  at the next write, so that no counter is reused (the restore detection of 3.3 without the
-  registry, which comes with phase 2). The separate high-water file, the sync index and the
-  registry come with phase 2.
+* *Decided (2026-12-28):* the local sync configuration of phase 1 (`sync/<sha256>.json`) holds the
+  device id and the counters given out under it (3.3), with a checksum. A missing or damaged file, or
+  a vault that does not hold exactly these counters, gives a new device id at the next write. The
+  manifest generation is not used: a vault replaced by another device's file may have the same or a
+  higher one, and a lower one alone reuses no counter. The separate high-water file (sequence
+  numbers), the sync index and the registry come with phase 2.
+* *Decided (2026-12-28):* *Keep this version* (9.2) is an edit of the main entry: its vector plus one.
+  The copy's vector and bases are not joined into it. They count edits of the copy's own id, where
+  the same (device, counter) stands for other content, and the entry would then dominate edits of
+  it that nobody saw. Neither old version comes back: the main entry's vector has held the losing
+  version's since the merge, and the copy leaves a tombstone.
 * *Decided (2026-12-15):* a sync-aware writer of phase 1 writes `ext.sync` on every change of an
   entry's content and into the tombstone of every purge; a new entry carries none (its vector is
   empty, which is what materialisation makes of it). Setting and slot changes record nothing in

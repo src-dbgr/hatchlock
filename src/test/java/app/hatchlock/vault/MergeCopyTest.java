@@ -167,6 +167,249 @@ class MergeCopyTest {
         }
     }
 
+    // ------------------------------------------------------------------ no counter is ever given out twice (3.3)
+
+    /** Every password the vault can show as a current one. */
+    private static Set<String> passwords(SqliteVault vault) throws Exception {
+        Set<String> out = new HashSet<>();
+        for (Entry entry : vault.entries()) {
+            try (var password = vault.password(entry.id())) {
+                out.add(new String(password.characters()));
+            }
+        }
+        return out;
+    }
+
+    /** One stored entry, edited so that two computers (two vault files) have counted edits of it. */
+    private Path[] twoComputers() throws Exception {
+        Path b = newVault(v -> v.addStored(draft("e.example", "first"), "p0".toCharArray()));
+        Path a = Files.createDirectories(dir.resolve("a")).resolve("vault.db");
+        with(b, v -> v.setStoredPassword(idOf(v, "e.example"), "p1 by B".toCharArray()));
+        Files.copy(b, a);
+        with(a, v -> v.setStoredPassword(idOf(v, "e.example"), "p2 by A".toCharArray()));
+        Files.copy(a, b, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        with(b, v -> v.setStoredPassword(idOf(v, "e.example"), "p3 by B".toCharArray()));
+        Files.copy(b, a, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        return new Path[] {a, b};
+    }
+
+    /**
+     * Both computers change one entry apart, the sync service keeps A's file under the vault's name and sets B's
+     * aside, B goes on in A's file: B's password in its conflict copy is not lost when B merges the copy.
+     */
+    @Test
+    void anEditInTheOwnConflictCopyIsKeptAfterTheServiceReplacedTheVault() throws Exception {
+        Path[] files = twoComputers();
+        Path a = files[0];
+        Path b = files[1];
+        with(a, v -> {
+            UUID id = idOf(v, "e.example");
+            v.update(id, draft("e.example", "note by A"));
+            v.addStored(draft("other.example", ""), "other".toCharArray()); // A's generation is the higher one
+            v.addStored(draft("more.example", ""), "more".toCharArray());
+        });
+        with(b, v -> v.setStoredPassword(idOf(v, "e.example"), "only in B's copy".toCharArray()));
+        Path conflict = copyOf(b);
+        Files.copy(a, b, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        later();
+        with(b, v -> v.update(idOf(v, "e.example"), draft("e.example", "note by B, in A's file")));
+        with(b, v -> {
+            assertEquals(1, v.mergeCopy(conflict).copies().size(), "both versions stay");
+            assertTrue(passwords(v).contains("only in B's copy"), "B's password is still there");
+        });
+    }
+
+    /** The same without a change by A: an older file of the vault came back, then B edits twice. */
+    @Test
+    void anEditInTheOwnConflictCopyIsKeptAfterAnEqualGenerationCameBack() throws Exception {
+        Path b = twoComputers()[1];
+        Path before = dir.resolve("before.bin");
+        Files.copy(b, before);
+        with(b, v -> v.setStoredPassword(idOf(v, "e.example"), "only in B's copy".toCharArray()));
+        Path conflict = copyOf(b);
+        Files.copy(before, b, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        with(dir.resolve("a").resolve("vault.db"), v -> { }); // A changes nothing
+        try (SqliteVault old = openWithoutSync(b)) { // a write that counts nothing: the generation is as high again
+            old.add(draft("x.example", ""), PasswordPolicy.DEFAULT);
+        }
+        later();
+        with(b, v -> {
+            UUID id = idOf(v, "e.example");
+            v.update(id, draft("e.example", "one more"));
+            v.update(id, draft("e.example", "and another"));
+            assertEquals(1, v.mergeCopy(conflict).copies().size());
+            assertTrue(passwords(v).contains("only in B's copy"));
+        });
+    }
+
+    /** The entry is not in the vault that came back at all; later it returns with the first merge. */
+    @Test
+    void aVaultWithoutAnEntryThisDeviceEditedGivesANewDeviceId() throws Exception {
+        Path live = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        Path without = dir.resolve("without.bin");
+        Path other = Files.createDirectories(dir.resolve("a")).resolve("vault.db");
+        Files.copy(live, other);
+        with(other, v -> { // a higher generation
+            for (int i = 0; i < 5; i++) {
+                v.add(draft("x" + i + ".example", ""), PasswordPolicy.DEFAULT);
+            }
+        });
+        String[] first = new String[1];
+        with(live, v -> {
+            UUID id = v.add(draft("new.example", "one"), PasswordPolicy.DEFAULT).id();
+            v.update(id, draft("new.example", "two"));
+            first[0] = deviceOf(v.extForTest(id));
+        });
+        Files.copy(other, live, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        with(live, v -> {
+            UUID id = idOf(v, "a.example");
+            v.update(id, draft("a.example", "two"));
+            assertFalse(first[0].equals(deviceOf(v.extForTest(id))));
+        });
+    }
+
+    /** Two computers taking turns on one file (nothing is ever set aside) keep their two ids. */
+    @Test
+    void takingTurnsOnOneFileUsesNoNewDeviceIds() throws Exception {
+        Path b = newVault(v -> v.addStored(draft("e.example", "first"), "p0".toCharArray()));
+        Path a = Files.createDirectories(dir.resolve("a")).resolve("vault.db");
+        Path[] files = {b, a};
+        for (int i = 0; i < 8; i++) {
+            Path file = files[i % 2];
+            String note = "turn " + i;
+            with(file, v -> {
+                v.update(idOf(v, "e.example"), draft("e.example", note));
+                UUID purged = v.add(draft("t.example", "x"), PasswordPolicy.DEFAULT).id();
+                v.moveToTrash(purged);
+                v.delete(purged);
+            });
+            Files.copy(file, files[(i + 1) % 2], java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        with(b, v -> assertTrue(v.extForTest(idOf(v, "e.example")).matches(
+                ".*\"vv\":\\{\"[0-9a-f]{8}\":4,\"[0-9a-f]{8}\":4}.*"), v.extForTest(idOf(v, "e.example"))));
+    }
+
+    /** The local file with this device's id and counters for a vault. */
+    private static Path configOf(Path file) throws Exception {
+        try (VaultLock lock = VaultLock.acquire(file)) {
+            return lock.syncConfig();
+        }
+    }
+
+    private static String deviceAfterAnEdit(Path file, String note) throws Exception {
+        try (SqliteVault vault = openUnlocked(file)) {
+            UUID id = idOf(vault, "a.example");
+            Set<String> before = devicesOf(vault.extForTest(id));
+            vault.update(id, draft("a.example", note));
+            Set<String> added = devicesOf(vault.extForTest(id));
+            added.removeAll(before);
+            return added.isEmpty() ? null : added.iterator().next(); // null: no new device
+        }
+    }
+
+    private static Set<String> devicesOf(String ext) {
+        Set<String> out = new HashSet<>();
+        java.util.regex.Matcher vv = java.util.regex.Pattern.compile("\"vv\":\\{([^}]*)}").matcher(ext);
+        if (vv.find()) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"([0-9a-f]{8})\":").matcher(vv.group(1));
+            while (m.find()) {
+                out.add(m.group(1));
+            }
+        }
+        return out;
+    }
+
+    @Test
+    void aDamagedOrMissingLocalFileGivesANewDeviceIdAndNamesNoEntry() throws Exception {
+        Path file = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        assertTrue(deviceAfterAnEdit(file, "1") != null);
+        assertEquals(null, deviceAfterAnEdit(file, "2"));
+        Path config = configOf(file);
+        String text = Files.readString(config);
+        with(file, v -> assertFalse(text.contains(idOf(v, "a.example").toString()), "the entry id is hashed"));
+        for (String damaged : List.of(text.substring(0, text.length() - 9), text.replace(":2}", ":3}"), "", "{}\n")) {
+            Files.writeString(config, damaged);
+            assertTrue(deviceAfterAnEdit(file, "after " + damaged.length()) != null, damaged);
+        }
+        Files.delete(config);
+        assertTrue(deviceAfterAnEdit(file, "y") != null);
+        assertEquals(null, deviceAfterAnEdit(file, "z"));
+    }
+
+    /** The counter is on disk before the vault has the edit: a crash in between can only cost an id. */
+    @Test
+    void anEditWhoseCounterCannotBeRecordedIsNotWritten() throws Exception {
+        Path file = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        Path config = configOf(file);
+        try (SqliteVault vault = openUnlocked(file)) {
+            UUID id = idOf(vault, "a.example");
+            vault.update(id, draft("a.example", "two"));
+            byte[] counted = Files.readAllBytes(config);
+            Files.delete(config);
+            Files.createDirectories(config.resolve("in the way"));
+            String before = NewerFormats.sha256(file);
+            assertThrows(VaultStorageException.class, () -> vault.update(id, draft("a.example", "three")));
+            assertEquals(before, NewerFormats.sha256(file));
+            Files.delete(config.resolve("in the way"));
+            Files.delete(config);
+            Files.write(config, counted);
+            vault.update(id, draft("a.example", "three"));
+        }
+        assertEquals(null, deviceAfterAnEdit(file, "four"), "the same id");
+    }
+
+    /** Crash between the record and the commit: the local file is one ahead of the vault. */
+    @Test
+    void aLocalFileAheadOfTheVaultGivesANewDeviceId() throws Exception {
+        Path file = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        deviceAfterAnEdit(file, "two");
+        byte[] vaultBefore = Files.readAllBytes(file);
+        deviceAfterAnEdit(file, "three");
+        Files.write(file, vaultBefore);
+        assertTrue(deviceAfterAnEdit(file, "four") != null);
+    }
+
+    /** An old local file came back with the current vault: it does not know the last counters. */
+    @Test
+    void aLocalFileBehindTheVaultGivesANewDeviceId() throws Exception {
+        Path file = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        deviceAfterAnEdit(file, "two");
+        Path config = configOf(file);
+        byte[] old = Files.readAllBytes(config);
+        deviceAfterAnEdit(file, "three");
+        Files.write(config, old);
+        assertTrue(deviceAfterAnEdit(file, "four") != null);
+    }
+
+    /** A write refused because the file was replaced under the open vault costs no id. */
+    @Test
+    void aRefusedWriteKeepsTheDeviceId() throws Exception {
+        Path file = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        Path other = Files.createDirectories(dir.resolve("a")).resolve("vault.db");
+        deviceAfterAnEdit(file, "two");
+        Files.copy(file, other);
+        with(other, v -> v.add(draft("b.example", ""), PasswordPolicy.DEFAULT));
+        try (SqliteVault vault = openUnlocked(file)) {
+            UUID id = idOf(vault, "a.example");
+            Files.copy(other, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            assertThrows(VaultStorageException.class, () -> vault.update(id, draft("a.example", "three")));
+        }
+        assertEquals(null, deviceAfterAnEdit(file, "four"));
+    }
+
+    /** A copy with edits counted under this device's id that it did not make: the id is not used any more. */
+    @Test
+    void aCopyWithCountersOfThisIdFromElsewhereGivesANewDeviceId() throws Exception {
+        Path file = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        deviceAfterAnEdit(file, "two");
+        Path cloned = Files.createDirectories(dir.resolve("clone")).resolve("vault.db");
+        Files.copy(file, cloned);
+        Files.copy(configOf(file), configOf(cloned)); // a cloned computer
+        assertEquals(null, deviceAfterAnEdit(cloned, "by the clone"));
+        with(file, v -> v.mergeCopy(cloned));
+        assertTrue(deviceAfterAnEdit(file, "after the merge") != null);
+    }
+
     // ------------------------------------------------------------------ the merge
 
     @Test
@@ -282,6 +525,37 @@ class MergeCopyTest {
             assertThrows(RefusedException.class, () -> vault.keepConflictVersion(main), "not a conflict copy");
         }
         with(live, vault -> assertEquals(1, vault.entries().size())); // and the vault verifies on unlock
+    }
+
+    /**
+     * A second version that B edited is kept by A while B edits the entry itself: B's edit of the entry stays, since
+     * its count on the second version says nothing about the entry.
+     */
+    @Test
+    void keepingASecondVersionLeavesAConcurrentEditOfTheEntryAConflict() throws Exception {
+        Path a = newVault(v -> v.add(draft("a.example", "first"), PasswordPolicy.DEFAULT));
+        Path elsewhere = copyOf(a);
+        with(elsewhere, v -> v.update(idOf(v, "a.example"), draft("a.example", "there")));
+        later();
+        UUID[] ids = new UUID[2];
+        with(a, v -> {
+            ids[0] = idOf(v, "a.example");
+            v.update(ids[0], draft("a.example", "here, later"));
+            ids[1] = v.mergeCopy(elsewhere).copies().getFirst();
+        });
+        Path b = Files.createDirectories(dir.resolve("b")).resolve("vault.db");
+        Files.copy(a, b);
+        with(b, v -> v.update(ids[1], draft("a.example", "the second version, edited by B")));
+        Files.copy(b, a, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        with(b, v -> v.update(ids[0], draft("a.example", "the entry, edited by B")));
+        later();
+        with(a, v -> {
+            v.keepConflictVersion(ids[1]);
+            v.mergeCopy(b);
+            Set<String> notes = new HashSet<>();
+            v.entries().forEach(e -> notes.add(v.details(e.id()).notes()));
+            assertEquals(Set.of("the second version, edited by B", "the entry, edited by B"), notes);
+        });
     }
 
     /**

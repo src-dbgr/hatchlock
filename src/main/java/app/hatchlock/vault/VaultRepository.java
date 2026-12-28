@@ -567,6 +567,8 @@ final class VaultRepository {
      * the new manifest in one transaction. Fields left null stay unchanged.
      */
     static final class Write {
+        /** set before the commit is attempted: false after a failure means that nothing was written, for certain */
+        boolean committing;
         final Map<String, byte[]> insertedEntries = new LinkedHashMap<>();
         final Map<String, byte[]> updatedEntries = new LinkedHashMap<>();
         final Set<String> deletedEntries = new LinkedHashSet<>();
@@ -648,6 +650,7 @@ final class VaultRepository {
                     update.setBytes(1, write.manifest);
                     expectOneRow(update.executeUpdate());
                 }
+                write.committing = true;
                 connection.commit();
             } catch (SQLException | RuntimeException | Error e) {
                 connection.rollback();

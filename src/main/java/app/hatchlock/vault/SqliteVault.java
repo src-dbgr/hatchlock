@@ -16,6 +16,7 @@ import app.hatchlock.message.InvalidInputException;
 import app.hatchlock.message.RefusedException;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
+import app.hatchlock.sync.DeviceCounters;
 import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
@@ -205,6 +206,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * written as a version without sync writes them (no {@code ext.sync}), which a later merge materialises.
      */
     private String deviceId;
+    /** The local file {@link #deviceId} is from, with the counters given out; null: an id of this session only. */
+    private DeviceIdentity identity;
     private boolean deviceResolved;
 
     /** What an offered recovery code is for. */
@@ -629,10 +632,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         unlockReadOnly = null;
         recovering = false; // an unfinished recover flow is abandoned: nothing was written
         repromptOpened = null; // any lock ends the re-prompt window
-        if (fileLock != null) {
-            deviceResolved = false; // read again at the next write: the file may have been put back meanwhile
-            deviceId = null;
-        }
+        deviceResolved = false; // read again at the next write: the file may have been replaced meanwhile
+        deviceId = null;
+        identity = null;
         unlockSerial = 0;
         discardPendingCode();
     }
@@ -4136,9 +4138,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             if (verifyFirst) {
                 verifyWrite(write);
             }
-            repository.apply(write);
-            if (deviceId != null && fileLock != null) { // the high-water mark of this device's writes (3.3)
-                DeviceIdentity.recordGeneration(fileLock.syncConfig(), deviceId, committed.generation());
+            DeviceCounters counters = identity == null ? null : identity.reserve(writtenVersions());
+            try {
+                repository.apply(write);
+            } catch (RuntimeException | Error e) {
+                if (identity != null && !write.committing) {
+                    identity.restore(counters);
+                }
+                throw e;
             }
             // the transaction is committed: now the memory state follows
             if (!breachedIds.isEmpty()) {
@@ -4188,6 +4195,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             attachmentHeaders.putAll(putAttachmentHeaders);
             manifest = committed;
             manifestRecord = write.manifest;
+        }
+
+        /** The entries and tombstones this change writes, for the counters in them. */
+        private List<DeviceCounters.Held> writtenVersions() {
+            List<DeviceCounters.Held> written = new ArrayList<>();
+            putEntries.values().forEach(entry -> written.add(held(entry)));
+            putTombstones.forEach((id, record) -> written.add(heldTombstone(id, record)));
+            write.updatedTombstones.forEach((id, record) -> written.add(heldTombstone(id, record)));
+            return written;
         }
 
         /** Removes keys no entry needs any more (deleted entries, tokens dropped from the history). */
@@ -4580,18 +4596,35 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /** This device's id for this vault ({@link DeviceIdentity}); null for an instance without a lock (tests). */
     private String device() {
-        if (!deviceResolved) {
-            deviceResolved = true;
-            deviceId = fileLock == null || manifest == null ? null
-                    : DeviceIdentity.deviceId(fileLock.syncConfig(), manifest.generation(), random);
+        if (!deviceResolved && manifest != null) {
+            use(fileLock == null ? null : DeviceIdentity.of(fileLock.syncConfig(),
+                    heldVersions(entries.values(), tombstoneRecords), random));
         }
         return deviceId;
     }
 
-    /** Tests: this device's id for an instance without a lock. */
-    void useDeviceForTest(String id) {
-        deviceId = id;
+    private void use(DeviceIdentity found) {
+        identity = found;
+        deviceId = found == null ? null : found.device();
         deviceResolved = true;
+    }
+
+    /** Every entry and tombstone of a vault with its {@code ext}, for the counters in them. */
+    private List<DeviceCounters.Held> heldVersions(java.util.Collection<StoredEntry> stored,
+                                                   Map<String, byte[]> tombstones) {
+        List<DeviceCounters.Held> held = new ArrayList<>(stored.size() + tombstones.size());
+        stored.forEach(entry -> held.add(held(entry)));
+        tombstones.forEach((id, record) -> held.add(heldTombstone(id, record)));
+        return held;
+    }
+
+    private static DeviceCounters.Held held(StoredEntry entry) {
+        return new DeviceCounters.Held(entry.id().toString(), entry.v2().ext(), entry.v2().rev(), false);
+    }
+
+    private DeviceCounters.Held heldTombstone(String id, byte[] record) {
+        Tombstone tombstone = Tombstone.parse(openRecord(recordKey, Tombstone.aad(id), record, "A tombstone"));
+        return new DeviceCounters.Held(id, tombstone.ext(), tombstone.rev(), true);
     }
 
     /** The entry as the JSON value it is stored as (its canonical form, F7 §8.4). */
@@ -4666,8 +4699,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /**
      * <i>Keep this version</i> of a conflict copy (concept folder-sync 9.2): the entry it was split from becomes the
-     * copy's content ({@code rev} + 1, its vector the join of both, so that neither version comes back from a
-     * merge), with the copy's secrets sealed anew for it and the copy's attachments moved to it (the entry's own
+     * copy's content (an edit of the entry: {@code rev} + 1, one more count of this device; neither version comes back
+     * from a merge, {@link LocalMerge#extAfterKeep}), with the copy's secrets sealed anew for it and the copy's attachments moved to it (the entry's own
      * attachments stay as well: nothing is lost); the copy is then purged. If the entry it was split from is gone
      * (deleted since), the copy simply stays as an ordinary entry: its mark is removed.
      *
@@ -4826,8 +4859,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 }
             }
         }
-        if (device() == null) {
-            useDeviceForTest(app.hatchlock.sync.LocalMerge.newDeviceId(random)); // no local configuration
+        if (device() == null) { // no local configuration: an id for this session, never used after it
+            deviceId = LocalMerge.newDeviceId(random);
+        } else if (identity != null && identity.usedElsewhere(heldVersions(copied.entries().values(),
+                copied.tombstones()))) {
+            // the copy has edits counted under this id that this computer did not make: it is not this computer's alone
+            use(DeviceIdentity.renewed(fileLock.syncConfig(), heldVersions(entries.values(), tombstoneRecords), random));
+            if (deviceId == null) {
+                deviceId = LocalMerge.newDeviceId(random);
+            }
         }
         List<byte[]> plaintexts = new ArrayList<>();
         try {

@@ -155,6 +155,256 @@ class ManualMergePropertyTest {
         assertEquals(content(ra), content(old), "the other side's result adds nothing");
     }
 
+    // ------------------------------------------------------------------ many rounds, one file, a sync service
+
+    /**
+     * One vault file that a sync service keeps the same on three computers, over many rounds: edits (also by a
+     * writer without sync), purges, <i>Keep this version</i>, files set aside as conflict copies, older files that
+     * come back, crashes between recording a counter and committing, lost local files, and merges of the conflict
+     * copies in any order on any computer. Nothing is judged by the vectors: every file carries which versions the
+     * user has really replaced or deleted in its past, and no merge may drop any other version.
+     */
+    @Test
+    void manyRoundsOverOneSyncedFileLoseNoVersion() {
+        int merged = 0;
+        int kept = 0;
+        for (int seed = 0; seed < 4_000; seed++) {
+            try {
+                Rounds rounds = new Rounds(seed);
+                rounds.run();
+                merged += rounds.merges;
+                kept += rounds.copiesMade;
+            } catch (AssertionError | RuntimeException e) {
+                fail("seed " + seed + ": " + e.getMessage(), e);
+            }
+        }
+        assertTrue(merged > 10_000 && kept > 10_000, "the runs merge (" + merged + ") and find conflicts (" + kept + ")");
+    }
+
+    /** A vault file with its real history: the versions the user replaced or deleted before it was written. */
+    private record VaultFile(Vault vault, java.util.Set<String> gone, String ident) {
+    }
+
+    private static final class Computer {
+        DeviceCounters local; // the local file; null: none
+        VaultFile file;
+        VaultFile synced; // the file as the service last saw it here
+    }
+
+    private static final class Rounds {
+        final Run run;
+        final long seed;
+        final List<Computer> computers = new ArrayList<>();
+        final List<VaultFile> aside = new ArrayList<>();
+        final List<VaultFile> old = new ArrayList<>();
+        final java.util.Set<String> written = new java.util.HashSet<>();
+        VaultFile server;
+        int tokens;
+        int files;
+        int merges;
+        int copiesMade;
+
+        Rounds(long seed) {
+            this.seed = seed;
+            run = new Run(seed);
+        }
+
+        void run() {
+            Vault start = new Vault("00000000");
+            for (int i = 0; i < 2; i++) {
+                String id = run.uuid();
+                String secret = run.uuid();
+                String time = run.time();
+                start.secrets.put(secret, token().getBytes(UTF_8));
+                start.entries.put(id, new Ent("site " + i, secret).notes(token()).set("created", q(time)).updated(time).obj());
+            }
+            written.addAll(versions(start));
+            server = new VaultFile(start, java.util.Set.of(), ident());
+            for (int i = 0; i < 3; i++) {
+                Computer c = new Computer();
+                c.file = server;
+                c.synced = server;
+                computers.add(c);
+            }
+            for (int round = 0; round < 30; round++) {
+                Computer c = computers.get(run.random.nextInt(3));
+                switch (run.random.nextInt(12)) {
+                    case 0, 1, 2, 3, 4 -> session(c, null);
+                    case 5, 6 -> session(c, aside.isEmpty() ? null : aside.get(run.random.nextInt(aside.size())));
+                    case 7 -> { // an older file comes back; what it replaced is set aside
+                        if (!old.isEmpty() && server == c.synced) {
+                            aside.add(server);
+                            server = old.get(run.random.nextInt(old.size()));
+                        }
+                    }
+                    case 8 -> {
+                        if (run.random.nextInt(4) == 0) {
+                            c.local = null;
+                        }
+                    }
+                    default -> sync(c);
+                }
+            }
+            // at the end one computer merges everything there is
+            Computer last = computers.getFirst();
+            List<VaultFile> rest = new ArrayList<>(aside);
+            rest.add(server);
+            computers.forEach(c -> rest.add(c.file));
+            boolean all = true;
+            for (VaultFile file : rest) {
+                all &= session(last, file);
+            }
+            if (all) {
+                java.util.Set<String> left = new java.util.HashSet<>(written);
+                left.removeAll(versions(last.file.vault()));
+                left.removeAll(last.file.gone());
+                assertEquals(java.util.Set.of(), left, "every version ever written is there or was replaced by the user");
+            }
+        }
+
+        String token() {
+            return "version " + tokens++;
+        }
+
+        String ident() {
+            return SyncFixtures.hex("rounds/" + seed + "/" + files++, 32);
+        }
+
+        /** The service brings one computer's file and its own together; on a conflict one of them is set aside. */
+        void sync(Computer c) {
+            boolean here = c.file != c.synced;
+            boolean there = server != c.synced;
+            if (here) {
+                old.add(c.file);
+            }
+            if (here && there && run.random.nextBoolean()) {
+                aside.add(server);
+                server = c.file;
+            } else if (here && there) {
+                aside.add(c.file);
+            } else if (here) {
+                server = c.file;
+            }
+            c.file = server;
+            c.synced = server;
+        }
+
+        /** The vault is unlocked once: the device id is checked, then edits, then possibly a merge; false: refused. */
+        boolean session(Computer c, VaultFile copy) {
+            Vault v = c.file.vault().copy(null);
+            java.util.Set<String> gone = new java.util.HashSet<>(c.file.gone());
+            if (c.local == null || !c.local.agreeWith(held(v))) {
+                c.local = DeviceCounters.none(String.format("%08x", run.random.nextInt()));
+            }
+            v = v.copy(c.local.device());
+            if (copy == null) {
+                int edits = 1 + run.random.nextInt(3);
+                for (int i = 0; i < edits; i++) {
+                    Vault before = v.copy(v.device);
+                    java.util.Set<String> goneBefore = new java.util.HashSet<>(gone);
+                    editOnce(v, gone);
+                    c.local = c.local.with(held(v)); // recorded before the commit
+                    if (run.random.nextInt(20) == 0) { // a crash: the edit never reached the vault
+                        v = before;
+                        gone = goneBefore;
+                        break;
+                    }
+                    written.addAll(versions(v));
+                }
+                c.file = new VaultFile(v, gone, ident());
+                return true;
+            }
+            java.util.Set<String> expected = versions(v);
+            expected.addAll(versions(copy.vault()));
+            gone.addAll(copy.gone());
+            if (c.local.usedElsewhere(held(copy.vault()))) {
+                fail("a counter that was never given out");
+            }
+            MergeResult r = LocalMerge.mergeCopy(v.snapshot(), copy.vault().snapshot(), copy.ident(), VAULT, v.device,
+                    SyncFixtures.NOW, NEW_SYNC_ID);
+            if (r.refused() != null) {
+                assertEquals("vector-full", r.refused());
+                return false;
+            }
+            assertTrue(r.excluded().isEmpty(), "nothing excluded");
+            Vault result = Vault.of(v.device, live(v.device, r));
+            expected.removeAll(gone);
+            expected.removeAll(versions(result));
+            assertEquals(java.util.Set.of(), expected, "versions lost by a merge");
+            merges++;
+            copiesMade += r.copies().size();
+            c.local = c.local.with(held(result));
+            c.file = new VaultFile(result, gone, ident());
+            return true;
+        }
+
+        void editOnce(Vault v, java.util.Set<String> gone) {
+            List<String> ids = new ArrayList<>(v.entries.keySet());
+            if (ids.isEmpty()) {
+                return;
+            }
+            String id = ids.get(run.random.nextInt(ids.size()));
+            Obj e = v.entries.get(id);
+            String version = version(e, v);
+            LocalMerge.CopyMark mark = LocalMerge.copyMark(SyncMerge.ext(e));
+            switch (run.random.nextInt(8)) {
+                case 0 -> {
+                    if (ids.size() > 2 && e.get("trashed") instanceof Str) {
+                        purge(run, v, id);
+                    } else {
+                        change(run, v, id, Json.with(Json.with(e, "trashed", new Str(run.time())), "notes",
+                                new Str(token())), true);
+                    }
+                }
+                case 1 -> change(run, v, id, Json.with(e, "notes", new Str(token())), false);
+                case 2 -> { // Keep this version
+                    Obj main = mark == null ? null : v.entries.get(mark.of());
+                    if (main == null) {
+                        return;
+                    }
+                    String replaced = version(main, v);
+                    long rev = EntryRefs.rev(main) + 1;
+                    String secret = run.uuid();
+                    v.secrets.put(secret, v.secrets.get(Json.str(e.get("secret"))));
+                    Obj next = Json.with(Json.with(Json.with(e, "secret", new Str(secret)), "rev", Num.of(rev)), "updated",
+                            new Str(run.time()));
+                    v.entries.put(mark.of(), Json.with(next, "ext",
+                            LocalMerge.extAfterKeep(main, e, SyncMerge.ext(LocalMerge.withoutSync(next)), rev, v.device)));
+                    purge(run, v, id);
+                    prune(v);
+                    gone.add(replaced);
+                    return;
+                }
+                case 3, 4 -> {
+                    String secret = run.uuid();
+                    v.secrets.put(secret, token().getBytes(UTF_8));
+                    change(run, v, id, Json.with(e, "secret", new Str(secret)), true);
+                }
+                default -> change(run, v, id, Json.with(e, "notes", new Str(token())), true);
+            }
+            prune(v);
+            gone.add(version);
+        }
+    }
+
+    private static List<DeviceCounters.Held> held(Vault v) {
+        List<DeviceCounters.Held> held = new ArrayList<>();
+        v.entries.forEach((id, e) -> held.add(new DeviceCounters.Held(id, SyncMerge.ext(e), EntryRefs.rev(e), false)));
+        v.tombstones.forEach((id, t) -> held.add(new DeviceCounters.Held(id, SyncMerge.ext(t), EntryRefs.rev(t), true)));
+        return held;
+    }
+
+    /** What the user wrote in an entry: every edit makes a value of its own. */
+    private static String version(Obj e, Vault v) {
+        return Json.str(e.get("notes")) + " / " + new String(v.secrets.get(Json.str(e.get("secret"))), UTF_8);
+    }
+
+    private static java.util.Set<String> versions(Vault v) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        v.entries.values().forEach(e -> out.add(version(e, v)));
+        return out;
+    }
+
     // ------------------------------------------------------------------ edits
 
     private static void add(Run run, Vault v) {

@@ -94,18 +94,16 @@ public final class LocalMerge {
     }
 
     /**
-     * {@code ext} of an entry that the user keeps instead of the entry it is a conflict copy of
-     * (concept 9.2, <i>Keep this version</i>): the main entry's {@code ext} with its {@code sync}
-     * being its effective vector joined with the copy's, plus one edit of this device, without a
-     * copy mark. Joining the copy's vector and bases makes the result dominate both versions, so that
-     * neither comes back as a conflict copy.
+     * {@code ext} of an entry whose content the user replaces by that of its conflict copy (concept 9.2, <i>Keep this
+     * version</i>): an edit of the entry, no more. The copy's vector and bases are <em>not</em> joined into it: they
+     * count edits of another entry id, where the same (device, counter) stands for other content, and the entry would
+     * then dominate edits nobody saw. Neither old version comes back all the same: the entry's vector has held the
+     * losing version's since the merge that made the copy, and the copy itself is purged with a tombstone.
      */
     public static Obj extAfterKeep(Obj main, Obj copy, Obj newExt, long newRev, String device) {
-        SyncMeta a = SyncMerge.effective(main, device);
-        SyncMeta b = SyncMerge.effective(copy, device);
-        SyncMeta meta = new SyncMeta(SyncMeta.join(a.vv(), b.vv()), SyncMeta.joinBases(a.base(), b.base()), newRev,
-                null, null, SyncMerge.later(a.rekey(), b.rekey())).plus(device, 1);
-        return Json.with(newExt, "sync", meta.toJson());
+        SyncMeta meta = SyncMerge.effective(main, device).plus(device, 1).withRev(newRev);
+        String rekey = SyncMerge.later(meta.rekey(), SyncMerge.effective(copy, device).rekey());
+        return Json.with(newExt, "sync", meta.withRekey(rekey).toJson());
     }
 
     // ------------------------------------------------------------------ the manual merge (concept 8.4)
