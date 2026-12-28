@@ -442,6 +442,17 @@ describe("page proof before the token or a secret", () => {
     expect(sent).toEqual([]);
   });
 
+  it("does not send a lock that is out of date once the proof has arrived", async () => {
+    let wanted = true;
+    const { proofs, sent } = server(async (nonce) => {
+      wanted = false; // meanwhile the lock screen showed and the user unlocked
+      return jsonResponse(200, { proof: await pageProof("tok_123", nonce, globalThis.location?.origin ?? "") });
+    });
+    await expect(api.lock(() => wanted)).rejects.toMatchObject({ kind: "network", sent: false });
+    expect(proofs).toHaveLength(1);
+    expect(sent).toEqual([]);
+  });
+
   it("refuses a proof that is malformed, missing, replayed or for another origin", async () => {
     const answers: ((nonce: string) => Promise<Response> | Response)[] = [
       () => new Response("not json", { status: 200 }),

@@ -6,6 +6,8 @@ export const app: Translation<typeof source> = {
   "app.noToken.title": "Starten Sie die App, um Ihren Tresor zu öffnen",
   "app.noToken.text":
     "Diese Seite funktioniert nur in dem Tab, den die App für Sie öffnet. Starten Sie die App (oder starten Sie sie erneut, falls sie bereits läuft) und verwenden Sie den Tab, den sie öffnet.",
+  "app.locking.title": "Tresor wird gesperrt …",
+  "app.locking.failed": "Ihre Einträge sind ausgeblendet, aber die App hat die Sperre noch nicht bestätigt. Dieser Tab versucht es alle paar Sekunden erneut. Hält das an, beenden Sie Hatchlock.",
   "app.closed.title": "Die App wurde beendet",
   "app.closed.text":
     "Der Tresor ist gesperrt. Dieser Tab leert sich in wenigen Sekunden; starten Sie Hatchlock wieder über Ihre Programme, wenn Sie es brauchen.",
