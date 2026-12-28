@@ -50,4 +50,45 @@ class ForeignKdfTest {
         assertThrows(IllegalArgumentException.class, () -> ForeignKdf.argon2id(p, p, 64, 3, 17));
         assertThrows(IllegalArgumentException.class, () -> ForeignKdf.argon2id(p, p, 64, 3, 0));
     }
+
+    /**
+     * AES-KDF of KeePass: the key 00..1f under the seed 20..3f, computed outside the JVM with OpenSSL 3 (the last
+     * blocks of {@code enc -aes-256-cbc -nopad} over n zero blocks with each half of the key as the IV) and Python's
+     * {@code hashlib}. An odd number of rounds, and one past the interval of the cancel check.
+     */
+    @Test
+    void aesKdfMatchesOpenSslForEvenAndOddRounds() {
+        java.util.Map<Long, String> vectors = java.util.Map.of(
+                1L, "cc90ad15c134f62626e42e128d9ec14cd0f8a74dd38ee7b09847ff1ad4551258",
+                100L, "3252d9bbf6a5d5fc3ff2d5ecd5f6694113159c21c3580e7fccf99258cea955e0",
+                101L, "6a7b76c5b2cdb0b211b799df1c81e318d3a14b09447cac51eadf9aa3b7d93ab5",
+                ForeignKdf.AES_KDF_CANCEL_INTERVAL + 1,
+                "b54ec21b8de61ef655b94a45c1169ef71e8869f0411bc9dd71db1c6803c67316");
+        byte[] key = range(0x00);
+        vectors.forEach((rounds, expected) -> assertEquals(expected,
+                HexFormat.of().formatHex(ForeignKdf.aesKdf(key, range(0x20), rounds, () -> false)), rounds + " rounds"));
+        assertArrayEquals(range(0x00), key, "the key is not modified");
+    }
+
+    private static byte[] range(int from) {
+        byte[] out = new byte[32];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) (from + i);
+        }
+        return out;
+    }
+
+    /** The app frees nothing (Epsilon GC), and the rounds are the file's choice: they must cost no memory. */
+    @Test
+    void aesKdfAllocatesNothingPerRound() {
+        var threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        ForeignKdf.aesKdf(range(0x00), range(0x20), 10, () -> false); // classes loaded
+        long start = threads.getCurrentThreadAllocatedBytes();
+        ForeignKdf.aesKdf(range(0x00), range(0x20), 10, () -> false);
+        long few = threads.getCurrentThreadAllocatedBytes() - start;
+        start = threads.getCurrentThreadAllocatedBytes();
+        ForeignKdf.aesKdf(range(0x00), range(0x20), 5_000_001, () -> false);
+        long many = threads.getCurrentThreadAllocatedBytes() - start;
+        assertTrue(many < few + (64 << 10), few + " bytes for 10 rounds, " + many + " bytes for 5 000 001");
+    }
 }

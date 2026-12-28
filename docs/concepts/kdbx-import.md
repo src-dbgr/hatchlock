@@ -1,6 +1,10 @@
 # Concept: import of KeePass databases (KDBX 4)
 
-*Status: decided, December 2026, with the owner decisions of section 11; not built. It compares
+*Status: decided, December 2026, with the owner decisions of section 11; built in December 2026
+(`importer/KdbxImport` and its classes; the web API and the measured numbers are in docs/API.md, "KeePass
+database", with the jobs of 7.2 as `POST /api/import/keepass`, and DESIGN.md 9.10). Built as planned, except
+that one pass over 2 000 entries with history measured 15 MiB rather than the estimated 10 MiB, and that the UTF-8
+of protected values is decoded by a strict decoder of the reader's own. It compares
 a library with a reader of our own, states the limits and the attacker review a reader must meet,
 maps KeePass data to format 7 and plans the implementation. The plan reuses the attachment import
 of the 1PUX import (1Password). Section numbers of the form "DESIGN 9.10" refer to [DESIGN.md](../../DESIGN.md),
@@ -96,7 +100,8 @@ and `K_hmac = SHA-512(seed ‖ T ‖ 0x01)` [1][2][3]. KDFs are identified by UU
 Protected values (`<Value Protected="True">`) are Base64 strings that were XORed with the inner
 stream. A ChaCha20 inner stream uses `SHA-512(key)`: bytes 0–31 are the key and bytes 32–43 the
 nonce. Salsa20 uses `SHA-256(key)` and a fixed nonce. The stream is consumed in **document order**
-across every protected value, including those in history entries and in the recycle bin.
+across every protected value, including those in history entries and in the recycle bin, and those in
+elements the reader does not use.
 
 Key files [4]: XML version 1.0 (`<Data>` holds Base64 of 32 bytes) and 2.0 (`<Data Hash="…">`
 holds hex, and the hash is the first 4 bytes of the key's SHA-256). Any other file counts as raw
@@ -242,16 +247,20 @@ The cost is about 1 200 to 1 500 lines of main code plus tests, comparable to th
 | AES-KDF | rounds 1 to 650 000 000; seed 32 bytes | about 10 s on JCE AES here |
 | XML depth | 64 elements | groups nest; 64 is far above any real tree |
 | XML counts | 2 000 000 elements in all; 50 000 entries (`MAX_ITEMS` of the other importers); 1 000 strings and 1 000 history items per entry; 16 attributes per element | read and counted; only the newest five passwords are kept |
-| One text value | 1 MiB of characters | longer values (custom icons, long notes) are skipped or split as in 9.1 |
+| XML entries | 1 000 attachments per entry; 28 000 characters of values, names of strings and tags per entry; 200 characters of a group name; 60 tags looked at; 96 MiB of values copied in all | an entry of format 7 holds about 14 000 bytes; the counts alone did not bound memory |
+| One text value | 64 Ki characters | far above what an entry can store: a longer value is read past without a copy (a protected one still advances the inner stream) and its entry left out |
+| Warnings | 5 000 of a file, then the number of the others | a file could name a million missing attachments |
+| Heap | checked every 1 000 elements and at every entry, below 80 % | the backstop for whatever the elements cost |
 | Key file | 1 MiB; read as XML only if it is under 64 KiB and starts with `<?xml` or `<KeyFile` | generated key files are under 1 KiB; any file can serve as a key file, so the cap names itself in the message |
 
 The Argon2 caps differ from those of the Proton Pass import (256 MiB, 4 passes). That would refuse
 KeePassXC's default (64 MiB with passes tuned to 1 s, tens of passes). The rule is the same: every
 bound is checked before the KDF runs, with a message that names the parameter and says how to lower
 it in KeePassXC. `ForeignKdf` gets a KDBX entry point (Argon2d and Argon2id with these bounds) and
-an AES-KDF on JCE `AES/ECB/NoPadding` (AES-NI). The memory still comes from `KdfMemory` under its
+an AES-KDF on JCE `AES/ECB/NoPadding` (AES-NI), from one array into another in turn, since the JDK copies
+the input at every call when both are the same array. The memory still comes from `KdfMemory` under its
 lock and 80 % heap check. Preview and import each run the KDF once: at KeePassXC's defaults about
-1 to 3 s each.
+1 to 3 s each. The preview decides on the attachments and names what is left out, but keeps none.
 
 **Progress and cancelling** (owner decision, section 11). The import runs once, so a budget of up
 to about 10 s here (more on slow machines) is acceptable if the user can see it running and stop
@@ -294,7 +303,7 @@ second case the attacker knows the key, so every check after the MAC must hold o
 | KDF DoS: huge `M`, `I`, `P` or AES rounds | bounds and a work budget (7.2) checked before the KDF; memory from the shared pool with the 80 % heap check; never more than one KDF at a time (pool lock) |
 | Decryption output used before authentication | the header HMAC, then all block HMACs over the whole file, before the first decryption (7.1 steps 6–7); a CBC padding error can only occur after every MAC matched, so it is no oracle |
 | Truncation, reordering, splicing between files | block index in the MAC, final empty block required, nothing after it, block keys bound to the file's seed |
-| Decompression bomb (GZip) | streamed, never materialised; running cap of 256 MiB on the inflated bytes; the inflater stops at the cap |
+| Decompression bomb (GZip) | streamed, never materialised; running cap of 256 MiB on the inflated bytes; the inflater stops at the cap; one GZip member only (the JDK reads further ones recursively) |
 | XML entity attacks (billion laughs, XXE, external DTD) | `SUPPORT_DTD = false`, `IS_SUPPORTING_EXTERNAL_ENTITIES = false`, `IS_REPLACING_ENTITY_REFERENCES = false`, no `XMLResolver`; any `DTD` or `ENTITY_REFERENCE` event refuses the file (5: nothing expanded, no file read); the JAXP limits (`jdk.xml.*`) remain as a second line |
 | Huge counts and deep nesting | counters checked per event (7.2), depth 64; values above their caps skipped without being stored |
 | Lengths in headers and the inner header | each checked against the bytes left and its cap before allocation |

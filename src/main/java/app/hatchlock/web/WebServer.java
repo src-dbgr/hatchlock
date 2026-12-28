@@ -419,6 +419,7 @@ public final class WebServer implements AutoCloseable {
         // checked again afterwards, since that unlock was a request, i.e. activity
         if (isIdle() && holdsSomething(vault.state()) && isIdle()) {
             vault.lockVault();
+            api.vaultSessionChanged(); // a KeePass import job ends with the session
         }
     }
 
@@ -485,6 +486,7 @@ public final class WebServer implements AutoCloseable {
             if (jumpsHandled < seen) {
                 if (holdsSomething(vault.state())) {
                     vault.lockVault();
+                    api.vaultSessionChanged(); // a KeePass import job ends with the session
                 }
                 jumpsHandled = seen;
             }
@@ -516,6 +518,7 @@ public final class WebServer implements AutoCloseable {
         if (!shuttingDown && memoryBudgetExceeded.getAsBoolean() && memoryBudgetReached.compareAndSet(false, true)) {
             shuttingDown = true; // first: from now on no request is served, also while the vault is being locked
             vault.lockVault();
+            api.vaultSessionChanged(); // a KeePass import job ends with the session
             System.err.println("Memory budget reached: vault locked, shutting down. Please restart the app.");
             shutdownSoon();
         }
@@ -543,6 +546,7 @@ public final class WebServer implements AutoCloseable {
         shuttingDown = true;
         try {
             vault.lockVault();
+            api.vaultSessionChanged(); // a KeePass import job ends with the session
         } finally {
             server.stop(0);
             executor.shutdownNow();

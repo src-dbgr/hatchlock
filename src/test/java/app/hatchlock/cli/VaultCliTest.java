@@ -353,6 +353,36 @@ class VaultCliTest {
     }
 
     @Test
+    void importAKeePassDatabaseWithPasswordAndKeyFile() throws Exception {
+        init();
+        byte[] key = new byte[32];
+        key[0] = 7;
+        Path keyFile = dir.resolve("db.keyx");
+        Files.write(keyFile, key);
+        Path file = dir.resolve("db.kdbx");
+        Files.write(file, app.hatchlock.importer.KdbxTestFiles.database("kp pw", key, 10, false));
+
+        ScriptedTerminal dry = hatch("import " + file + " --key-file " + keyFile + " --dry-run", "kp pw", MASTER);
+        assertTrue(dry.output.contains("Format: KeePass (KDBX 4)"), dry.output.toString());
+        assertTrue(dry.output.contains("2 entries; 0 already in the vault (same account); 1 item(s) skipped."),
+                dry.output.toString());
+        assertTrue(dry.output.stream().anyMatch(line -> line.startsWith("Deriving the key")), dry.output.toString());
+        assertTrue(dry.output.stream().noneMatch(line -> line.contains("kdbx-password")), "never a password");
+
+        assertEquals("The password or key file does not open this KeePass database. If it needs a YubiKey or OnlyKey"
+                        + " (challenge-response), remove that in KeePassXC for the import, or save a copy without it.",
+                hatch("import " + file + " --dry-run", "kp pw", MASTER).errors.getFirst(), "without its key file");
+
+        ScriptedTerminal imported = hatch("import " + file + " --key-file " + keyFile, "kp pw", MASTER, "y");
+        assertTrue(imported.output.contains("Imported 2 entries."), imported.output.toString());
+        assertTrue(imported.output.stream().noneMatch(line -> line.contains("plain text")), "the file is encrypted");
+        assertEquals("kdbx-password", hatch("get mail --show", MASTER).secrets.getFirst());
+
+        assertTrue(hatch("import-csv " + csvFile(CSV) + " --key-file " + keyFile, MASTER).errors.getFirst()
+                .contains("--key-file"), "only for a KeePass database");
+    }
+
+    @Test
     void importCsvRejectsBadInput() throws Exception {
         init();
         assertEquals("Duplicates must be skip or add",
