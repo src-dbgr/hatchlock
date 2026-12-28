@@ -282,6 +282,19 @@ class HardenedJvmTest {
     }
 
     /**
+     * The browser app holds both loopback addresses: the command line pins Java to both IP versions
+     * (it wins over the option variables but _JAVA_OPTIONS), and an IPv4-only Java is no weakening
+     * that refuses the start, since the browser app refuses on its own and the commands work.
+     */
+    @Test
+    void flagsPinBothIpVersionsWithoutRefusingTheCommands() {
+        assertTrue(HardenedJvm.FLAGS.contains("-Djava.net.preferIPv4Stack=false"));
+        assertEquals(HardenedJvm.IPV4_STACK_PIN, "-Djava.net.preferIPv4Stack=false");
+        assertFalse(HardenedJvm.checkedFlags().contains(HardenedJvm.IPV4_STACK_PIN));
+        assertEquals(HardenedJvm.FLAGS.size() - 1, HardenedJvm.checkedFlags().size());
+    }
+
+    /**
      * A launcher stopped with SIGTERM stops its hardened child as well (which would otherwise
      * keep the vault lock and the instance file) and exits with the child's exit code.
      */

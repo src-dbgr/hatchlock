@@ -85,7 +85,7 @@ export function useNewPassphrase(): NewPassphrase {
   /** Counts changes of either field, so a late suggestion never overwrites what was typed meanwhile. */
   const edits = useRef(0);
 
-  // zxcvbn is loaded only on the screens that ask for a new passphrase, as soon as they open.
+  // zxcvbn is set up only on the screens that ask for a new passphrase, as soon as they open.
   useEffect(() => {
     void loadEstimator();
   }, []);

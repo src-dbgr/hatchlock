@@ -67,6 +67,7 @@ Details are in [DESIGN.md](DESIGN.md), sections 2, 4, 6, 8, 9 (9.10 for the expo
 | Optional key file | 256 random bits; the master slot stores a 64-bit SHA-512 identifier of it | 128 bits |
 | Access from the browser tab | 256-bit session token, compared in constant time | 128 bits |
 | Handing over to a running app | HMAC-SHA-256 with the session token | 128 bits |
+| The app proving itself to an open tab before the tab sends its token or a secret (a program that took the app's address after it stopped cannot) | HMAC-SHA-256 with the session token over a label, a fresh 256-bit nonce from the tab and the app's origin; checked by the tab with WebCrypto, the token is never sent for it | 128 bits |
 | Encrypted export: passphrase to key | age v1 scrypt recipient: scrypt with N = 2^20, r = 8, p = 1 (1 GiB memory, about 1.4 s); decryption accepts 2^10 to 2^20 | About half the export passphrase's bits in the worst case; each guess is still a full scrypt run on 1 GiB |
 | Encrypted export: file key | 128 random bits, new for every file (age's design) | About 64 bits in theory: 2^64 sequential runs of HKDF, HMAC or ChaCha20, the margin of AES-128 (NIST's lowest post-quantum category) |
 | Encrypted export: wrapping the file key and the content | ChaCha20-Poly1305 (RFC 8439) with 256-bit keys; content in 64 KiB chunks (STREAM), 128-bit tags | 128 bits for the 256-bit keys; limited by the file key and the passphrase |
@@ -121,7 +122,7 @@ app*):
   ML-KEM-768, its classical strength on either part. The vault file contains no public key:
   for the vault a device slot is a 32-byte device key like any other symmetric secret.
 - **No secret leaves the computer.** The browser reaches the app only over
-  `127.0.0.1`. There is no account, no server and no key exchange whose traffic could be
+  the loopback addresses (`http://localhost`, `127.0.0.1` and `::1`). There is no account, no server and no key exchange whose traffic could be
   recorded and decrypted later. A vault copy that you sync through a cloud service and
   that someone records today is, decrypted later, just a stolen vault file (next point).
 - **A vault file stolen today stays protected as before.** It is protected by the key
