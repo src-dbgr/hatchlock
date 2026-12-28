@@ -38,6 +38,7 @@ hatch import bitwarden_export.json --dry-run   # preview an import (JSON, CSV, e
 hatch export backup.json.age                # all entries, complete, encrypted with a passphrase you choose
 hatch export shared.json.age --select github   # only these entries, to give them to someone (also --tag, --favorites)
 hatch master                                # change the master passphrase
+hatch master --breached pwnedpasswords.txt  # ... and refuse one found in leaks (also init, recover, rekey, export)
 hatch recover                               # forgot the master: new master and new code with the recovery code
 hatch recovery-code new                     # a new recovery code (the old one works until you confirm it)
 hatch slots                                 # the ways in: master, recovery code, devices with Touch ID or Face ID
@@ -55,7 +56,7 @@ exported, before an attachment of it is saved, and before re-prompt is turned of
 opens every re-prompt entry for two minutes, until the vault locks. Re-prompt guards
 against someone at an unattended session; it is not encryption: the vault is open.
 `hatch --help` lists all commands, including key files (`hatch keyfile`),
-several vaults (`hatch vaults`, see [Several vaults](user-guide.md#several-vaults)) and the export (`hatch export`, `hatch export --plain`, a selection with `hatch export <file> --select`, see
+several vaults (`hatch vaults`, and `hatch vaults merge <file> <vault>` for a sync conflict copy, see [Several vaults](user-guide.md#several-vaults)) and the export (`hatch export`, `hatch export --plain`, a selection with `hatch export <file> --select`, see
 [Share some logins with someone](user-guide.md#share-some-logins-with-someone));
 `hatch <command> --help` shows the details of one, `hatch --version` the version.
 An option a command does not use is an error, not ignored.
@@ -146,10 +147,16 @@ can add JVM options or undo these, so:
   `-javaagent` or `-Xbootclasspath/a:`), Hatchlock does not start and exits with code `1`: unset the
   variable for Hatchlock, for example `env -u _JAVA_OPTIONS hatch list` (Windows:
   `set _JAVA_OPTIONS=` in that console first).
+- Started from the desktop (Finder or Dock, the Start menu, a desktop entry),
+  where no message on standard error can be seen, the app opens a short page in
+  your browser instead that names the settings and variables (never their
+  values) and says where desktop apps get such variables on your system (for
+  example `launchctl setenv` on macOS).
 
 The browser connection (`hatchlock-bridge`, started by the browser) makes the same
 check: if a variable in the browser's environment undoes its hardening, the extension
-says "The connection to Hatchlock stopped." and the reason is in the browser's log.
+says "The connection to Hatchlock stopped." with the likely causes, Java option
+variables among them; the exact reason is in the browser's log.
 
 Running the jar directly needs a HotSpot JDK 25 with the `jdk.management` module (as
 in the usual JDK builds such as Temurin); OpenJ9 or a trimmed runtime without that
@@ -169,7 +176,10 @@ The locks live in a private folder of your user account that is never synced
 (`locks` next to the `instances` folder below), not in the vault folder, so a
 synced vault folder holds only the vaults, their backups and the trash. If that private folder cannot be created, a
 vault cannot be opened ("Could not lock the vault: …") rather than being opened
-without a lock.
+without a lock. Beside `locks`, the folder `sync` holds, per vault, the id under which this
+computer counts its edits of that vault, and how far it counted (it holds no secret and no entry
+names; losing it only gives a new id),
+and `sync/tmp` the temporary copy of a file while it is merged.
 
 ## Finding the running app
 
@@ -185,6 +195,12 @@ fixed, the `hatch` commands work. "A newer Hatchlock is running" means that a ne
 folder open: update this one, or quit the running one. On Windows the browser app does not start while the Java
 option `sun.net.useExclusiveBind` is set to `false` (for example in `_JAVA_OPTIONS`): it lets another program
 listen on the app's address as well. Remove the option and start again.
+
+The browser app runs at `http://localhost:<port>` and holds that port on both `127.0.0.1` and `::1`. When it
+cannot start safely (no port free on both, the Java option `java.net.preferIPv4Stack=true`, a Linux loopback
+without `::1`, a `localhost` that does not mean only this computer), it prints the reason, opens a page that
+explains it, and the `hatch` commands keep working; the README's
+[Troubleshooting](../README.md#troubleshooting) has the fixes.
 
 ## The browser connection: `hatch browser`
 

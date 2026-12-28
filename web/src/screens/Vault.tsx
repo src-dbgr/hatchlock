@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, isReadOnlyRefusal } from "../api/client";
-import type { Entry } from "../api/types";
+import type { ConflictMark, Entry } from "../api/types";
 import { LanguageSelect } from "../components/LanguageSelect";
 import { AppVersion } from "../components/AppVersion";
 import { Brand, useOpenFavicon } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
 import { CsvImportDialog } from "../components/CsvImportDialog";
 import { AddEntryDialog, ChangePasswordDialog, EditEntryDialog, ImportDialog, RotateDialog } from "../components/EntryDialogs";
-import { EntryCard, type EntryAction } from "../components/EntryCard";
+import { EntryCard, type EntryAction, type SecondVersion } from "../components/EntryCard";
 import { ExportDialog } from "../components/ExportDialog";
 import { FieldsDialog } from "../components/FieldsDialog";
 import { EditContentDialog } from "../components/KindEntryForms";
@@ -48,6 +48,7 @@ type DialogState =
   | { kind: "browsers" }
   | { kind: "renameTag"; tag: string; count: number }
   | { kind: "health"; focus?: string }
+  | { kind: "deleteVersion"; entry: Entry; main: ConflictMark["main"] }
   | { kind: EntryAction; entry: Entry }
   | null;
 
@@ -124,8 +125,9 @@ export function Vault() {
   const tags = useMemo(() => allTags(entries ?? []), [entries]);
   const favoriteCount = useMemo(() => (entries ?? []).filter(isFavorite).length, [entries]);
   const expiringCount = useMemo(() => (entries ?? []).filter(isExpiring).length, [entries]);
+  const conflictCount = useMemo(() => (entries ?? []).filter(isConflict).length, [entries]);
   const activeFilter: Filter =
-    (filter.kind === "tag" && !tags.some((t) => t.tag.toLowerCase() === filter.tag.toLowerCase())) || (filter.kind === "favorites" && favoriteCount === 0) || (filter.kind === "expiring" && expiringCount === 0)
+    (filter.kind === "tag" && !tags.some((t) => t.tag.toLowerCase() === filter.tag.toLowerCase())) || (filter.kind === "favorites" && favoriteCount === 0) || (filter.kind === "expiring" && expiringCount === 0) || (filter.kind === "conflicts" && conflictCount === 0)
       ? { kind: "all" }
       : filter;
   const filterKey = activeFilter.kind === "tag" ? `tag:${activeFilter.tag}` : activeFilter.kind;
@@ -270,6 +272,51 @@ export function Vault() {
       if (isReadOnlyRefusal(err)) void refreshInfo();
     }
   };
+  // Conflict copies (concept folder-sync 9.2): keep one version, delete the other.
+  const keepVersion = async (entry: Entry) => {
+    try {
+      const kept = await api.keepConflictVersion(entry.id);
+      notify(t("vault.conflict.kept", { site: entry.site }), "success");
+      setExpandedId(kept.id);
+      setFocusEntry(kept.id);
+      reloadEntries();
+    } catch (err) {
+      handleError(err);
+      if (isReadOnlyRefusal(err)) void refreshInfo();
+    }
+  };
+  const deleteVersion = async (entry: Entry) => {
+    try {
+      await api.deleteConflictVersion(entry.id);
+      setEntries((list) => (list ?? []).filter((e) => e.id !== entry.id));
+      setDialog(null);
+      headingRef.current?.focus();
+      notify(t("vault.conflict.deleted", { site: entry.site }), "success");
+    } catch (err) {
+      setDialog(null);
+      handleError(err);
+      if (isReadOnlyRefusal(err)) void refreshInfo();
+    }
+  };
+  // What is left after the deletion is asked for anew: the other version may have been deleted since the list was read.
+  const askDeleteVersion = async (entry: Entry) => {
+    try {
+      const { conflict } = await api.entryDetails(entry.id);
+      setDialog({ kind: "deleteVersion", entry, main: conflict?.main ?? "gone" });
+    } catch (err) {
+      handleError(err);
+    }
+  };
+  const conflictOf = (entry: Entry) => {
+    const mark = entry.details?.conflict;
+    if (mark == null) return undefined;
+    const found = (entries ?? []).find((e) => e.id === mark.of);
+    // the list has no entry of the trash: one that is not in it was moved there, unless the server said it is gone
+    const main: SecondVersion["main"] =
+      found !== undefined ? { at: "entry", title: found.site, updated: found.updated } : { at: mark.main === "gone" ? "gone" : "trash" };
+    return { why: mark.why, main, mainAttachments: mark.mainAttachments, onKeep: () => void keepVersion(entry), onDelete: () => void askDeleteVersion(entry) };
+  };
+
   const onAction = (kind: EntryAction, entry: Entry) => {
     if (kind === "delete" && entry.details !== null) void moveToTrash(entry);
     else setDialog({ kind, entry });
@@ -320,7 +367,7 @@ export function Vault() {
           <div className="topbar-inner">
             <Brand open />
             <div className="topbar-actions">
-              <VaultSwitcher unlocked />
+              <VaultSwitcher unlocked onMerged={reloadEntries} />
               <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "security" })}>
                 <ShieldIcon /> <span>{t("vault.top.security")}</span>
               </button>
@@ -421,12 +468,22 @@ export function Vault() {
                   <SortSelect value={sort} onChange={chooseSort} expiring={activeFilter.kind === "expiring"} />
                 </div>
               ) : null}
+              {conflictCount > 0 && activeFilter.kind !== "conflicts" ? (
+                <div className="conflict-banner warning small" role="status">
+                  <AlertIcon />
+                  <span>{t("vault.conflict.banner", { count: conflictCount })}</span>
+                  <button type="button" className="button button-sm" onClick={() => setFilter({ kind: "conflicts" })}>
+                    {t("vault.conflict.review")}
+                  </button>
+                </div>
+              ) : null}
               {total > 0 ? (
                 <FilterBar
                   filter={activeFilter}
                   total={total}
                   favorites={favoriteCount}
                   expiring={expiringCount}
+                  conflicts={conflictCount}
                   tags={tags}
                   onChange={setFilter}
                   rename={
@@ -511,6 +568,7 @@ export function Vault() {
                         onAction={onAction}
                         onToggleFavorite={() => void toggleFavorite(entry)}
                         onFilterTag={(tag) => setFilter({ kind: "tag", tag })}
+                        {...(conflictOf(entry) ? { conflict: conflictOf(entry)! } : {})}
                         {...(selecting ? { selection: { selected: selected.has(entry.id), onChange: (on: boolean) => choose([entry.id], on) } } : {})}
                       />
                     ))}
@@ -584,6 +642,17 @@ export function Vault() {
                 : t("vault.toast.rotated"),
             )}
           />
+        ) : null}
+        {dialog?.kind === "deleteVersion" ? (
+          <ConfirmDialog
+            title={t("vault.conflict.deleteTitle", { site: dialog.entry.site })}
+            confirmLabel={t("vault.conflict.delete")}
+            tone="danger"
+            onClose={closeDialog}
+            onConfirm={() => deleteVersion(dialog.entry)}
+          >
+            <p>{t(DELETE_VERSION_TEXT[dialog.main])}</p>
+          </ConfirmDialog>
         ) : null}
         {dialog?.kind === "delete" ? (
           <ConfirmDialog title={t("vault.delete.title", { site: dialog.entry.site })} confirmLabel={t("common.delete")} tone="danger" onClose={closeDialog} onConfirm={() => remove(dialog.entry)}>
@@ -685,7 +754,17 @@ function SortSelect({ value, onChange, expiring }: { value: SortOrder; onChange:
 }
 
 /** What the list shows besides the search: everything, the favourites, or the entries with a tag. */
-type Filter = { kind: "all" } | { kind: "favorites" } | { kind: "expiring" } | { kind: "tag"; tag: string };
+type Filter = { kind: "all" } | { kind: "favorites" } | { kind: "expiring" } | { kind: "conflicts" } | { kind: "tag"; tag: string };
+
+/** What deleting a second version leaves, by where the other version is. */
+const DELETE_VERSION_TEXT = {
+  entry: "vault.conflict.deleteText",
+  trash: "vault.conflict.deleteTextTrash",
+  gone: "vault.conflict.deleteTextGone",
+} as const;
+
+/** A second version kept by a merge (a conflict copy, concept folder-sync 9.2). */
+const isConflict = (entry: Entry): boolean => entry.details?.conflict != null;
 
 /** Expired, or expiring within 30 days. */
 const isExpiring = (entry: Entry): boolean => expiryState(entry.details?.expires ?? null) !== null;
@@ -698,6 +777,8 @@ function matchesFilter(entry: Entry, filter: Filter): boolean {
       return isFavorite(entry);
     case "expiring":
       return isExpiring(entry);
+    case "conflicts":
+      return isConflict(entry);
     case "tag":
       return hasTag(entry, filter.tag);
   }
@@ -713,6 +794,8 @@ function noResults(filter: Filter, query: string): string {
         return t("vault.noResults.favorites");
       case "expiring":
         return t("vault.noResults.expiring");
+      case "conflicts":
+        return t("vault.noResults.conflicts");
       case "tag":
         return t("vault.noResults.tag", { tag: filter.tag });
     }
@@ -724,6 +807,8 @@ function noResults(filter: Filter, query: string): string {
       return t("vault.noResults.favoritesQuery", { query });
     case "expiring":
       return t("vault.noResults.expiringQuery", { query });
+    case "conflicts":
+      return t("vault.noResults.conflictsQuery", { query });
     case "tag":
       return t("vault.noResults.tagQuery", { tag: filter.tag, query });
   }
@@ -735,6 +820,7 @@ function FilterBar({
   total,
   favorites,
   expiring,
+  conflicts,
   tags,
   onChange,
   rename,
@@ -743,13 +829,14 @@ function FilterBar({
   total: number;
   favorites: number;
   expiring: number;
+  conflicts: number;
   tags: { tag: string; count: number }[];
   onChange: (filter: Filter) => void;
   /** The button that renames the tag of the active filter, if a tag filter is active. */
   rename: ReactNode;
 }) {
   const { t } = useI18n();
-  if (favorites === 0 && expiring === 0 && tags.length === 0) return null;
+  if (favorites === 0 && expiring === 0 && conflicts === 0 && tags.length === 0) return null;
   // The name starts with the visible label (WCAG 2.5.3, speech input); `title` may explain more.
   const chip = (key: string, pressed: boolean, next: Filter, label: ReactNode, count: number, name: string, title?: string) => (
     <button key={key} type="button" className="filter-chip" aria-pressed={pressed} onClick={() => onChange(next)} aria-label={t("vault.filter.chipName", { name, count })} title={title}>
@@ -782,6 +869,19 @@ function FilterBar({
             expiring,
             t("vault.filter.expiring"),
             t("vault.filter.expiringName"),
+          )
+        : null}
+      {conflicts > 0
+        ? chip(
+            "conflicts",
+            filter.kind === "conflicts",
+            { kind: "conflicts" },
+            <>
+              <AlertIcon className="icon-inline" /> {t("vault.filter.conflicts")}
+            </>,
+            conflicts,
+            t("vault.filter.conflicts"),
+            t("vault.filter.conflictsName"),
           )
         : null}
       {tags.map((tag) =>

@@ -58,6 +58,7 @@ import app.hatchlock.vault.SlotSummary;
 import app.hatchlock.vault.NoKeyFileException;
 import app.hatchlock.vault.SameMasterException;
 import app.hatchlock.vault.ForgetOutcome;
+import app.hatchlock.vault.MergeOutcome;
 import app.hatchlock.vault.RekeyOutcome;
 import app.hatchlock.vault.RotationList;
 import app.hatchlock.vault.SwitchableVault;
@@ -107,7 +108,8 @@ import java.util.regex.Pattern;
 final class ApiHandler implements HttpHandler {
 
     private static final Pattern ENTRY_PATH = Pattern.compile(
-            "/api/entries/([0-9a-fA-F-]{36})(/rotate|/password|/notes|/content|/trash|/restore)?");
+            "/api/entries/([0-9a-fA-F-]{36})(/rotate|/password|/notes|/content|/trash|/restore|/keep-version"
+                    + "|/delete-version)?");
     private static final Pattern FIELD_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/fields(?:/([0-9a-fA-F-]{36})(/value|/code)?)?");
     private static final Pattern BROWSER_PATH = Pattern.compile(
@@ -341,12 +343,36 @@ final class ApiHandler implements HttpHandler {
      */
     record ListDetailsDto(String kind, List<String> urls, List<FieldDto> fields, List<String> tags, boolean favorite,
                           String expires, boolean reprompt, boolean hasPassword, boolean readOnly, String trashed,
-                          long rev) {
+                          long rev, ConflictDto conflict) {
         static ListDetailsDto of(EntryDetails d) {
             return new ListDetailsDto(d.kind(), d.urls(), d.fields().stream().map(FieldDto::of).toList(), d.tags(),
                     d.favorite(), d.expires(), d.reprompt(), d.hasPassword(), d.readOnly(),
-                    d.trashed() == null ? null : d.trashed().toString(), d.rev());
+                    d.trashed() == null ? null : d.trashed().toString(), d.rev(), ConflictDto.of(d.conflict()));
         }
+    }
+
+    /**
+     * A conflict copy's mark (concept folder-sync 5.4): the id of the entry it was split from, why, where that entry is
+     * now ({@code entry}, {@code trash} or {@code gone}) and whether it has attachments.
+     */
+    record ConflictDto(String of, String why, String main, boolean mainAttachments) {
+        static ConflictDto of(EntryDetails.Conflict conflict) {
+            return conflict == null ? null : new ConflictDto(conflict.of().toString(), conflict.why(),
+                    conflict.main().name().toLowerCase(java.util.Locale.ROOT), conflict.mainAttachments());
+        }
+    }
+
+    /** What a merge of a conflict copy did (POST /api/vault/merge). */
+    record MergeDto(boolean changed, int added, int updated, int removed, List<String> copies, int heldSlots,
+                    List<String> settings) {
+        static MergeDto of(MergeOutcome o) {
+            return new MergeDto(o.changed(), o.added(), o.updated(), o.removed(),
+                    o.copies().stream().map(java.util.UUID::toString).toList(), o.heldSlots(), o.settings());
+        }
+    }
+
+    /** POST /api/vault/merge and /api/vault/merge/trash: a file of {@code conflictCopies} (GET /api/vaults), by its name. */
+    record MergeRequest(String file) {
     }
 
     private EntryDto dto(Entry entry) {
@@ -376,12 +402,12 @@ final class ApiHandler implements HttpHandler {
     record EntryDetailsDto(String id, String kind, String title, String username, List<String> urls, String notes,
                            List<FieldDto> fields, List<String> tags, boolean favorite, String expires, boolean reprompt,
                            boolean hasPassword, boolean readOnly, String trashed, long rev, String created,
-                           String updated) {
+                           String updated, ConflictDto conflict) {
         static EntryDetailsDto of(EntryDetails d) {
             return new EntryDetailsDto(d.id().toString(), d.kind(), d.title(), d.username(), d.urls(), d.notes(),
                     d.fields().stream().map(FieldDto::of).toList(), d.tags(), d.favorite(), d.expires(), d.reprompt(),
                     d.hasPassword(), d.readOnly(), d.trashed() == null ? null : d.trashed().toString(), d.rev(),
-                    d.created().toString(), d.updated().toString());
+                    d.created().toString(), d.updated().toString(), ConflictDto.of(d.conflict()));
         }
     }
 
@@ -873,6 +899,8 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/vaults/rename" -> renameVault(exchange);
             case "POST /api/vaults/delete" -> deleteVault(exchange);
             case "POST /api/vaults/backup" -> backupVault(exchange);
+            case "POST /api/vault/merge" -> mergeCopy(exchange);
+            case "POST /api/vault/merge/trash" -> trashConflictCopy(exchange);
             default -> routeEntry(exchange, method, path);
         }
     }
@@ -925,6 +953,15 @@ final class ApiHandler implements HttpHandler {
             case "POST /trash" -> {
                 requireUnlocked();
                 Http.sendJson(exchange, 200, dto(vault.moveToTrash(id)));
+            }
+            case "POST /keep-version" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, EntryDetailsDto.of(vault.keepConflictVersion(id)));
+            }
+            case "POST /delete-version" -> {
+                requireUnlocked();
+                vault.deleteConflictVersion(id);
+                Http.sendNoContent(exchange);
             }
             case "POST /restore" -> {
                 requireUnlocked();
@@ -985,6 +1022,7 @@ final class ApiHandler implements HttpHandler {
              Secret master = frame.passphrase(1, "master passphrase");
              Groups groups = Groups.read(frame, 2)) {
             MasterPassphrase.requireStrongEnough(master);
+            checkLeaks(exchange, master);
             vault.create(master, keyFile, groups.confirmation());
         }
         Http.sendNoContent(exchange);
@@ -1107,6 +1145,7 @@ final class ApiHandler implements HttpHandler {
              Secret next = frame.passphrase(2, "new master passphrase");
              Groups groups = Groups.read(frame, 3)) {
             MasterPassphrase.requireStrongEnough(next);
+            checkLeaks(exchange, next);
             vault.finishRecovery(next, newKeyFile, groups.confirmation());
         }
         Http.sendNoContent(exchange);
@@ -1157,6 +1196,35 @@ final class ApiHandler implements HttpHandler {
         VaultNameDto request = Http.readJson(exchange, VaultNameDto.class);
         Path trashed = vaults.delete(request.name()); // CurrentVaultException for the open vault
         Http.sendJson(exchange, 200, new TrashedDto(trashed.toString()));
+    }
+
+    /**
+     * Merges a conflict copy of the vault folder into the open vault (concept folder-sync 8.4): only a file that
+     * {@code conflictCopies} lists, by its name, never a path from the request.
+     */
+    private void mergeCopy(HttpExchange exchange) throws IOException {
+        requireVaults();
+        requireUnlocked();
+        Http.sendJson(exchange, 200, MergeDto.of(vault.mergeCopy(conflictCopy(exchange))));
+    }
+
+    /** Moves a conflict copy, once merged, into the trash folder of the vault folder; nothing is deleted. */
+    private void trashConflictCopy(HttpExchange exchange) throws IOException {
+        requireVaults();
+        requireUnlocked();
+        Path trashed = vaults.trashCopy(conflictCopy(exchange));
+        Http.sendJson(exchange, 200, new TrashedDto(trashed.toString()));
+    }
+
+    /** The file a {@link MergeRequest} names: one that {@code conflictCopies} lists, never a path from the request. */
+    private Path conflictCopy(HttpExchange exchange) throws IOException {
+        MergeRequest request = Http.readJson(exchange, MergeRequest.class);
+        return vaults.directory().conflictCopies().stream()
+                .map(VaultDirectory.ConflictCopy::file)
+                .filter(f -> request.file() != null && f.getFileName().toString().equals(request.file()))
+                .findFirst()
+                .orElseThrow(() -> new InvalidInputException(Code.VALUE_REQUIRED, "Choose one of the possible conflict"
+                        + " copies of the vault folder", Map.of("what", "file")));
     }
 
     private void backupVault(HttpExchange exchange) throws IOException {
@@ -1217,6 +1285,9 @@ final class ApiHandler implements HttpHandler {
              KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
              Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase")) {
             MasterPassphrase.requireStrongEnough(next);
+            if (!MasterPassphrase.same(reEntry.master().passphrase(), next)) {
+                checkLeaks(exchange, next); // not when only the key file changes: the master stays what it was
+            }
             vault.setMaster(reEntry.reEntry(), next, newKeyFile);
         }
         Http.sendNoContent(exchange);
@@ -1247,6 +1318,9 @@ final class ApiHandler implements HttpHandler {
              KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
              Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase")) {
             MasterPassphrase.requireStrongEnough(next);
+            if (!MasterPassphrase.same(reEntry.master().passphrase(), next)) {
+                checkLeaks(exchange, next); // the same master is SAME_MASTER, refused first by the vault
+            }
             sendOffer(exchange, vault.offerRekey(reEntry.reEntry(), next, newKeyFile,
                     removeOtherSlots(frame, REKEY_FIELDS - 1)));
         }
@@ -1265,6 +1339,9 @@ final class ApiHandler implements HttpHandler {
              Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase");
              Groups groups = Groups.read(frame, REKEY_FIELDS)) {
             MasterPassphrase.requireStrongEnough(next);
+            if (!MasterPassphrase.same(reEntry.master().passphrase(), next)) {
+                checkLeaks(exchange, next); // the same master is SAME_MASTER, refused first by the vault
+            }
             outcome = vault.rekey(reEntry.reEntry(), next, newKeyFile, removeOtherSlots(frame, REKEY_FIELDS - 1),
                     groups.confirmation());
         }
@@ -1738,6 +1815,7 @@ final class ApiHandler implements HttpHandler {
             }
             try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(last).clone())) {
                 AgeFile.requireStrongEnough(passphrase);
+                checkLeaks(exchange, passphrase);
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries();
                 count = entries.size();
@@ -1790,6 +1868,7 @@ final class ApiHandler implements HttpHandler {
             }
             try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(last).clone())) {
                 AgeFile.requireStrongEnough(passphrase);
+                checkLeaks(exchange, passphrase);
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries();
                 sendStreamedExport(exchange, ".json.age", entries, skipped, warnings, passphrase);
@@ -1839,6 +1918,7 @@ final class ApiHandler implements HttpHandler {
             }
             try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(last).clone())) {
                 AgeFile.requireStrongEnough(passphrase);
+                checkLeaks(exchange, passphrase);
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries().stream().filter(e -> ids.contains(e.id())).toList();
                 if (entries.size() != ids.size()) {
@@ -2441,13 +2521,7 @@ final class ApiHandler implements HttpHandler {
         if (request.breachFile() == null || request.breachFile().isBlank()) {
             throw new InvalidInputException(Code.VALUE_REQUIRED, "The path of the Pwned Passwords file is required", Map.of("what", "breachFile"));
         }
-        Path path;
-        try {
-            path = Path.of(request.breachFile().strip());
-        } catch (java.nio.file.InvalidPathException e) {
-            throw new InvalidInputException(Code.BREACH_FILE_INVALID, "Not a valid path: " + request.breachFile().strip(),
-                    Map.of("problem", "path", "file", request.breachFile().strip()));
-        }
+        Path path = app.hatchlock.health.BreachList.localPath(request.breachFile());
         PasswordHealth health;
         HeapCheck.require(vault.healthPassCost()); // the report opens every password once (409 MEMORY_LOW)
         try (app.hatchlock.health.BreachList breaches = app.hatchlock.health.BreachList.open(path)) {
@@ -2520,6 +2594,35 @@ final class ApiHandler implements HttpHandler {
             if (passphrase != null) {
                 Arrays.fill(passphrase, (byte) 0);
             }
+        }
+    }
+
+    /**
+     * The leak check of a new master or export passphrase (DESIGN.md 6.2, docs/API.md "Leak check of a new
+     * passphrase"): with the request header {@code X-Breach-File} (the path of a Pwned Passwords file on this
+     * computer, percent-encoded UTF-8) the passphrase is looked up there and refused if found
+     * ({@code PASSPHRASE_BREACHED}). The answer says what happened in {@code X-Breach-Check}: {@code checked}, or
+     * {@code skipped} with {@code X-Breach-Check-Problem} (a problem of {@code BREACH_FILE_INVALID}) when the file
+     * cannot be used, which never blocks. Without the header nothing is checked and nothing is said.
+     */
+    private static void checkLeaks(HttpExchange exchange, Secret passphrase) {
+        String header = exchange.getRequestHeaders().getFirst("X-Breach-File");
+        if (header == null || header.isBlank()) {
+            return;
+        }
+        String path;
+        try {
+            // encodeURIComponent never sends '+', so a '+' is the character itself
+            path = java.net.URLDecoder.decode(header.strip().replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            path = "";
+        }
+        app.hatchlock.health.PassphraseLeaks.Outcome outcome = path.isBlank()
+                ? new app.hatchlock.health.PassphraseLeaks.Outcome(false, "path")
+                : app.hatchlock.health.PassphraseLeaks.check(path, passphrase.bytes());
+        exchange.getResponseHeaders().set("X-Breach-Check", outcome.checked() ? "checked" : "skipped");
+        if (!outcome.checked()) {
+            exchange.getResponseHeaders().set("X-Breach-Check-Problem", outcome.problem());
         }
     }
 

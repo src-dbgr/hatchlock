@@ -29,6 +29,7 @@ export const server = {
   "server.VALUE_REQUIRED.breachFile": "Enter the path of the Pwned Passwords file.",
   "server.VALUE_REQUIRED.characterClasses": "Choose at least one character class.",
   "server.VALUE_REQUIRED.policy": "The password rules are missing.",
+  "server.VALUE_REQUIRED.file": "Choose one of the possible conflict copies of the vault folder.",
 
   // ---- errors: vault state ----
   "server.NO_VAULT": "The vault does not exist yet.",
@@ -66,6 +67,10 @@ export const server = {
   "server.KEY_FILE_INVALID.checksum": "The key file is damaged (its checksum does not match).",
   "server.KEY_FILE_UNREADABLE": "The key file {file} cannot be read.",
   "server.MASTER_TOO_SHORT": "The master passphrase needs at least {min} characters – better several random words.",
+  "server.PASSPHRASE_BREACHED": {
+    one: "Too weak: this passphrase appears {count} time in your Pwned Passwords file of leaked passwords. Choose another one; “Suggest a passphrase” makes one.",
+    other: "Too weak: this passphrase appears {count} times in your Pwned Passwords file of leaked passwords. Choose another one; “Suggest a passphrase” makes one.",
+  },
   "server.SAME_MASTER": "The new master passphrase is the same as the current one.",
   "server.MASTER_REQUIRED": "This token was created outside the vault; enter the master passphrase to import it.",
   "server.MASTER_RE_ENTRY_ONLY": "This version confirms sensitive actions with the master passphrase only.",
@@ -196,6 +201,17 @@ export const server = {
   "server.REKEY_REMOVES_SLOTS":
     "A re-key removes the {passkeys} passkey(s) and {devices} device(s) that open this vault; this version cannot keep them. Confirm that they are removed (add them again afterwards).",
   "server.ROTATION_OPEN": "{open} entries are still on the rotation list: change their passwords at the sites and check them off first.",
+  "server.MERGE_REFUSED":
+    "The copy could not be merged: the merged vault would break a limit of the format. Nothing was changed.",
+  "server.MERGE_REFUSED.other-key":
+    "The copy was made under another key (this vault was re-keyed since, or it is another vault): it cannot be merged. Nothing was changed.",
+  "server.MERGE_REFUSED.damaged": "The copy is damaged or does not belong to this vault. Nothing was changed.",
+  "server.MERGE_REFUSED.too-large": "The copy is larger than 128 MiB, more than Hatchlock merges. Nothing was changed.",
+  "server.MERGE_REFUSED.attachment-limit":
+    "Together, the vault and the copy hold more than 32 MiB of attachments. Delete attachments in the vault or in the copy first. Nothing was changed.",
+  "server.MERGE_REFUSED.keyring-conflict": "The keys of the tokens imported into the vault and into the copy do not fit together. Nothing was changed.",
+  "server.MERGE_REFUSED.keyring-full": "The vault and the copy together hold the keys of too many tokens made outside them. Nothing was changed.",
+  "server.NOT_A_CONFLICT_COPY": "The entry “{title}” is not a second version kept by a merge.",
   "server.KEYRING_FULL":
     "The vault cannot hold the keys of more than {max} different tokens made outside it. Delete entries that use such tokens, or add the password with a new token.",
   "server.TAG_EMPTY.tag": "Choose the tag to rename.",

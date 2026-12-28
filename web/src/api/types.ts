@@ -259,7 +259,16 @@ export interface RecoveryOffer {
   /** The two groups (1 to 11) to type back, ascending. */
   groups: [number, number];
   sequence: number;
+  /** The re-key offer only: the leak check of the new master passphrase. */
+  leakCheck?: LeakCheck;
 }
+
+/**
+ * The leak check of a new master or export passphrase against the remembered Pwned Passwords file (docs/API.md,
+ * "Leak check of a new passphrase"): none without a file, checked, or skipped because the file cannot be used
+ * (`problem` as in BREACH_FILE_INVALID). A passphrase found in the file is refused with PASSPHRASE_BREACHED.
+ */
+export type LeakCheck = { kind: "none" } | { kind: "checked" } | { kind: "skipped"; problem: string; file: string };
 
 /**
  * A re-entry (docs/API.md "Re-entry"): the master passphrase, and the key file text for a vault
@@ -495,6 +504,36 @@ export interface EntryDetails {
   rev: number;
   created: string;
   updated: string;
+  /** A conflict copy: a version that a merge kept next to the entry it was split from (absent or null otherwise). */
+  conflict?: ConflictMark | null;
+}
+
+/**
+ * What makes an entry a conflict copy (concept folder-sync 5.4): the id of the entry it was split from, and why:
+ * `edit` changed in two places, `purge` changed while deleted elsewhere, `rekey` changed before a re-key.
+ */
+export interface ConflictMark {
+  of: string;
+  why: string;
+  /** Where that entry is now: in the vault, in the trash, or deleted for good. */
+  main: "entry" | "trash" | "gone";
+  /** Whether that entry has attachments: those both versions had are with it only. */
+  mainAttachments: boolean;
+}
+
+/** POST /api/vault/merge: what the merge of a conflict copy did. */
+export interface MergeResult {
+  /** false: the vault held everything in the copy already; nothing was written. */
+  changed: boolean;
+  added: number;
+  updated: number;
+  removed: number;
+  /** Ids of the conflict copies made. */
+  copies: string[];
+  /** Unlock methods of the copy that differ; never taken over. */
+  heldSlots: number;
+  /** Settings the copy's value replaced: "cardNumberHint", "browserAccess". */
+  settings: string[];
 }
 
 /** The details of an entry of the list: what the entry does not carry already (title = site, username, notes, dates). */
@@ -653,6 +692,8 @@ export interface CsvImportResult {
 /** An export as the server sent it: the file bytes (zeroed by the caller after the download) and the entry count. */
 export interface ExportFile {
   bytes: Uint8Array<ArrayBuffer>;
+  /** The leak check of the export passphrase (none for a plain export). */
+  leakCheck: LeakCheck;
   entries: number;
   /** Values left out because they could not be opened (damaged), as "<title>: <label>"; empty if none. */
   skipped: string[];

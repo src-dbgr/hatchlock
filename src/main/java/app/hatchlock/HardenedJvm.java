@@ -35,6 +35,8 @@ import java.util.stream.Stream;
  *       line it overrides a {@code false} from {@code JAVA_TOOL_OPTIONS} or {@code JDK_JAVA_OPTIONS};
  *       {@code _JAVA_OPTIONS} is applied after the command line, so {@code Main} still refuses the
  *       browser app if the property ends up off.</li>
+ *   <li><b>Both IP versions</b> ({@code java.net.preferIPv4Stack=false}, the JDK's default): the browser
+ *       app holds {@code 127.0.0.1} and {@code ::1}; see {@link #IPV4_STACK_PIN}.</li>
  *   <li><b>Limits of the web server</b> ({@link JdkServerLimits}): the JDK reads them once, so
  *       they are set before anything runs.</li>
  * </ul>
@@ -45,6 +47,15 @@ import java.util.stream.Stream;
  * packaged launcher starts the JVM directly, with the variables applied.
  */
 final class HardenedJvm {
+
+    /**
+     * The browser app holds {@code 127.0.0.1} and {@code ::1} (docs/concepts/unlock-and-recovery.md,
+     * section 6.2), which an IPv4-only Java cannot. Pinned on the command line, it wins over a
+     * {@code true} from {@code JAVA_TOOL_OPTIONS} or {@code JDK_JAVA_OPTIONS}; {@code _JAVA_OPTIONS} is
+     * applied after it, and then the browser app refuses to start ({@code web.LoopbackListeners}) while
+     * the commands still work. So it is no {@link #weakenings weakening}: nothing else depends on it.
+     */
+    static final String IPV4_STACK_PIN = "-Djava.net.preferIPv4Stack=false";
 
     static final List<String> FLAGS = Stream.concat(Stream.of(
             "-XX:+UnlockExperimentalVMOptions",
@@ -61,7 +72,9 @@ final class HardenedJvm {
             "--enable-native-access=ALL-UNNAMED",
             // Windows: the web server's port stays exclusive (SO_EXCLUSIVEADDRUSE); wins over
             // JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS, not over _JAVA_OPTIONS (Main refuses then)
-            "-Dsun.net.useExclusiveBind=true"),
+            "-Dsun.net.useExclusiveBind=true",
+            // the browser app holds 127.0.0.1 and ::1: no IPv4-only Java from an option variable
+            IPV4_STACK_PIN),
             // limits of the web server's JDK HTTP server, in effect from the start of the JVM
             JdkServerLimits.jvmOptions().stream()).toList();
 
@@ -94,7 +107,12 @@ final class HardenedJvm {
      * from the command line, which a later option can override); see {@link JvmOptions#weakenings}.
      */
     static List<String> weakenings() {
-        return JvmOptions.weakenings(FLAGS);
+        return JvmOptions.weakenings(checkedFlags());
+    }
+
+    /** {@link #FLAGS} whose undoing refuses the start: all but {@link #IPV4_STACK_PIN}, which only the browser app needs. */
+    static List<String> checkedFlags() {
+        return FLAGS.stream().filter(flag -> !flag.equals(IPV4_STACK_PIN)).toList();
     }
 
     /**

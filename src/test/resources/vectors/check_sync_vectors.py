@@ -674,6 +674,8 @@ def join_tombs(tombs):
     vv, base, rekey = {}, [], None
     for m in metas:
         vv, base, rekey = join_vv(vv, m["vv"]), join_base(base, m["base"]), later(rekey, m["rekey"])
+    if len(vv) > 32:
+        raise Refused("vector-full")
     own = tomb_meta(chosen)
     m = meta(vv, base, rev_of(chosen), own["of"] if own else None, own["why"] if own else None, rekey)
     return with_meta(chosen, m), m
@@ -874,6 +876,8 @@ def apply_settings(inp, live_state, state, entries, secrets):
             m = read_meta(ext(e).get("sync"))
             vv = dict(m["vv"])
             vv[inp["localDevice"]] = min(MAX, vv.get(inp["localDevice"], 0) + 1)
+            if len(vv) > 32:
+                raise Refused("vector-full")
             entries[k] = with_meta(n, dict(m, vv=vv, rev=rev))
 
 

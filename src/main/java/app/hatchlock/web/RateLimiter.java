@@ -4,10 +4,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 /**
- * Token bucket for requests without a valid session token (one for rejected requests, one
- * for static files and the instance challenge), so that a flood of them never blocks the
- * user's own requests. Requests beyond the rate get a bodiless {@code 429} without any work.
- * Authenticated requests are never limited.
+ * Token bucket for requests without a valid session token: one for rejected requests
+ * (malformed page proof requests included), one for static files and the instance challenge,
+ * one for well-formed page proof requests, so that a flood of one kind never uses up the
+ * budget of another. Requests beyond the rate get a bodiless {@code 429} without any work.
+ * Authenticated requests are never limited themselves; but the open tab asks for a page proof
+ * before it sends them, so a local process that floods the page proof with well-formed nonces
+ * holds up the tab (availability only).
  * <p>
  * It does not protect the memory: under the non-collecting Epsilon GC every connection
  * allocates about 60 KiB in the JDK HTTP server for good, before the request reaches this

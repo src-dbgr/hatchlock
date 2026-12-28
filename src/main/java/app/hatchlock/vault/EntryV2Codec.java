@@ -444,7 +444,7 @@ final class EntryV2Codec {
      * on the heap).
      */
     static int upperBound(EntryV2 entry) {
-        if (!entry.ext().isEmpty() || !entry.crit().isEmpty()) {
+        if (!withoutSync(entry.ext()).isEmpty() || !entry.crit().isEmpty()) {
             return Integer.MAX_VALUE;
         }
         long chars = entry.kind().length() + entry.title().length() + entry.username().length() + entry.notes().length()
@@ -476,6 +476,9 @@ final class EntryV2Codec {
         chars += 36L * entry.attachments().size();
         members += entry.attachments().size();
         long bound = 6 * chars + 64 * members;
+        if (entry.ext().has("sync")) { // ext.sync as it is: its canonical form, its key and separators
+            bound += entry.ext().get("sync").canonical().length + 16L;
+        }
         if (!validUtf16(entry.kind()) || !validUtf16(entry.title()) || !validUtf16(entry.username())
                 || !validUtf16(entry.notes()) || !validUtf16(entry.token()) || !validUtf16(entry.expires())) {
             return Integer.MAX_VALUE; // the full serialisation names the problem
@@ -866,6 +869,24 @@ final class EntryV2Codec {
         return toJson(entry, true).canonical().length;
     }
 
+    /**
+     * The {@code ext} without its member {@code sync}, which the byte count leaves out (concept
+     * folder-sync 4.1; it takes at most 1 210 bytes, so an entry within the byte limit still fits into
+     * one record).
+     */
+    static JsonValue.Obj withoutSync(JsonValue.Obj ext) {
+        if (!ext.has("sync")) {
+            return ext;
+        }
+        List<JsonValue.Member> members = new ArrayList<>();
+        for (JsonValue.Member member : ext.members()) {
+            if (!member.key().equals("sync")) {
+                members.add(member);
+            }
+        }
+        return new JsonValue.Obj(members);
+    }
+
     private static JsonValue.Obj toJson(EntryV2 entry, boolean forByteCount) {
         Members json = new Members();
         json.put("kind", str(entry.kind()));
@@ -899,7 +920,7 @@ final class EntryV2Codec {
         json.put("rev", JsonValue.Num.of(entry.rev()));
         json.put("created", str(entry.created().toString()));
         json.put("updated", str(entry.updated().toString()));
-        json.put("ext", entry.ext());
+        json.put("ext", forByteCount ? withoutSync(entry.ext()) : entry.ext());
         json.put("crit", strings(entry.crit()));
         return json.build();
     }

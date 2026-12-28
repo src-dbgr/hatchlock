@@ -74,6 +74,8 @@ export interface EntryDetails {
   rev: number;
   created: string;
   updated: string;
+  /** a conflict copy: the entry it was split from, why, and where that entry is now (concept folder-sync 5.4) */
+  conflict: { of: string; why: string; main: "entry" | "trash" | "gone"; mainAttachments: boolean } | null;
 }
 
 interface StoredField {
@@ -125,6 +127,8 @@ interface StoredEntry extends Fields {
   rev: number;
   /** written by a newer version (tests): shown, not changed */
   readOnly?: boolean;
+  /** a conflict copy (concept folder-sync 5.4): the entry it was split from, and why */
+  conflict?: { of: string; why: string } | null;
 }
 
 /** Fixed key file for MOCK_KEYFILE=required|preloaded (dev only, not a secret). */
@@ -900,6 +904,17 @@ export class MockVault {
       rev: e.rev,
       created: e.created,
       updated: e.updated,
+      conflict: this.conflictOf(e),
+    };
+  }
+
+  private conflictOf(e: StoredEntry): EntryDetails["conflict"] {
+    if (e.conflict == null) return null;
+    const main = this.entries.get(e.conflict.of);
+    return {
+      ...e.conflict,
+      main: main === undefined ? "gone" : main.trashed === null ? "entry" : "trash",
+      mainAttachments: main !== undefined && main.attachments.length > 0,
     };
   }
 
@@ -1352,6 +1367,78 @@ export class MockVault {
     e.trashed = null;
     e.rev++;
     return this.view(e);
+  }
+
+  // ---- conflict copies (concept folder-sync 8.4, 9.2)
+
+  /** Copies already merged: a second merge of the same file writes nothing. */
+  private readonly merged = new Set<string>();
+
+  /**
+   * POST /api/vault/merge: the copy holds one entry changed on the other computer, so the merge keeps both
+   * versions (a conflict copy next to the first entry by title), and one entry the vault lacks.
+   */
+  mergeCopy(file: string): { changed: boolean; added: number; updated: number; removed: number; copies: string[]; heldSlots: number; settings: string[] } {
+    this.requireUnlocked();
+    this.requireWritable();
+    if (this.merged.has(file)) return { changed: false, added: 0, updated: 0, removed: 0, copies: [], heldSlots: 0, settings: [] };
+    this.merged.add(file);
+    const live = [...this.entries.values()].filter((e) => e.trashed === null && e.conflict == null).sort((a, b) => a.site.localeCompare(b.site));
+    const copies: string[] = [];
+    const first = live[0];
+    if (first !== undefined) copies.push(this.seedConflictCopy(first.site, "changed on the other computer"));
+    return { changed: true, added: 0, updated: 0, removed: 0, copies, heldSlots: 0, settings: [] };
+  }
+
+  /** Tests and dev: a conflict copy of the entry with this title, with other notes; returns its id. */
+  seedConflictCopy(title: string, notes: string, why = "edit"): string {
+    const main = this.get(this.idOf(title));
+    const id = randomUUID();
+    const when = new Date(Date.parse(main.updated) - 60_000).toISOString();
+    this.entries.set(id, {
+      ...main,
+      id,
+      notes,
+      fields: main.fields.map((f) => ({ ...f })),
+      attachments: [],
+      urls: [...main.urls],
+      tags: [...main.tags],
+      history: [...main.history],
+      updated: when,
+      conflict: { of: main.id, why },
+    });
+    return id;
+  }
+
+  /** The conflict copy and the entry it was split from (null if that is gone). */
+  private conflictPair(id: string): [StoredEntry, StoredEntry | null] {
+    this.requireUnlocked();
+    this.requireWritable();
+    const copy = this.get(id);
+    if (copy.conflict == null) throw new HttpError(409, `The entry "${copy.site}" is not a conflict copy.`, "NOT_A_CONFLICT_COPY", { title: copy.site });
+    if (copy.readOnly === true) throw new HttpError(409, `The entry "${copy.site}" was written by a newer Hatchlock.`, "ENTRY_READ_ONLY", { title: copy.site });
+    return [copy, this.entries.get(copy.conflict.of) ?? null];
+  }
+
+  /** POST /api/entries/{id}/keep-version: the entry it was split from becomes this content; the copy is purged. */
+  keepConflictVersion(id: string): EntryDetails {
+    const [copy, main] = this.conflictPair(id);
+    if (main === null) {
+      copy.conflict = null;
+      this.touch(copy);
+      return this.details(copy);
+    }
+    const { id: _id, created: _created, rev: _rev, conflict: _conflict, attachments, ...content } = copy;
+    Object.assign(main, content, { attachments: [...main.attachments, ...attachments] });
+    this.touch(main);
+    this.entries.delete(copy.id);
+    return this.details(main);
+  }
+
+  /** POST /api/entries/{id}/delete-version: the copy is purged. */
+  deleteConflictVersion(id: string): void {
+    const [copy] = this.conflictPair(id);
+    this.entries.delete(copy.id);
   }
 
   /** Tests and dev: an entry as if a newer Hatchlock wrote it (shown, refused with 409 when changed). */
