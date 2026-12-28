@@ -243,6 +243,16 @@ public final class VaultLock implements AutoCloseable {
         }
     }
 
+    /**
+     * The local sync configuration of the locked vault (concept folder-sync 3.1):
+     * {@code <local folder>/sync/<sha256>.json}, {@code <sha256>} as for the lock file. Not created here.
+     */
+    Path syncConfig() {
+        String name = lockFile.getFileName().toString();
+        String stem = name.endsWith(".lock") ? name.substring(0, name.length() - ".lock".length()) : name;
+        return lockFile.getParent().resolveSibling("sync").resolve(stem + ".json");
+    }
+
     /** Releases the lock. The lock file stays (see the class comment). Idempotent. */
     @Override
     public void close() {

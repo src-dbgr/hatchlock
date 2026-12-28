@@ -1766,6 +1766,15 @@ html:has(.topbar) {
   padding-left: 18px;
 }
 
+.conflict-copies li.conflict-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  margin: 2px 0;
+}
+
 .path-box {
   display: flex;
   align-items: center;

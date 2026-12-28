@@ -32,8 +32,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * The starter side of the hand-off to an instance on {@code http://localhost} ({@code proto=2},
  * docs/concepts/unlock-and-recovery.md, section 6.6), against fake instances on
- * {@code 127.0.0.1:P} and {@code [::1]:P}. The instances of this version still write
- * {@code proto=1}; phase L adds the server side, which must pass the same checks.
+ * {@code 127.0.0.1:P} and {@code [::1]:P}. The real server side is covered by
+ * {@link LocalhostServerTest}.
  */
 class LocalhostHandOffTest {
 
@@ -45,6 +45,8 @@ class LocalhostHandOffTest {
     private final List<HttpServer> servers = new ArrayList<>();
     /** Every request a fake instance received: listener, Host header, Authorization header. */
     private final List<String> requests = new CopyOnWriteArrayList<>();
+    /** Everything any fake instance received: request line, every header, the body. */
+    private final List<String> received = new CopyOnWriteArrayList<>();
 
     @AfterEach
     void stop() {
@@ -81,6 +83,9 @@ class LocalhostHandOffTest {
         JdkServerLimits.apply();
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getByName(address), port), 0);
         server.createContext("/", exchange -> {
+            received.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
+                    + exchange.getRequestHeaders().entrySet() + " "
+                    + new String(exchange.getRequestBody().readAllBytes(), US_ASCII));
             requests.add(address + " " + exchange.getRequestMethod() + " " + exchange.getRequestURI() + " Host="
                     + exchange.getRequestHeaders().getFirst("Host") + " Authorization="
                     + exchange.getRequestHeaders().getFirst("Authorization"));
@@ -203,6 +208,38 @@ class LocalhostHandOffTest {
         assertEquals(new Lookup(Status.RUNNING, new Running("http://localhost:" + port[0] + "/#token=" + TOKEN, "vault",
                 "9.9.9")), found);
         assertEquals(1, requests.size());
+    }
+
+    /** A recording listener on every address: no starter path, successful or refused, ever sends the token. */
+    @Test
+    void noStarterEverSendsTheToken() throws Exception {
+        int good = dual();
+        assertEquals(Status.RUNNING, InstanceFile.handOffToLocalhost(new Address(good, TOKEN), true, LOOPBACK).status());
+        assertEquals(Status.LOCALHOST_UNEXPECTED,
+                InstanceFile.handOffToLocalhost(new Address(good, TOKEN), true, network(false, "192.0.2.7")).status());
+        assertEquals(Status.RUNNING,
+                InstanceFile.handOffToLocalhost(new Address(good, TOKEN), false, network(true, "127.0.0.1")).status());
+        int[] relay = new int[1];
+        relay[0] = dual(nonce -> v2(false, relay[0]).apply(nonce), nonce -> v2(false, relay[0]).apply(nonce), "vault", "vault");
+        assertEquals(Status.ALARM, InstanceFile.handOffToLocalhost(new Address(relay[0], TOKEN), true, LOOPBACK).status());
+
+        // an older instance (proto=1), through the instance file
+        HttpServer old = instance("127.0.0.1", 0, nonce -> SessionToken.proof(TOKEN, nonce), "vault");
+        Path folder = Files.createDirectories(temp.resolve("old-vaults"));
+        InstanceDirectory local = local();
+        try (VaultLock lock = VaultLock.acquireFile(local.create().resolve(InstanceFile.id(folder) + ".lock"))) {
+            assertNotNull(lock);
+            write(local.path().resolve(InstanceFile.id(folder) + ".instance"),
+                    "proto=1\nport=" + old.getAddress().getPort() + "\ntoken=" + TOKEN + "\n");
+            Running running = InstanceFile.find(local, folder, LOOPBACK).running();
+            assertTrue(running.older());
+            assertEquals("http://127.0.0.1:" + old.getAddress().getPort() + "/#token=" + TOKEN, running.url());
+        }
+        assertTrue(received.size() >= 7, received.toString());
+        for (String request : received) {
+            assertFalse(request.contains(TOKEN), request);
+            assertTrue(request.startsWith("POST /api/instance "), request);
+        }
     }
 
     @Test

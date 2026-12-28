@@ -53,12 +53,8 @@ final class SessionToken {
         return MessageDigest.isEqual(presented, value.getBytes(US_ASCII));
     }
 
-    /** Answer of this server to an instance challenge (docs/API.md, {@code POST /api/instance}). */
-    String proof(String nonce) {
-        return proof(value, nonce);
-    }
-
     /**
+     * Challenge v1, answered by older instances ({@code proto=1}), which a starter still checks:
      * {@code base64url(HMAC-SHA-256(key = token, message = nonce))}, both as ASCII. Proves
      * knowledge of the token without revealing it.
      */
@@ -86,6 +82,32 @@ final class SessionToken {
             hmac.update(nonce.getBytes(US_ASCII));
             hmac.update((byte) 0);
             hmac.update(listener.getBytes(US_ASCII));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(hmac.doFinal());
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
+    }
+
+    /** Label that starts every message of the page proof; its space never occurs in a nonce (base64url). */
+    static final String PAGE_PROOF_LABEL = "hatchlock page proof";
+
+    /**
+     * The page proof ({@code GET /api/proof}, docs/API.md): an open tab asks for it before it sends its
+     * token or a secret, and checks it with the token it holds, so that a program that took the app's
+     * address after the app stopped gets nothing ({@code web/src/lib/instanceProof.ts} is the other side).
+     * {@code base64url(HMAC-SHA-256(key = token, message = "hatchlock page proof" || 0x00 || nonce || 0x00
+     * || origin))}, all as ASCII, where {@code origin} is the app's own {@code http://localhost:P}. The
+     * label keeps it apart from both instance challenges, whose messages start with the nonce: no
+     * answer of one can be used as an answer of another.
+     */
+    static String pageProof(String token, String nonce, String origin) {
+        byte[] key = token.getBytes(US_ASCII);
+        try (Hmac hmac = new Hmac(new SHA256Digest(), key)) {
+            hmac.update(PAGE_PROOF_LABEL.getBytes(US_ASCII));
+            hmac.update((byte) 0);
+            hmac.update(nonce.getBytes(US_ASCII));
+            hmac.update((byte) 0);
+            hmac.update(origin.getBytes(US_ASCII));
             return Base64.getUrlEncoder().withoutPadding().encodeToString(hmac.doFinal());
         } finally {
             Arrays.fill(key, (byte) 0);

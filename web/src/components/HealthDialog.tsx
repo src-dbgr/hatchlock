@@ -3,22 +3,12 @@ import { ApiError, api, isReadOnlyRefusal } from "../api/client";
 import type { DuplicateEntry, HealthIssue, PasswordHealth } from "../api/types";
 import { useApp } from "../context";
 import { formatDateTime, useI18n } from "../i18n";
+import { rememberBreachFile, rememberedBreachFile } from "../lib/breachFile";
 import { formatDate } from "../lib/format";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { TrashIcon } from "./Icons";
 import { useReadOnlyControl } from "./ReadOnly";
 import { PURGE_DAYS } from "./TrashView";
-
-/** Where the path of the Pwned Passwords file is remembered: only the path, on this computer. */
-const BREACH_FILE_KEY = "hatchlock.breachFile";
-
-function rememberedBreachFile(): string {
-  try {
-    return localStorage.getItem(BREACH_FILE_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
 
 /**
  * The password report: weak passwords, passwords several entries share and, with a downloaded Pwned Passwords
@@ -88,11 +78,7 @@ export function HealthDialog({
     setFileError(null);
     try {
       setHealth(await api.passwordHealth(path));
-      try {
-        localStorage.setItem(BREACH_FILE_KEY, path);
-      } catch {
-        // storage refused: the path is typed again next time
-      }
+      rememberBreachFile(path);
     } catch (err) {
       if (err instanceof ApiError && err.status === 400) setFileError(err.message);
       else handleError(err);

@@ -25,6 +25,7 @@ export const server: Translation<typeof source> = {
   "server.VALUE_REQUIRED.breachFile": "Geben Sie den Pfad der Pwned-Passwords-Datei ein.",
   "server.VALUE_REQUIRED.characterClasses": "Wählen Sie mindestens eine Zeichenart.",
   "server.VALUE_REQUIRED.policy": "Die Passwortregeln fehlen.",
+  "server.VALUE_REQUIRED.file": "Wählen Sie eine der möglichen Konfliktkopien des Tresorordners.",
 
   // ---- Fehler: Zustand des Tresors ----
   "server.NO_VAULT": "Der Tresor existiert noch nicht.",
@@ -68,6 +69,10 @@ export const server: Translation<typeof source> = {
   "server.KEY_FILE_INVALID.checksum": "Die Schlüsseldatei ist beschädigt (ihre Prüfsumme stimmt nicht).",
   "server.KEY_FILE_UNREADABLE": "Die Schlüsseldatei {file} kann nicht gelesen werden.",
   "server.MASTER_TOO_SHORT": "Das Master-Passwort braucht mindestens {min} Zeichen – besser mehrere zufällige Wörter.",
+  "server.PASSPHRASE_BREACHED": {
+    one: "Zu schwach: Diese Passphrase kommt {count}-mal in Ihrer Pwned-Passwords-Datei geleakter Passwörter vor. Wählen Sie eine andere; «Passphrase vorschlagen» erstellt eine.",
+    other: "Zu schwach: Diese Passphrase kommt {count}-mal in Ihrer Pwned-Passwords-Datei geleakter Passwörter vor. Wählen Sie eine andere; «Passphrase vorschlagen» erstellt eine.",
+  },
   "server.SAME_MASTER": "Das neue Master-Passwort ist dasselbe wie das aktuelle.",
   "server.MASTER_REQUIRED": "Dieses Token wurde ausserhalb des Tresors erstellt; geben Sie das Master-Passwort ein, um es zu importieren.",
   "server.MASTER_RE_ENTRY_ONLY": "Diese Version bestätigt heikle Aktionen nur mit dem Master-Passwort.",
@@ -202,6 +207,19 @@ export const server: Translation<typeof source> = {
   "server.REKEY_REMOVES_SLOTS":
     "Das Neuverschlüsseln entfernt die {passkeys} Passkey(s) und {devices} Gerät(e), die diesen Tresor öffnen; diese Version kann sie nicht behalten. Bestätigen Sie, dass sie entfernt werden (fügen Sie sie danach wieder hinzu).",
   "server.ROTATION_OPEN": "{open} Einträge stehen noch auf der Rotationsliste: Ändern Sie zuerst ihre Passwörter auf den Websites und haken Sie sie ab.",
+  "server.MERGE_REFUSED":
+    "Die Kopie konnte nicht zusammengeführt werden: Der zusammengeführte Tresor würde eine Grenze des Formats überschreiten. Nichts wurde geändert.",
+  "server.MERGE_REFUSED.other-key":
+    "Die Kopie wurde unter einem anderen Schlüssel angelegt (dieser Tresor wurde seither neu verschlüsselt, oder es ist ein anderer Tresor): Sie kann nicht zusammengeführt werden. Nichts wurde geändert.",
+  "server.MERGE_REFUSED.damaged": "Die Kopie ist beschädigt oder gehört nicht zu diesem Tresor. Nichts wurde geändert.",
+  "server.MERGE_REFUSED.too-large": "Die Kopie ist grösser als 128 MiB, mehr als Hatchlock zusammenführt. Nichts wurde geändert.",
+  "server.MERGE_REFUSED.attachment-limit":
+    "Tresor und Kopie enthalten zusammen mehr als 32 MiB Anhänge. Löschen Sie zuerst Anhänge im Tresor oder in der Kopie. Nichts wurde geändert.",
+  "server.MERGE_REFUSED.keyring-conflict":
+    "Die Schlüssel der in Tresor und Kopie importierten Tokens passen nicht zusammen. Nichts wurde geändert.",
+  "server.MERGE_REFUSED.keyring-full":
+    "Tresor und Kopie enthalten zusammen die Schlüssel von zu vielen ausserhalb erzeugten Tokens. Nichts wurde geändert.",
+  "server.NOT_A_CONFLICT_COPY": "Der Eintrag «{title}» ist keine zweite Fassung aus einer Zusammenführung.",
   "server.KEYRING_FULL":
     "Der Tresor kann die Schlüssel von höchstens {max} verschiedenen Tokens aufnehmen, die ausserhalb entstanden sind. Löschen Sie Einträge mit solchen Tokens, oder fügen Sie das Passwort mit einem neuen Token hinzu.",
   "server.TAG_EMPTY.tag": "Wählen Sie den Tag, den Sie umbenennen möchten.",

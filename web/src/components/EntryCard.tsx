@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Entry } from "../api/types";
 import { useApp } from "../context";
-import { useI18n } from "../i18n";
+import { formatDateTime, t, useI18n } from "../i18n";
 import { entryPolicySummary, formatDate, KIND_INFO, kindTooltip, safeHttpUrl } from "../lib/format";
 import type { EntryField } from "../api/types";
 import { cardHint, detailsOf, entryReadOnlyHint, expiryState, fieldLabel, formatDateValue, kindLabel, NOTE_BODY } from "../lib/entryModel";
@@ -13,6 +13,7 @@ import { OneTimeCode } from "./OneTimeCode";
 import { useReprompt } from "./Reprompt";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 import {
+  AlertIcon,
   ChevronIcon,
   ClockIcon,
   CopyIcon,
@@ -33,6 +34,30 @@ import {
 
 export type EntryAction = "edit" | "fields" | "rotate" | "changePassword" | "delete";
 
+/** What a second version says about the entry it was split from (concept folder-sync 9.2). */
+export interface SecondVersion {
+  why: string;
+  /** The other version: in the list (with its title and last change), in the trash, or deleted for good. */
+  main: { at: "entry"; title: string; updated: string } | { at: "trash" } | { at: "gone" };
+  mainAttachments: boolean;
+}
+
+/** Which of the two versions is where, in one sentence. */
+function conflictText({ why, main }: SecondVersion, rich: ReturnType<typeof useI18n>["rich"]) {
+  if (why === "purge") return t("vault.conflict.purge");
+  if (why === "rekey") return t("vault.conflict.rekey");
+  if (main.at === "gone") return t("vault.conflict.gone");
+  if (main.at === "trash") return t("vault.conflict.trash");
+  return rich("vault.conflict.edit", { title: <strong>{main.title}</strong> });
+}
+
+function versionTimes(entry: Entry, { main }: SecondVersion): string {
+  const when = (iso: string) => formatDateTime(new Date(iso), { dateStyle: "medium", timeStyle: "short" });
+  return main.at === "entry"
+    ? t("vault.conflict.times", { when: when(entry.updated), other: when(main.updated) })
+    : t("vault.conflict.time", { when: when(entry.updated) });
+}
+
 interface EntryCardProps {
   entry: Entry;
   expanded: boolean;
@@ -44,6 +69,10 @@ interface EntryCardProps {
   onFilterTag?: (tag: string) => void;
   /** In the selection mode of the list (export of chosen entries): whether this entry is ticked. */
   selection?: { selected: boolean; onChange: (selected: boolean) => void };
+  /**
+   * A second version kept by a merge (a conflict copy), and the two ways to resolve it.
+   */
+  conflict?: SecondVersion & { onKeep: () => void; onDelete: () => void };
 }
 
 /** "current" or "h0", "h1", … for previous passwords. */
@@ -53,9 +82,9 @@ type SecretKey = string;
 
 const keyFor = (history?: number): PasswordKey => (history === undefined ? "current" : `h${history}`);
 
-export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorite, onFilterTag, selection }: EntryCardProps) {
+export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorite, onFilterTag, selection, conflict }: EntryCardProps) {
   const { info, clipboard, notify, handleError } = useApp();
-  const { t } = useI18n();
+  const { t, rich } = useI18n();
   const { revealed, show, hide } = useReveal();
   const confirm = useReprompt();
   // A read-only vault: reading and copying stay, every change is disabled up front.
@@ -174,6 +203,7 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
         <button type="button" className="entry-main" aria-expanded={expanded} aria-controls={detailsId} onClick={onToggle}>
           <span className="entry-site">{entry.site}</span>
           <span className="entry-meta">
+            {conflict ? <span className="conflict-badge">{t("vault.conflict.badge")}</span> : null}
             {isLogin ? null : <span className="kind-label">{kindLabel(details.kind)}</span>}
             {details.reprompt ? (
               <span className="reprompt-mark" title={t("vault.entry.repromptTitle")}>
@@ -267,6 +297,45 @@ export function EntryCard({ entry, expanded, onToggle, onAction, onToggleFavorit
       <div id={detailsId} className="entry-details" hidden={!expanded}>
         {expanded ? (
           <>
+            {conflict ? (
+              <div className="conflict-note warning small">
+                <AlertIcon />
+                <div>
+                  <p>
+                    {conflictText(conflict, rich)} {versionTimes(entry, conflict)}
+                  </p>
+                  {conflict.main.at !== "gone" && conflict.mainAttachments && conflict.why !== "purge" && !details.readOnly ? <p>{t("vault.conflict.attachments")}</p> : null}
+                  {details.readOnly ? (
+                    <p className="muted">{t("vault.conflict.newer")}</p>
+                  ) : (
+                    <div className="detail-actions">
+                      <button
+                        type="button"
+                        className="button button-sm"
+                        onClick={conflict.onKeep}
+                        disabled={readOnly}
+                        title={readOnlyTitle}
+                        {...ro.a11y}
+                        aria-label={t("vault.conflict.keepName", { site: entry.site })}
+                      >
+                        {t("vault.conflict.keep")}
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-sm button-danger-ghost"
+                        onClick={conflict.onDelete}
+                        disabled={readOnly}
+                        title={readOnlyTitle}
+                        {...ro.a11y}
+                        aria-label={t("vault.conflict.deleteName", { site: entry.site })}
+                      >
+                        <TrashIcon /> {t("vault.conflict.delete")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : null}
             <dl className="details">
               {details.hasPassword ? (
                 <div className="detail">

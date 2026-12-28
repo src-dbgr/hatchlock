@@ -208,7 +208,7 @@ export function normaliseTotp(input: string): string {
 export function totpCode(uri: string, nowMs: number): { code: string; remaining: number } {
   const params = new URLSearchParams(uri.slice(uri.indexOf("?") + 1));
   const key = base32Decode(params.get("secret") ?? "");
-  const algorithm = (params.get("algorithm") ?? "SHA1").toLowerCase().replace("sha", "sha");
+  const algorithm = (params.get("algorithm") ?? "SHA1").toLowerCase();
   const digits = Number(params.get("digits") ?? "6");
   const period = Number(params.get("period") ?? "30");
   const seconds = Math.floor(nowMs / 1000);
