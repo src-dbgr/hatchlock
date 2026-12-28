@@ -240,8 +240,9 @@ button of the web app) share one implementation, `PassphraseGenerator`:
 ### 6.2 Strength estimate and policy
 
 Passphrases that people choose themselves have no exact strength. The web
-app estimates it with zxcvbn-ts (dictionaries of common passwords, words and
-names, keyboard patterns, dates, l33t), **only in the browser**:
+app estimates it with zxcvbn-ts (dictionaries of common passwords, English and
+German words and names, keyboard patterns, dates, l33t), **only in the browser**;
+the server adds a lookup in a downloaded leak list (below):
 
 * The passphrase is already a JavaScript string there (section 10), so the
   estimate adds no copy that could be avoided. A server-side check would need
@@ -249,8 +250,12 @@ names, keyboard patterns, dates, l33t), **only in the browser**:
   against section 7; no Java strength library is used.
 * zxcvbn is loaded with a dynamic import by the screens that ask for a new
   master passphrase and by the export dialog (export passphrase, 9.10), not
-  with the main bundle. Nothing is looked up online
-  (no breach lists): nothing leaves the computer.
+  with the main bundle: its core, the common dictionaries and the English and
+  German ones (`@zxcvbn-ts/language-en`, `@zxcvbn-ts/language-de`, of each only
+  the dictionary; the hints come from the app's own catalog), about 2.6 MB
+  (1.3 MB gzip) in four chunks. The German words count whatever the UI
+  language: a German word is as easy to guess under an English UI. Nothing is
+  looked up online: nothing leaves the computer.
 * **Only zxcvbn's guess estimate is used, not its 0–4 score.** zxcvbn's score
   bands are made for logins on websites (score 4 from 10^10 guesses). Here the
   attack that matters is offline: someone with a copy of the vault file
@@ -298,9 +303,36 @@ names, keyboard patterns, dates, l33t), **only in the browser**:
   "Strength could not be estimated" and the web app accepts any passphrase
   that meets the minimum length: the same rule the server enforces anyway.
   Refusing would lock the user out of creating a vault for no security gain.
-* **The server only enforces the minimum length** (`MasterPassphrase`,
-  12 characters) for every client, the command line included. The command
-  line shows no estimate; `hatch init` and `hatch master` point to
+* **Leaked passphrases, offline.** zxcvbn knows only its dictionaries; a
+  passphrase from a leak can look strong to it. With a downloaded copy of
+  Have I Been Pwned's Pwned Passwords (the file of the password report,
+  9.16) the server refuses a new master or export passphrase found there,
+  however long it is ("Too weak: found N times in leaked passwords",
+  `PASSPHRASE_BREACHED`). The web app sends the path that *Check passwords*
+  remembers with the request that sets the passphrase (`X-Breach-File`,
+  docs/API.md "Leak check of a new passphrase"): creating the vault, the
+  recover flow, a change of the master, a re-key and an encrypted export. The
+  passphrase is sent with that request anyway, so the check adds no request
+  and no copy: `health/PassphraseLeaks` looks up the UTF-8 bytes of the
+  `Secret` the key derivation gets (NFC for a master, as typed for an export)
+  with `BreachList`, which wipes its SHA-1. The passphrase fields say whether
+  the file will be used ("Checked against your Pwned Passwords file …" or
+  "Not checked: no Pwned Passwords file is set"). A remembered file that
+  cannot be used (moved, deleted, another format) does not block: the
+  request goes on and the app says that the check was skipped and why. A
+  change that keeps the master (only the key file changes) is not checked.
+  A network path (`\\host\share\…`, `//host/…`) is never opened, here or
+  for the password report (`BreachList.localPath`): it would contact that
+  host, on Windows with the user's credentials, and an unreachable share can
+  hang the request.
+  On the command line `--breached <file>` does the same for `hatch init`,
+  `recover`, `master`, `rekey` and `export`; there a file that cannot be used
+  is an error before any passphrase is asked for, since it was just typed.
+  No online lookup, not even the k-anonymity range API (9.16).
+* **The server enforces only the minimum length** (`MasterPassphrase`,
+  12 characters) for every client, the command line included, and with a
+  leak file the lookup above; it does not rate strength. The command line
+  shows no estimate; `hatch init` and `hatch master` point to
   `hatch passphrase` instead.
 * With a key file (section 9.3) the vault file alone gives no offline oracle
   (section 9.8), so a weaker passphrase is less of a risk; the create screen

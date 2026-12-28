@@ -68,6 +68,10 @@ export const server: Translation<typeof source> = {
   "server.KEY_FILE_INVALID.checksum": "Die Schlüsseldatei ist beschädigt (ihre Prüfsumme stimmt nicht).",
   "server.KEY_FILE_UNREADABLE": "Die Schlüsseldatei {file} kann nicht gelesen werden.",
   "server.MASTER_TOO_SHORT": "Das Master-Passwort braucht mindestens {min} Zeichen – besser mehrere zufällige Wörter.",
+  "server.PASSPHRASE_BREACHED": {
+    one: "Zu schwach: Diese Passphrase kommt {count}-mal in Ihrer Pwned-Passwords-Datei geleakter Passwörter vor. Wählen Sie eine andere; «Passphrase vorschlagen» erstellt eine.",
+    other: "Zu schwach: Diese Passphrase kommt {count}-mal in Ihrer Pwned-Passwords-Datei geleakter Passwörter vor. Wählen Sie eine andere; «Passphrase vorschlagen» erstellt eine.",
+  },
   "server.SAME_MASTER": "Das neue Master-Passwort ist dasselbe wie das aktuelle.",
   "server.MASTER_REQUIRED": "Dieses Token wurde ausserhalb des Tresors erstellt; geben Sie das Master-Passwort ein, um es zu importieren.",
   "server.MASTER_RE_ENTRY_ONLY": "Diese Version bestätigt heikle Aktionen nur mit dem Master-Passwort.",

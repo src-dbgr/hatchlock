@@ -22,6 +22,7 @@ import type {
   EntryFields,
   ImportEntry,
   KeyFileChoice,
+  LeakCheck,
   NewEntry,
   PassphraseSuggestion,
   Policy,
@@ -34,6 +35,7 @@ import type {
   StateInfo,
   VaultList,
 } from "./types";
+import { rememberedBreachFile } from "../lib/breachFile";
 import { buildSecretFrame, type FrameField } from "../lib/secretFrame";
 import { buildUnlockFrame } from "../lib/unlockFrame";
 
@@ -203,8 +205,8 @@ type Body =
   | { kind: "bytes"; value: Uint8Array<ArrayBuffer> };
 
 /** The single place that talks to the server. */
-async function request(method: string, path: string, body: Body = { kind: "none" }): Promise<Response> {
-  const headers = new Headers();
+async function request(method: string, path: string, body: Body = { kind: "none" }, extra: Record<string, string> = {}): Promise<Response> {
+  const headers = new Headers(extra);
   if (sessionToken !== null) headers.set("Authorization", `Bearer ${sessionToken}`);
   let payload: BodyInit | undefined;
   if (body.kind === "json") {
@@ -238,12 +240,31 @@ async function json<T>(res: Response): Promise<T> {
 }
 
 /** Sends secret bytes and wipes them afterwards (also on failure). */
-async function sendSecret(method: string, path: string, bytes: Uint8Array<ArrayBuffer>): Promise<Response> {
+async function sendSecret(method: string, path: string, bytes: Uint8Array<ArrayBuffer>, extra: Record<string, string> = {}): Promise<Response> {
   try {
-    return await request(method, path, { kind: "bytes", value: bytes });
+    return await request(method, path, { kind: "bytes", value: bytes }, extra);
   } finally {
     bytes.fill(0);
   }
+}
+
+/**
+ * The header that has the server check a new master or export passphrase against the remembered Pwned Passwords
+ * file (docs/API.md, "Leak check of a new passphrase"); none without a remembered file.
+ */
+function leakCheckHeaders(): Record<string, string> {
+  const file = rememberedBreachFile();
+  return file === "" ? {} : { "X-Breach-File": encodeURIComponent(file) };
+}
+
+/** What the server says about the leak check of a new passphrase (X-Breach-Check). */
+export function leakCheckOf(res: Response): LeakCheck {
+  const check = res.headers.get("X-Breach-Check");
+  if (check === "checked") return { kind: "checked" };
+  if (check === "skipped") {
+    return { kind: "skipped", problem: res.headers.get("X-Breach-Check-Problem") ?? "unreadable", file: rememberedBreachFile() };
+  }
+  return { kind: "none" };
 }
 
 /** Reads a binary export response into an owned array. */
@@ -255,6 +276,7 @@ async function exportFile(res: Response): Promise<ExportFile> {
     entries: Number.isFinite(entries) ? entries : 0,
     skipped: skippedValues(res.headers.get("X-Export-Skipped")),
     warnings: exportWarnings(res.headers.get("X-Export-Notices"), res.headers.get("X-Export-Warnings")),
+    leakCheck: leakCheckOf(res),
   };
 }
 
@@ -352,9 +374,8 @@ export const api = {
    * text (empty: none), master passphrase, the two groups as typed. `keyFile`: trimmed key file text
    * bytes, or null; the caller zeroes it.
    */
-  createVault: async (passphrase: string, keyFile: Uint8Array | null, groups: [string, string]): Promise<void> => {
-    await sendSecret("POST", "/api/vault", buildSecretFrame([keyFile, passphrase, groups[0], groups[1]]));
-  },
+  createVault: async (passphrase: string, keyFile: Uint8Array | null, groups: [string, string]): Promise<LeakCheck> =>
+    leakCheckOf(await sendSecret("POST", "/api/vault", buildSecretFrame([keyFile, passphrase, groups[0], groups[1]]), leakCheckHeaders())),
 
   /**
    * A new recovery code to show: before the vault exists without a re-entry (`null`), else to
@@ -380,9 +401,11 @@ export const api = {
    * Ends the recover flow: the new master slot (key file choice, new master) and the two groups of
    * the new recovery code, saved together; then the vault is unlocked.
    */
-  recoverFinish: async (keyFile: KeyFileChoice, master: string, groups: [string, string]): Promise<void> => {
-    await sendSecret("POST", "/api/recover/finish", buildSecretFrame([...keyFileChoiceFields(keyFile), master, groups[0], groups[1]]));
-  },
+  recoverFinish: async (keyFile: KeyFileChoice, master: string, groups: [string, string]): Promise<LeakCheck> =>
+    leakCheckOf(
+      await sendSecret("POST", "/api/recover/finish", buildSecretFrame([...keyFileChoiceFields(keyFile), master, groups[0], groups[1]]),
+        leakCheckHeaders()),
+    ),
 
   unlock: (passphrase: string, keyFile: Uint8Array | null = null): Promise<void> =>
     postUnlockFrame("/api/unlock", passphrase, keyFile),
@@ -395,27 +418,32 @@ export const api = {
    * the key file. Secret frame: re-entry (current master, current key file), key file choice
    * (one byte), key file text (only with choice 1), new master passphrase (the current one to
    * change only the key file). The key file is kept only if `keyFile` names it. The frame is
-   * zeroed after sending; the caller zeroes the key file bytes.
+   * zeroed after sending; the caller zeroes the key file bytes. A new master is checked against the remembered
+   * Pwned Passwords file (the server skips that when the master stays the same).
    */
-  setMaster: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string): Promise<void> => {
-    await sendSecret("PUT", "/api/vault/master", buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master]));
-  },
+  setMaster: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string): Promise<LeakCheck> =>
+    leakCheckOf(
+      await sendSecret("PUT", "/api/vault/master", buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master]),
+        leakCheckHeaders()),
+    ),
 
   /**
    * The first step of a re-key (POST /api/vault/rekey/new): checks the re-entry, the new master slot spec and the
    * consent to remove passkey and device slots, and answers the new recovery code. Writes nothing.
    */
-  offerRekey: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string, removeOtherSlots: boolean): Promise<RecoveryOffer> =>
-    recoveryOffer(
-      await sendSecret("POST", "/api/vault/rekey/new",
-        buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0)])),
-    ),
+  offerRekey: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string, removeOtherSlots: boolean): Promise<RecoveryOffer> => {
+    const res = await sendSecret("POST", "/api/vault/rekey/new",
+      buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0)]),
+      leakCheckHeaders());
+    return { ...(await recoveryOffer(res)), leakCheck: leakCheckOf(res) };
+  },
 
   /** The re-key (POST /api/vault/rekey): the fields of offerRekey and the two groups of the offered code. */
   rekey: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string, removeOtherSlots: boolean, groups: [string, string]): Promise<RekeyOutcome> =>
     json<RekeyOutcome>(
       await sendSecret("POST", "/api/vault/rekey",
-        buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0), groups[0], groups[1]])),
+        buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0), groups[0], groups[1]]),
+        leakCheckHeaders()),
     ),
 
   /** Every key slot of the unlocked vault: master, passkeys, recovery code, devices (GET /api/slots). */
@@ -512,7 +540,8 @@ export const api = {
    */
   exportEncrypted: async (reEntry: ReEntry, passphrase: string, content: "json" | "csv" = "csv"): Promise<ExportFile> =>
     exportFile(
-      await sendSecret("POST", content === "json" ? "/api/export/json-age" : "/api/export/age", buildSecretFrame([...reEntryFields(reEntry), passphrase])),
+      await sendSecret("POST", content === "json" ? "/api/export/json-age" : "/api/export/age", buildSecretFrame([...reEntryFields(reEntry), passphrase]),
+        leakCheckHeaders()),
     ),
 
   /**
@@ -520,7 +549,8 @@ export const api = {
    * export passphrase, the entry ids separated by commas. Always encrypted. The caller zeroes the returned bytes.
    */
   exportSelected: async (reEntry: ReEntry, passphrase: string, ids: readonly string[]): Promise<ExportFile> =>
-    exportFile(await sendSecret("POST", "/api/export/selected", buildSecretFrame([...reEntryFields(reEntry), passphrase, ids.join(",")]))),
+    exportFile(await sendSecret("POST", "/api/export/selected", buildSecretFrame([...reEntryFields(reEntry), passphrase, ids.join(",")]),
+      leakCheckHeaders())),
 
   /** Unencrypted export (the complete Bitwarden JSON, or Bitwarden CSV, in plain text). Secret frame: re-entry. */
   exportPlain: async (reEntry: ReEntry, content: "json" | "csv" = "csv"): Promise<ExportFile> =>

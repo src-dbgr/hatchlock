@@ -53,6 +53,7 @@ export const auth: Translation<typeof source> = {
 
   // create vault
   "auth.create.saveKeyFileFirst": "Speichern Sie zuerst die Schlüsseldatei und kreuzen Sie «{label}» an.",
+  "auth.create.codeKept": "Ihr Wiederherstellungscode bleibt derselbe: Behalten Sie den notierten. Sie tippen zwei seiner Gruppen erneut.",
   "auth.create.codeDiscarded":
     "Die App wurde zwischenzeitlich gesperrt, deshalb wurde der zuvor angezeigte Code verworfen. {destroy} Hier ist ein neuer: Schreiben Sie diesen auf.",
   "auth.create.codeTitle": "Ihr Wiederherstellungscode",
@@ -176,6 +177,13 @@ export const auth: Translation<typeof source> = {
     "«Mittel» wird akzeptiert, aber wer eine Kopie Ihrer Exportdatei hat, könnte sie mit genügend Aufwand erraten. Versuchen Sie «Passphrase vorschlagen».",
   "auth.strength.problem":
     "Diese Passphrase ist zu schwach: Wer eine Kopie der damit geschützten Datei hat, könnte sie erraten. Fügen Sie weitere zufällige Wörter hinzu oder verwenden Sie «Passphrase vorschlagen».",
+
+  // Prüfung mit der Pwned-Passwords-Datei von «Passwörter prüfen» (durch den Server, auf diesem Computer)
+  "auth.leakCheck.on": "Wird beim Fortfahren mit Ihrer Pwned-Passwords-Datei {file} abgeglichen.",
+  "auth.leakCheck.onIfChanged":
+    "Wird beim Fortfahren mit Ihrer Pwned-Passwords-Datei {file} abgeglichen, ausser Sie behalten das aktuelle Master-Passwort.",
+  "auth.leakCheck.off": "Nicht auf geleakte Passwörter geprüft: Keine Pwned-Passwords-Datei festgelegt (siehe «Passwörter prüfen»).",
+  "auth.leakCheck.skipped": "Die Prüfung auf geleakte Passwörter wurde übersprungen: {reason} Wählen Sie die Datei in «Passwörter prüfen» erneut.",
 
   // change master passphrase
   "auth.change.sameMaster": "Das neue Master-Passwort ist dasselbe wie das aktuelle.",

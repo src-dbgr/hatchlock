@@ -13,6 +13,8 @@ export interface Call {
   url: string;
   /** Copy of the request body as sent (the client zeroes secret frames afterwards). */
   body: Uint8Array;
+  /** The request headers as sent. */
+  headers: Headers;
 }
 
 /**
@@ -29,7 +31,7 @@ export function installMock(options: MockOptions = {}) {
     const method = init.method ?? "GET";
     const raw = init.body;
     const body = ArrayBuffer.isView(raw) ? Uint8Array.from(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)) : typeof raw === "string" ? new TextEncoder().encode(raw) : new Uint8Array(0);
-    calls.push({ method, url, body: Uint8Array.from(body) });
+    calls.push({ method, url, body: Uint8Array.from(body), headers: new Headers(init.headers) });
     for (const o of overrides) {
       const r = o(method, url);
       if (r !== null) return r;
