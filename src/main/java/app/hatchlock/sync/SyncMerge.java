@@ -31,12 +31,11 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
  * The reference merge of docs/sync-1.md: the live vault and the accepted snapshots of one epoch
  * merged into one result, n-way, deterministically, with conflict copies under derived ids. Pure:
- * no files, no SQLite, no clock (the caller passes {@code now}). Not used by the app yet.
+ * no files, no SQLite, no clock (the caller passes {@code now}). The app uses it through {@link LocalMerge}.
  */
 public final class SyncMerge {
 
@@ -324,7 +323,7 @@ public final class SyncMerge {
         }
         // records with one id and other content (section 7.5): secrets, headers, slots
         Set<Snapshot> damaged = new HashSet<>();
-        markInconsistent(live, candidates, s -> toHexMap(s.secrets()), damaged);
+        markInconsistentSecrets(live, candidates, damaged);
         markInconsistent(live, candidates, s -> textMap(s.attachments()), damaged);
         markInconsistent(live, candidates, SyncMerge::slotMap, damaged);
         List<Snapshot> consistent = new ArrayList<>();
@@ -368,10 +367,30 @@ public final class SyncMerge {
         return accepted;
     }
 
-    private static Map<String, String> toHexMap(Map<String, byte[]> map) {
-        Map<String, String> out = new TreeMap<>();
-        map.forEach((k, v) -> out.put(k, java.util.HexFormat.of().formatHex(v)));
-        return out;
+    /**
+     * {@link #markInconsistent} for secrets, comparing the plaintexts as bytes: no copy of a secret is made
+     * (DESIGN 7: secrets stay in arrays the caller wipes, never in strings).
+     */
+    private static void markInconsistentSecrets(Snapshot live, List<Snapshot> peers, Set<Snapshot> damaged) {
+        Map<String, List<byte[]>> values = new HashMap<>();
+        for (Snapshot peer : peers) {
+            peer.secrets().forEach((id, v) -> {
+                if (!live.secrets().containsKey(id)) {
+                    List<byte[]> seen = values.computeIfAbsent(id, x -> new ArrayList<>());
+                    if (seen.stream().noneMatch(b -> java.security.MessageDigest.isEqual(b, v))) {
+                        seen.add(v);
+                    }
+                }
+            });
+        }
+        for (Snapshot peer : peers) {
+            peer.secrets().forEach((id, v) -> {
+                byte[] own = live.secrets().get(id);
+                if (own != null ? !java.security.MessageDigest.isEqual(own, v) : values.get(id).size() > 1) {
+                    damaged.add(peer);
+                }
+            });
+        }
     }
 
     private static Map<String, String> textMap(Map<String, Obj> map) {
@@ -467,9 +486,7 @@ public final class SyncMerge {
             base = SyncMeta.joinBases(base, v.meta().base());
             rekey = later(rekey, v.meta().rekey());
         }
-        if (vv.size() > SyncMeta.MAX_MEMBERS) {
-            throw new Refusal("vector-full");
-        }
+        requireRoom(vv);
         SyncMeta result = new SyncMeta(vv, base, EntryRefs.rev(winner.json()), winner.meta().of(), winner.meta().why(),
                 rekey);
         entries.put(id, withMeta(winner.json(), result));
@@ -478,6 +495,13 @@ public final class SyncMerge {
             if (v != winner) {
                 maker.make(id, v, "edit", shared, null);
             }
+        }
+    }
+
+    /** A vector the merge makes holds at most 32 devices (5.4): a larger one would be read as no vector. */
+    private static void requireRoom(TreeMap<String, Long> vv) {
+        if (vv.size() > SyncMeta.MAX_MEMBERS) {
+            throw new Refusal("vector-full");
         }
     }
 
@@ -581,6 +605,7 @@ public final class SyncMerge {
         if (!any) {
             return new Tomb(chosen, null);
         }
+        requireRoom(vv);
         SyncMeta own = tombstoneMeta(chosen);
         SyncMeta meta = new SyncMeta(vv, base, EntryRefs.rev(chosen), own == null ? null : own.of(),
                 own == null ? null : own.why(), rekey);
@@ -702,6 +727,7 @@ public final class SyncMerge {
                 Obj next = Json.with(Json.with(Json.with(entry, "fields", new Arr(fields)), "rev", Num.of(rev)),
                         "updated", new Str(updated));
                 SyncMeta meta = SyncMeta.read(ext(entry).get("sync")).plus(in.localDevice(), 1).withRev(rev);
+                requireRoom(new TreeMap<>(meta.vv()));
                 entries.put(e.getKey(), withMeta(next, meta));
             }
         }
@@ -712,13 +738,16 @@ public final class SyncMerge {
         if (value == null) {
             return "";
         }
-        StringBuilder digits = new StringBuilder();
-        for (char c : new String(value, UTF_8).toCharArray()) {
-            if (c >= '0' && c <= '9') {
-                digits.append(c);
+        // the last four ASCII digits of the UTF-8 bytes (no byte of a multi-byte character is an ASCII digit),
+        // without a string of the secret
+        char[] last = new char[4];
+        int found = 0;
+        for (int i = value.length - 1; i >= 0 && found < 4; i--) {
+            if (value[i] >= '0' && value[i] <= '9') {
+                last[3 - found++] = (char) value[i];
             }
         }
-        return digits.length() < 4 ? "" : digits.substring(digits.length() - 4);
+        return found < 4 ? "" : new String(last);
     }
 
     // ------------------------------------------------------------------ keyring (section 9.6)

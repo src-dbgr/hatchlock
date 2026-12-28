@@ -20,6 +20,32 @@
   font-weight: 550;
 }
 
+/* a second version kept by a merge (concept folder-sync 9.2) */
+.conflict-badge {
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-weight: 550;
+}
+
+.conflict-banner {
+  align-items: center;
+  margin: 0 0 10px;
+}
+
+.conflict-banner span {
+  flex: 1;
+}
+
+.conflict-note {
+  margin: 0 0 12px;
+}
+
+.conflict-note p {
+  margin: 0 0 6px;
+}
+
 .card-hint {
   font-family: var(--font-mono);
   font-size: 12.5px;

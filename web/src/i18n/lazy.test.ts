@@ -34,7 +34,7 @@ function staticGraph(entry: string): Set<string> {
 }
 
 describe("lazy catalogs", () => {
-  it("keeps the German catalog out of the main chunk: main.tsx reaches it only through a dynamic import", () => {
+  it("does not run the German catalog at the start: main.tsx reaches it only through a dynamic import", () => {
     const graph = [...staticGraph(join(SRC, "main.tsx"))].map((f) => relative(SRC, f).split(sep).join("/"));
     expect(graph).toContain("i18n/index.ts");
     expect(graph).toContain("i18n/en/index.ts");
@@ -56,7 +56,7 @@ describe("lazy catalogs", () => {
   it("waits for the saved language before the first render", async () => {
     await setLanguage("en");
     window.localStorage.setItem("hatchlock.language", "de");
-    await initLanguage(5000);
+    await initLanguage();
     expect(getLanguage()).toBe("de");
   });
 

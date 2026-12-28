@@ -49,14 +49,35 @@ public final class BrowserLauncher {
         return open(url, true);
     }
 
+    /**
+     * Opens a static page of the app (an {@link ExplanationPage}) through the same kind of private
+     * file. {@code wait}: as {@link #openAndWait}, for a start that exits right afterwards.
+     *
+     * @return true if a browser was asked to open the page
+     */
+    static boolean showPage(String html, boolean wait) {
+        return launch(() -> writePage(html), wait);
+    }
+
     private static boolean open(String url, boolean wait) {
+        return launch(() -> writeRedirect(url), wait);
+    }
+
+    @FunctionalInterface
+    private interface PageWriter {
+        Path write() throws IOException;
+    }
+
+    private static boolean launch(PageWriter writer, boolean wait) {
         Path redirect = null;
         try {
-            redirect = writeRedirect(url);
+            redirect = writer.write();
             redirect.toFile().deleteOnExit(); // also when the app is quit within the grace period
-            Process process = new ProcessBuilder(command(redirect)).redirectErrorStream(true).start();
-            process.getInputStream().transferTo(java.io.OutputStream.nullOutputStream());
-            boolean started = process.waitFor(10, TimeUnit.SECONDS) && process.exitValue() == 0;
+            // its output is discarded, not read: a browser that inherits it would keep the read open past the time limit
+            Process process = new ProcessBuilder(command(redirect)).redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            // still running: xdg-open without a desktop environment stays until the browser it started ends
+            boolean started = !process.waitFor(10, TimeUnit.SECONDS) || process.exitValue() == 0;
             if (started && wait) {
                 Thread.sleep(HAND_OFF_WAIT_MILLIS); // the browser needs a moment to read it
                 Files.deleteIfExists(redirect);
@@ -73,6 +94,11 @@ public final class BrowserLauncher {
     }
 
     static Path writeRedirect(String url) throws IOException {
+        return writePage("<!doctype html><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\">"
+                + "<meta http-equiv=\"refresh\" content=\"0;url=" + url + "\"><title>Opening...</title>");
+    }
+
+    static Path writePage(String html) throws IOException {
         Path file;
         try {
             file = Files.createTempFile("hatchlock-", ".html",
@@ -80,8 +106,6 @@ public final class BrowserLauncher {
         } catch (UnsupportedOperationException e) {
             file = Files.createTempFile("hatchlock-", ".html"); // Windows: user-private temp directory
         }
-        String html = "<!doctype html><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\">"
-                + "<meta http-equiv=\"refresh\" content=\"0;url=" + url + "\"><title>Opening...</title>";
         Files.writeString(file, html, UTF_8);
         return file;
     }

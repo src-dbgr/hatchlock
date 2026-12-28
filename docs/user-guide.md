@@ -26,9 +26,15 @@ code** brings you back in (step 2); there is no reset by e-mail.
   anywhere. The app does not accept
   *Too weak* passphrases (fewer than about 10^8 guesses) and warns at *Fair*
   (up to 10^12); *Strong* (from 10^12) and *Very strong* (from 10^16) pass
-  without a warning. A suggested passphrase is *Very strong*. The command line
-  only requires the minimum of 12 characters (and so does the web app in the
-  rare case that the strength checker cannot be loaded).
+  without a warning. A suggested passphrase is *Very strong*. The estimate
+  knows common passwords and English and German words and names. The command line
+  only requires the minimum of 12 characters, and with `--breached <file>` also
+  refuses a passphrase found in the Pwned Passwords file (the web app too requires
+  only the length in the rare case that the strength checker cannot be loaded).
+- **Leaked passphrases:** if you set up the Pwned Passwords file (see
+  [below](#optional-check-for-leaked-passwords-offline)), a passphrase found
+  in it is refused, however strong it looks. Below the fields the app says
+  whether your passphrase will be checked against the file.
 - **With a key file** (see [below](#optional-key-file-second-factor)) a stolen vault file alone is useless, so
   the passphrase matters less; it still protects the vault if someone gets
   both.
@@ -231,6 +237,15 @@ Leaked passwords come first in the report, with how often they were seen. The NT
 list (`-n`) does not work here; Hatchlock names it if you pick it. Download the file again now and
 then to include newer leaks.
 
+Once the browser remembers the file, every **new master passphrase** (create the vault, *Forgot
+your master passphrase?*, *Change master passphrase*, *Something leaked?*) and every **export
+passphrase** is looked up in it too, on your computer, when you continue. A passphrase found there is
+refused ("Too weak: this passphrase appears … times in your Pwned Passwords file"); choose another
+one, or let the app suggest one. If the file has moved or cannot be read, the change still goes
+through and the app tells you that the check was skipped and why: choose the file again in *Check
+passwords*. In the terminal, add `--breached /path/to/pwnedpasswords.txt` to `hatch init`,
+`hatch recover`, `hatch master`, `hatch rekey` or `hatch export`.
+
 ## Optional: key file (second factor)
 
 A key file is a second secret stored as a small file, for example on a USB
@@ -345,8 +360,29 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   same time, the sync service may leave a copy such as
   `vault (conflicted copy 2026-12-24).db`. Changes made in it are not in the
   vault. *Manage vaults…* and `hatch vaults` list such files as "Possible sync
-  conflict copies"; Hatchlock never changes them. Restore one under a new name
-  to look at it, and delete it yourself when you no longer need it.
+  conflict copies"; Hatchlock never changes them.
+- **Merge a conflict copy:** unlock the vault, open *Manage vaults…* and choose
+  *Merge into <vault>* next to the copy, or run
+  `hatch vaults merge <file> <vault>` in a terminal. The merge brings the
+  copy's changes into the vault and loses nothing: new entries are added,
+  entries changed only in the copy are updated, entries deleted in the copy for
+  good are deleted. Where an entry was changed in both, the later edit stays the
+  entry and the other version is kept as a **second version** next to it. Only a
+  copy of this vault under its current key can be merged; the master
+  passphrase, recovery code and passkeys of the vault are never taken from the
+  copy, and a damaged copy is refused with nothing changed. Merging the same copy
+  again changes nothing. The file itself is not changed: afterwards the app
+  offers to move it to the trash folder of the vaults (`.trash`), and after the
+  command you delete it yourself. The summary names any setting (card number hints, browser access)
+  that was taken from the copy; check it in the app.
+- **Review second versions:** after a merge the list says how many entries were
+  changed in two places, and the filter *Conflicts* shows their second versions
+  (marked "Second version"). Open one: it names the other version and says when
+  each was changed, or that the other one is in the trash or was deleted. *Keep this
+  version* makes the entry this version (its attachments move with it; the
+  entry's own attachments stay) and removes the second version; *Delete this
+  version* deletes the second version for good. Until then both are ordinary
+  entries: you can open, copy and edit either.
 
 ## Share some logins with someone
 

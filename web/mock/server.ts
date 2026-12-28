@@ -6,6 +6,7 @@ import { parseUnlockFrame } from "../src/lib/unlockFrame.ts";
 import { DEV_KEY_FILE, HttpError, newKeyFileText, validatePolicy, type ReadOnlyReason, type RecoveryOfferState } from "./vault.ts";
 import { VaultDirectory } from "./vaults.ts";
 import { MockBridge } from "./bridge.ts";
+import { pageProof, PROOF_PATH } from "../src/lib/instanceProof.ts";
 
 export const BODY_LIMIT = 64 * 1024;
 export const CSV_LIMIT = 5 * 1024 * 1024;
@@ -145,6 +146,13 @@ export class MockServer {
     const url = new URL(req.url, "http://mock.invalid");
     const method = req.method;
     if (method === "OPTIONS") return error(403, "forbidden");
+    // The page proof (docs/API.md GET /api/proof): no token; bound to the origin the tab sees (its Host).
+    if (url.pathname === PROOF_PATH) {
+      if (method !== "GET") return error(405, "Method not allowed");
+      const nonce = req.headers["x-hatchlock-proof-nonce"];
+      if (nonce === undefined || !/^[A-Za-z0-9_-]{43}$/.test(nonce)) return error(400, "Invalid nonce");
+      return json(200, { proof: await pageProof(this.token, nonce, `http://${req.headers.host ?? ""}`) });
+    }
     if (req.headers.authorization !== `Bearer ${this.token}`) return error(403, "missing or invalid token");
 
     const dir = this.dir;
@@ -230,6 +238,24 @@ export class MockServer {
     if (rotationDone !== null) {
       vault.rotationDone(rotationDone[1]!);
       return empty();
+    }
+    if (route === "POST /api/vault/merge") {
+      vault.requireUnlocked();
+      const { file } = parseJson(body) as { file?: unknown };
+      if (typeof file !== "string" || !dir.conflictCopies.includes(file)) {
+        throw new HttpError(400, "Choose one of the possible conflict copies of the vault folder", "VALUE_REQUIRED", { what: "file" });
+      }
+      await this.delay(800);
+      return json(200, vault.mergeCopy(file));
+    }
+    if (route === "POST /api/vault/merge/trash") {
+      vault.requireUnlocked();
+      const { file } = parseJson(body) as { file?: unknown };
+      if (typeof file !== "string" || !dir.conflictCopies.includes(file)) {
+        throw new HttpError(400, "Choose one of the possible conflict copies of the vault folder", "VALUE_REQUIRED", { what: "file" });
+      }
+      dir.conflictCopies = dir.conflictCopies.filter((f) => f !== file);
+      return json(200, { trashedTo: `${dir.directory}/.trash/${file}` });
     }
     if (route === "GET /api/vault/backups") return json(200, { files: vault.listOldCopies() });
     if (route === "POST /api/vault/backups/trash") {
@@ -614,7 +640,7 @@ export class MockServer {
       if (field !== null && sub === "/code" && method === "GET") return json(200, vault.fieldCode(id, field, this.now()));
       return error(405, "Method not allowed");
     }
-    const e = /^\/api\/entries\/([^/]+)(\/content|\/trash|\/restore)?$/.exec(path);
+    const e = /^\/api\/entries\/([^/]+)(\/content|\/trash|\/restore|\/keep-version|\/delete-version)?$/.exec(path);
     if (e) {
       const id = decodeURIComponent(e[1]!);
       const sub = e[2] ?? "";
@@ -622,6 +648,11 @@ export class MockServer {
       if (method === "PUT" && sub === "/content") return json(200, vault.editContent(id, parseJson(body)));
       if (method === "POST" && sub === "/trash") return json(200, roundEntry(vault.moveToTrash(id)));
       if (method === "POST" && sub === "/restore") return json(200, roundEntry(vault.restore(id)));
+      if (method === "POST" && sub === "/keep-version") return json(200, vault.keepConflictVersion(id));
+      if (method === "POST" && sub === "/delete-version") {
+        vault.deleteConflictVersion(id);
+        return empty();
+      }
     }
     return null;
   }

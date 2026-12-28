@@ -61,7 +61,7 @@ Non-goals (this concept):
 ## 2. What exists today
 
 * **The app** is a Java 25 process that opens one vault folder (`~/.hatchlock/` by default), serves
-  the web UI and the API on `http://127.0.0.1:<random port>`, and opens the browser at it
+  the web UI and the API on `http://localhost:<random port>`, and opens the browser at it
   (DESIGN 10, API). One instance runs per vault folder; it writes `proto`, `port`, `token` and
   `folder` into `<id>.instance` in a per-user, local, never-synced, owner-only folder and holds
   `<id>.lock` beside it for its whole life (DESIGN 9.4). There is no native window: the web UI in a
@@ -218,7 +218,7 @@ to the front, which the app does by opening its own address in the default brows
 start does today. **The extension never shows a field for the master passphrase**, and no page ever
 gets one: an unlock prompt inside a page or an injected frame would teach users to type the master
 where a page can imitate it. The unlock happens in the Hatchlock tab (the web UI), whose origin
-`http://127.0.0.1:<port>` is the app's own, or with `hatch` in a terminal.
+`http://localhost:<port>` is the app's own, or with `hatch` in a terminal.
 
 The same applies to re-prompt (section 5.4) and to approving a pairing (section 4.1).
 

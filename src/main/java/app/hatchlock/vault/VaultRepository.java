@@ -567,6 +567,8 @@ final class VaultRepository {
      * the new manifest in one transaction. Fields left null stay unchanged.
      */
     static final class Write {
+        /** set before the commit is attempted: false after a failure means that nothing was written, for certain */
+        boolean committing;
         final Map<String, byte[]> insertedEntries = new LinkedHashMap<>();
         final Map<String, byte[]> updatedEntries = new LinkedHashMap<>();
         final Set<String> deletedEntries = new LinkedHashSet<>();
@@ -575,6 +577,8 @@ final class VaultRepository {
         final List<Slot> insertedSlots = new ArrayList<>();
         final List<byte[]> deletedSlots = new ArrayList<>();
         final Map<String, byte[]> insertedTombstones = new LinkedHashMap<>();
+        /** tombstones whose {@code ext.sync} a merge rewrote (concept folder-sync 5.5) */
+        final Map<String, byte[]> updatedTombstones = new LinkedHashMap<>();
         final Map<String, byte[]> insertedAttachments = new LinkedHashMap<>();
         final Set<String> deletedAttachments = new LinkedHashSet<>();
         final Map<String, byte[]> insertedChunks = new LinkedHashMap<>();
@@ -626,6 +630,7 @@ final class VaultRepository {
                 writeAll(connection, "INSERT INTO attachments (record, id) VALUES (?, ?)", write.insertedAttachments);
                 writeAll(connection, "INSERT INTO chunks (record, id) VALUES (?, ?)", write.insertedChunks);
                 writeAll(connection, "INSERT INTO tombstones (record, id) VALUES (?, ?)", write.insertedTombstones);
+                writeAll(connection, "UPDATE tombstones SET record = ? WHERE id = ?", write.updatedTombstones);
                 if (write.keyring != null) {
                     try (PreparedStatement update = connection.prepareStatement(
                             "UPDATE vault SET keyring_record = ? WHERE id = 1")) {
@@ -645,6 +650,7 @@ final class VaultRepository {
                     update.setBytes(1, write.manifest);
                     expectOneRow(update.executeUpdate());
                 }
+                write.committing = true;
                 connection.commit();
             } catch (SQLException | RuntimeException | Error e) {
                 connection.rollback();
@@ -867,9 +873,12 @@ final class VaultRepository {
             SQLiteConfig config = new SQLiteConfig();
             config.setReadOnly(true);
             try (Connection connection = new JDBC().connect(url, config.toProperties());
-                 PreparedStatement vacuum = connection.prepareStatement("VACUUM INTO ?")) {
-                vacuum.setString(1, absolute.toString());
-                vacuum.execute();
+                 Statement pragmas = connection.createStatement()) {
+                pragmas.execute("PRAGMA trusted_schema = OFF"); // before the schema is read: functions in it never run
+                try (PreparedStatement vacuum = connection.prepareStatement("VACUUM INTO ?")) {
+                    vacuum.setString(1, absolute.toString());
+                    vacuum.execute();
+                }
             }
             if (posix) {
                 Files.setPosixFilePermissions(absolute, FILE_PERMISSIONS);
@@ -886,6 +895,47 @@ final class VaultRepository {
                 }
             }
         }
+    }
+
+    /**
+     * Whether a failure to read or copy a file is the system's (a full disk, no permission, a locked file, an I/O
+     * error) and not the content of the file.
+     */
+    static boolean isStorageFailure(VaultStorageException e) {
+        if (e.getCause() instanceof IOException) {
+            return true;
+        }
+        if (!(e.getCause() instanceof org.sqlite.SQLiteException sqlite)) {
+            return false;
+        }
+        return switch (sqlite.getResultCode().code & 0xff) { // the primary result code
+            case 3, 5, 6, 7, 8, 10, 13, 14 -> true; // PERM, BUSY, LOCKED, NOMEM, READONLY, IOERR, FULL, CANTOPEN
+            default -> false; // CORRUPT, NOTADB, a schema SQLite does not run
+        };
+    }
+
+    /** The number and total length of the records of a vault; of chunks only the ids count, as bytes. */
+    record Records(long count, long bytes) {
+    }
+
+    /** {@link Records} of this file, computed in SQL: no record is read. */
+    Records records() {
+        long count = 0;
+        long bytes = 0;
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            for (String table : RECORD_TABLES) {
+                boolean chunks = table.equals("chunks");
+                try (ResultSet row = statement.executeQuery("SELECT " + (chunks ? "0, 64 * COUNT(*)"
+                        : "COUNT(*), COALESCE(SUM(length(record)), 0)") + " FROM " + table)) {
+                    row.next();
+                    count += row.getLong(1);
+                    bytes += row.getLong(2);
+                }
+            }
+        } catch (SQLException e) {
+            throw new VaultStorageException("Cannot read the entries of " + file, e);
+        }
+        return new Records(count, bytes);
     }
 
     /**
