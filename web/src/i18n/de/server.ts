@@ -208,6 +208,7 @@ export const server: Translation<typeof source> = {
   "server.MERGE_REFUSED.other-key":
     "Die Kopie wurde unter einem anderen Schlüssel angelegt (dieser Tresor wurde seither neu verschlüsselt, oder es ist ein anderer Tresor): Sie kann nicht zusammengeführt werden. Nichts wurde geändert.",
   "server.MERGE_REFUSED.damaged": "Die Kopie ist beschädigt oder gehört nicht zu diesem Tresor. Nichts wurde geändert.",
+  "server.MERGE_REFUSED.too-large": "Die Kopie ist grösser als 128 MiB, mehr als Hatchlock zusammenführt. Nichts wurde geändert.",
   "server.MERGE_REFUSED.attachment-limit":
     "Tresor und Kopie enthalten zusammen mehr als 32 MiB Anhänge. Löschen Sie zuerst Anhänge im Tresor oder in der Kopie. Nichts wurde geändert.",
   "server.MERGE_REFUSED.keyring-conflict":

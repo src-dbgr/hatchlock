@@ -2563,8 +2563,9 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   makes of it. `ext.sync` is not content (`rev` and `updated` stay) and not in the byte count of
   F7 §9.9. A purge writes it into the tombstone (9.14).
 * **The merge.** `SqliteVault.mergeCopy` (CLI and web app) copies the file into a private
-  temporary file in the local folder `sync/tmp` (`VACUUM INTO` through a read-only connection;
-  the source is never changed), refuses one of another format, with a hot journal or in WAL mode
+  temporary file in the local folder `sync/tmp` (`VACUUM INTO` through a read-only connection with
+  `trusted_schema = OFF`; the source is never changed; a file left there by a killed merge of the
+  same vault is removed first), refuses one above 128 MiB before SQLite reads it, refuses one of another format, with a hot journal or in WAL mode
   (as `hatch vaults restore`), and verifies the copy as an unlock verifies a vault (F7 §18.2),
   with this vault's record key: a copy under another key (re-keyed since, another vault) is
   refused. Every attachment the vault does not hold is read and checked against its digest
@@ -2583,11 +2584,16 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   content, 32 MiB of attachments in the union, a full keyring) writes nothing and is reported as
   `MERGE_REFUSED` with its `problem`. A second merge of the same copy finds nothing to write.
   Secrets are opened into byte arrays that are wiped after the merge (7).
+* **Memory.** Before it reads the records, before it checks the copy's attachments and before it
+  seals anything, the merge asks `HeapCheck` (7.2) for what the step allocates, computed from the
+  number and length of the records (`MergeMemoryTest`: 502 MiB for 2 × 2 000 entries that all
+  differ, about 6 bytes per byte of new attachments). Too little is refused as `MEMORY_LOW`.
 * **Conflict review** (concept 9.2). A conflict copy carries `ext.sync.copy` (the entry it was
   split from, and why). The web app marks it ("Second version"), shows a banner and a filter
   *Conflicts*, and offers *Keep this version* (the entry becomes the copy's content, `rev` + 1,
   an edit like any other for its vector, the copy's secrets sealed anew for it and its attachments moved,
-  the entry's own attachments kept; the copy is then purged) and *Delete this version* (the copy
+  the entry's own attachments kept, the re-prompt flag set if either version has it; the copy is then
+  purged) and *Delete this version* (the copy
   is purged). A copy that is read-only for this version offers neither.
 
 ## 10. Local web app

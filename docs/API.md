@@ -269,7 +269,7 @@ below are all the server sends (a test checks this list against the server and t
 | `MASTER_RE_ENTRY_ONLY` | 400 |  | a re-entry of a kind this version does not take |
 | `MASTER_TOO_SHORT` | 400 | `min` | a new master passphrase is too short |
 | `MEMORY_LOW` | 409 |  | the heap check refused moving a file (see "Attachments", import, the complete export with attachments) |
-| `MERGE_REFUSED` | 409 | `problem`: `other-key` · `damaged` · `attachment-limit` · `keyring-conflict` · `keyring-full`, or another limit of docs/sync-1.md 5.4 | a conflict copy is not merged (`POST /api/vault/merge`); nothing was written |
+| `MERGE_REFUSED` | 409 | `problem`: `other-key` · `damaged` · `too-large` (above 128 MiB) · `attachment-limit` · `keyring-conflict` · `keyring-full`, or another limit of docs/sync-1.md 5.4 | a conflict copy is not merged (`POST /api/vault/merge`); nothing was written |
 | `METHOD_NOT_ALLOWED` | 405 |  | method not allowed for this path |
 | `NEWER_SLOT` | 409 | `slot`: `master` · `recovery` | the slot was written by a newer version |
 | `NOTE_TOO_LARGE` | 400 | `max` (bytes) | the secret body of a note too long |
@@ -1011,6 +1011,7 @@ transaction: a refusal writes nothing.
 `cardNumberHint` or `browserAccess` where the copy's value was taken)
 · `400 VALUE_REQUIRED` (`what: "file"`) not a listed copy
 · `400` not a vault file of this format · `409 MERGE_REFUSED` (`problem`)
+· `409 MEMORY_LOW` (too little free memory for this copy right now)
 · `409 VAULT_READ_ONLY` · `423`.
 
 #### `POST /api/vaults/open` – switch to another vault
@@ -1448,7 +1449,8 @@ and why (`edit`: changed in both; `purge`: changed in one, deleted in the other;
 before a re-key). It is listed, searched and opened like any entry (docs/concepts/folder-sync.md 9.2).
 - `POST /api/entries/{id}/keep-version` → `200 EntryDetails` of the entry that now holds this version:
   the entry it was split from becomes its content (`rev` + 1; its secrets sealed anew for that entry,
-  its attachments moved there, the entry's own attachments kept) and the copy is deleted for good. If
+  its attachments moved there, the entry's own attachments kept, `reprompt` set if either version has
+  it) and the copy is deleted for good. If
   that entry is gone, the copy just loses its mark. · `409 NOT_A_CONFLICT_COPY` · `409 ENTRY_READ_ONLY`
   · `400 TOO_MANY_ATTACHMENTS` (more than 10 attachments together).
 - `POST /api/entries/{id}/delete-version` → `204`: the copy is deleted for good (a tombstone keeps it

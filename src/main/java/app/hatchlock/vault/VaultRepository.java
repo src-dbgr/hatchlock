@@ -873,9 +873,12 @@ final class VaultRepository {
             SQLiteConfig config = new SQLiteConfig();
             config.setReadOnly(true);
             try (Connection connection = new JDBC().connect(url, config.toProperties());
-                 PreparedStatement vacuum = connection.prepareStatement("VACUUM INTO ?")) {
-                vacuum.setString(1, absolute.toString());
-                vacuum.execute();
+                 Statement pragmas = connection.createStatement()) {
+                pragmas.execute("PRAGMA trusted_schema = OFF"); // before the schema is read: functions in it never run
+                try (PreparedStatement vacuum = connection.prepareStatement("VACUUM INTO ?")) {
+                    vacuum.setString(1, absolute.toString());
+                    vacuum.execute();
+                }
             }
             if (posix) {
                 Files.setPosixFilePermissions(absolute, FILE_PERMISSIONS);
@@ -892,6 +895,47 @@ final class VaultRepository {
                 }
             }
         }
+    }
+
+    /**
+     * Whether a failure to read or copy a file is the system's (a full disk, no permission, a locked file, an I/O
+     * error) and not the content of the file.
+     */
+    static boolean isStorageFailure(VaultStorageException e) {
+        if (e.getCause() instanceof IOException) {
+            return true;
+        }
+        if (!(e.getCause() instanceof org.sqlite.SQLiteException sqlite)) {
+            return false;
+        }
+        return switch (sqlite.getResultCode().code & 0xff) { // the primary result code
+            case 3, 5, 6, 7, 8, 10, 13, 14 -> true; // PERM, BUSY, LOCKED, NOMEM, READONLY, IOERR, FULL, CANTOPEN
+            default -> false; // CORRUPT, NOTADB, a schema SQLite does not run
+        };
+    }
+
+    /** The number and total length of the records of a vault; of chunks only the ids count, as bytes. */
+    record Records(long count, long bytes) {
+    }
+
+    /** {@link Records} of this file, computed in SQL: no record is read. */
+    Records records() {
+        long count = 0;
+        long bytes = 0;
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            for (String table : RECORD_TABLES) {
+                boolean chunks = table.equals("chunks");
+                try (ResultSet row = statement.executeQuery("SELECT " + (chunks ? "0, 64 * COUNT(*)"
+                        : "COUNT(*), COALESCE(SUM(length(record)), 0)") + " FROM " + table)) {
+                    row.next();
+                    count += row.getLong(1);
+                    bytes += row.getLong(2);
+                }
+            }
+        } catch (SQLException e) {
+            throw new VaultStorageException("Cannot read the entries of " + file, e);
+        }
+        return new Records(count, bytes);
     }
 
     /**

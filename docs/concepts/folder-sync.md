@@ -1150,6 +1150,8 @@ which needs no sync set-up: *Manage vaults* → "Possible sync conflict copies" 
 * The merge is section 5 with two inputs. Versions without `ext.sync` have different bases
   whenever their content differs, so every differing entry becomes a pair (main entry and
   conflict copy) and nothing is decided by guesswork.
+* A file above 128 MiB (3.5) is refused before SQLite reads it, and the merge checks the heap like a
+  re-key before every step that allocates much.
 * The source file is never changed. After the merge, the app offers to move it to `.trash/`.
 
 The sync service that made the copy has usually put the other device's file in the place of this

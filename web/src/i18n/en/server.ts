@@ -202,6 +202,7 @@ export const server = {
   "server.MERGE_REFUSED.other-key":
     "The copy was made under another key (this vault was re-keyed since, or it is another vault): it cannot be merged. Nothing was changed.",
   "server.MERGE_REFUSED.damaged": "The copy is damaged or does not belong to this vault. Nothing was changed.",
+  "server.MERGE_REFUSED.too-large": "The copy is larger than 128 MiB, more than Hatchlock merges. Nothing was changed.",
   "server.MERGE_REFUSED.attachment-limit":
     "Together, the vault and the copy hold more than 32 MiB of attachments. Delete attachments in the vault or in the copy first. Nothing was changed.",
   "server.MERGE_REFUSED.keyring-conflict": "The keys of the tokens imported into the vault and into the copy do not fit together. Nothing was changed.",

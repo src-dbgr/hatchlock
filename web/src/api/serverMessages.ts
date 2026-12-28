@@ -37,7 +37,7 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
       "file",
     ],
   },
-  MERGE_REFUSED: { problem: ["other-key", "damaged", "attachment-limit", "keyring-conflict", "keyring-full"] },
+  MERGE_REFUSED: { problem: ["other-key", "damaged", "too-large", "attachment-limit", "keyring-conflict", "keyring-full"] },
   VAULT_READ_ONLY: { readOnly: ["BACKUP_COPY", "NOT_WRITABLE", "NEWER_SLOT"], what: ["file", "folder"] },
   NEWER_SLOT: { slot: ["master", "recovery"] },
   KEY_FILE_INVALID: { problem: ["notKeyFile", "characters", "incomplete", "checksum"] },
