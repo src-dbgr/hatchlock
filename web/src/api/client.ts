@@ -38,6 +38,8 @@ import type {
 import { rememberedBreachFile } from "../lib/breachFile";
 import { buildSecretFrame, type FrameField } from "../lib/secretFrame";
 import { buildUnlockFrame } from "../lib/unlockFrame";
+import { newNonce, PROOF_NONCE_HEADER, PROOF_PATH, verifyPageProof } from "../lib/instanceProof";
+import type { GoneReason } from "../lib/stopped";
 
 /** How the UI should react to a failed request. */
 export type ErrorKind =
@@ -47,6 +49,7 @@ export type ErrorKind =
   | "locked" // 423
   | "shutdown" // 503
   | "network" // server not reachable
+  | "unverified" // the app did not prove itself (lib/instanceProof): nothing was sent
   | "other";
 
 export class ApiError extends Error {
@@ -58,6 +61,8 @@ export class ApiError extends Error {
   readonly data: MessageData;
   /** The server's English message, as sent. */
   readonly serverMessage: string;
+  /** False if the request itself never went out, because the server had not proved itself (proveInstance). */
+  sent = true;
 
   /**
    * `message` is the text of the `reason` in the current language (api/serverMessages.ts); the server's
@@ -86,11 +91,14 @@ export function unlockFailure(err: unknown): UnlockFailure | null {
 }
 
 /**
- * True if the error ends this tab's session (invalid session, app not reachable or
- * shutting down): App shows a full-page message, so re-reading state makes no sense.
+ * True if the error ends this tab's session (invalid session, app not reachable, shutting down
+ * or not proving itself): App shows a full-page message, so re-reading state makes no sense.
  */
 export function isFatal(err: unknown): boolean {
-  return err instanceof ApiError && (err.kind === "session" || err.kind === "network" || err.kind === "shutdown");
+  return (
+    err instanceof ApiError &&
+    (err.kind === "session" || err.kind === "network" || err.kind === "shutdown" || err.kind === "unverified")
+  );
 }
 
 /** True if the error carries this machine-readable `reason` (docs/API.md "Errors"). */
@@ -142,6 +150,12 @@ export const UNLOCK_FAILURE_MESSAGES: Readonly<Record<UnlockFailure, string>> = 
   },
 };
 
+/**
+ * Status of the refusal this client makes itself, without sending anything, when the app did not
+ * prove that it knows the token (421 Misdirected Request: the request would reach the wrong server).
+ */
+export const UNVERIFIED_STATUS = 421;
+
 export function kindForStatus(status: number): ErrorKind {
   switch (status) {
     case 0:
@@ -154,6 +168,8 @@ export function kindForStatus(status: number): ErrorKind {
       return "locked";
     case 503:
       return "shutdown";
+    case UNVERIFIED_STATUS:
+      return "unverified";
     case 400:
     case 404:
     case 409:
@@ -165,7 +181,7 @@ export function kindForStatus(status: number): ErrorKind {
 }
 
 /** Statuses with their own text for an error response without a message. */
-const FALLBACK_STATUSES = [0, 400, 401, 403, 404, 409, 413, 423, 503] as const;
+const FALLBACK_STATUSES = [0, 400, 401, 403, 404, 409, 413, UNVERIFIED_STATUS, 423, 429, 503] as const;
 type FallbackStatus = (typeof FALLBACK_STATUSES)[number];
 
 function fallbackMessage(status: number): string {
@@ -193,10 +209,127 @@ async function errorFromResponse(res: Response): Promise<ApiError> {
   return new ApiError(res.status, message.trim() || fallbackMessage(res.status), reason, data);
 }
 
+/** How long a verified page proof also covers a GET without a body; every other request gets a fresh one. */
+export const PROOF_REUSE_MS = 1000;
+/** Waits before the proof is asked for again after a 429 (the server allows 32 a second). */
+export const PROOF_BUSY_RETRIES_MS: readonly number[] = [250, 500, 1000];
+/** A proof that has not arrived after this many seconds awake counts as no answer. */
+export const PROOF_TIMEOUT_SECONDS = 10;
+
 let sessionToken: string | null = null;
+/**
+ * When the page proof for `sessionToken` was last verified, on both clocks; null: ask before the next
+ * request. The monotonic clock may stop while the computer sleeps, the wall clock may be set back, so
+ * a proof is fresh only if it is on both.
+ */
+let verifiedAt: { monotonic: number; wall: number } | null = null;
 
 export function setSessionToken(token: string | null): void {
   sessionToken = token;
+  verifiedAt = null;
+}
+
+/** The next request asks for a fresh page proof (the tab came back to the foreground). */
+export function forgetProof(): void {
+  verifiedAt = null;
+}
+
+function proofIsFresh(): boolean {
+  if (verifiedAt === null) return false;
+  const ages = [performance.now() - verifiedAt.monotonic, Date.now() - verifiedAt.wall];
+  return ages.every((age) => age >= 0 && age < PROOF_REUSE_MS);
+}
+
+/** An error of this client itself, before the request was sent: always its own text, nothing of an answer. */
+function notSent(status: number): ApiError {
+  const err = new ApiError(status, fallbackMessage(status));
+  err.sent = false;
+  return err;
+}
+
+const unverified = (): ApiError => notSent(UNVERIFIED_STATUS);
+
+/**
+ * `token` is no longer this tab's: forgotten (then nothing is sent any more), or replaced by the one of
+ * a second start, which is no alarm: the request may simply be repeated.
+ */
+const superseded = (): ApiError => (sessionToken === null ? unverified() : notSent(0));
+
+/**
+ * One request for a page proof: the status and, of a 200, the `proof`; null if no answer came. Whoever
+ * answers is not proven yet, so nothing else of the answer is read. The time limit counts ticks of a
+ * timer, which stand still while the computer sleeps, so a tab that wakes up does not find it over.
+ */
+async function requestProof(nonce: string): Promise<{ status: number; proof: unknown } | null> {
+  const abort = new AbortController();
+  let seconds = 0;
+  const timer = setInterval(() => {
+    if (++seconds >= PROOF_TIMEOUT_SECONDS) abort.abort();
+  }, 1000);
+  let text: string;
+  try {
+    const res = await fetch(PROOF_PATH, {
+      method: "GET",
+      headers: { [PROOF_NONCE_HEADER]: nonce },
+      cache: "no-store",
+      credentials: "same-origin",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      signal: abort.signal,
+    });
+    if (res.status !== 200) return { status: res.status, proof: null };
+    text = await res.text();
+  } catch {
+    return null;
+  } finally {
+    clearInterval(timer);
+    abort.abort(); // a body that was not read
+  }
+  try {
+    const body: unknown = JSON.parse(text);
+    if (body !== null && typeof body === "object") return { status: 200, proof: (body as { proof?: unknown }).proof };
+  } catch {
+    // not JSON: no proof
+  }
+  return { status: 200, proof: null };
+}
+
+/**
+ * Makes sure the server knows `token` before anything carrying it, or a secret, is sent
+ * (lib/instanceProof, docs/API.md `GET /api/proof`): a fresh nonce, the answer checked with the
+ * token, which is never sent here. `reuse`: a proof verified less than PROOF_REUSE_MS ago is
+ * enough (a GET without a body). Otherwise it throws, and nothing is sent:
+ * - no answer: "network";
+ * - 429 (too many requests), also after a few more attempts, and 503 (shutting down): that status,
+ *   with this client's own text;
+ * - anything else, a wrong proof or any other status: "unverified". The token is forgotten in this
+ *   client at once, so that nothing in this document can send it again; the caller (App) then shows
+ *   that the app has stopped.
+ */
+async function proveInstance(token: string, reuse: boolean): Promise<void> {
+  if (reuse && proofIsFresh()) return;
+  verifiedAt = null;
+  for (let attempt = 0; ; attempt++) {
+    const nonce = newNonce();
+    const answer = await requestProof(nonce);
+    if (sessionToken !== token) throw superseded();
+    if (answer === null) throw notSent(0);
+    const wait = PROOF_BUSY_RETRIES_MS[attempt];
+    if (answer.status === 429 && wait !== undefined) {
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      if (sessionToken !== token) throw superseded();
+      continue;
+    }
+    if (answer.status === 429 || answer.status === 503) throw notSent(answer.status);
+    const proven = await verifyPageProof(token, nonce, globalThis.location?.origin ?? "", answer.proof);
+    if (sessionToken !== token) throw superseded();
+    if (!proven) {
+      sessionToken = null;
+      throw unverified();
+    }
+    verifiedAt = { monotonic: performance.now(), wall: Date.now() };
+    return;
+  }
 }
 
 type Body =
@@ -204,10 +337,17 @@ type Body =
   | { kind: "json"; value: unknown }
   | { kind: "bytes"; value: Uint8Array<ArrayBuffer> };
 
-/** The single place that talks to the server. */
+/**
+ * The single place that talks to the server. Nothing is sent without a session token, and nothing
+ * before the server has proved that it knows it (proveInstance).
+ */
 async function request(method: string, path: string, body: Body = { kind: "none" }, extra: Record<string, string> = {}): Promise<Response> {
+  const token = sessionToken;
+  if (token === null) throw unverified();
+  await proveInstance(token, method === "GET" && body.kind === "none");
+  if (sessionToken !== token) throw superseded();
   const headers = new Headers(extra);
-  if (sessionToken !== null) headers.set("Authorization", `Bearer ${sessionToken}`);
+  headers.set("Authorization", `Bearer ${token}`);
   let payload: BodyInit | undefined;
   if (body.kind === "json") {
     headers.set("Content-Type", "application/json");
@@ -229,6 +369,7 @@ async function request(method: string, path: string, body: Body = { kind: "none"
       referrerPolicy: "no-referrer",
     });
   } catch {
+    verifiedAt = null; // no answer: the next request asks for a proof again
     throw new ApiError(0, fallbackMessage(0));
   }
   if (!res.ok) throw await errorFromResponse(res);
@@ -368,6 +509,29 @@ function keyFileChoiceFields(choice: KeyFileChoice): FrameField[] {
 
 export const api = {
   state: async (): Promise<StateInfo> => json<StateInfo>(await request("GET", "/api/state")),
+  /**
+   * Why the app is gone, or null if it is still there (it proved itself or is busy, whatever it then
+   * answers): the retry after a request that got no answer (lib/stopped). Asks for the state, which
+   * is no activity on the server.
+   */
+  goneReason: async (): Promise<GoneReason | null> => {
+    try {
+      await request("GET", "/api/state");
+      return null;
+    } catch (err) {
+      if (!(err instanceof ApiError)) return null;
+      return err.kind === "network" || err.kind === "unverified" || err.kind === "shutdown" ? err.kind : null;
+    }
+  },
+  /**
+   * Asks the app for a fresh page proof, without sending anything else: the tab came back to the
+   * foreground (lib/instanceProof). Throws like any request, "unverified" if the proof is wrong.
+   */
+  verifyInstance: async (): Promise<void> => {
+    const token = sessionToken;
+    if (token === null) throw unverified();
+    await proveInstance(token, false);
+  },
 
   /**
    * Creates the vault with the recovery code offered before (newRecoveryCode). Secret frame: key file

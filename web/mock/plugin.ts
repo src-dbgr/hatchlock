@@ -64,7 +64,12 @@ export function mockApi(): Plugin {
             mock.handle({
               method,
               url: req.url ?? "/",
-              headers: { authorization: req.headers.authorization, "content-type": req.headers["content-type"] },
+              headers: {
+                authorization: req.headers.authorization,
+                "content-type": req.headers["content-type"],
+                host: req.headers.host,
+                "x-hatchlock-proof-nonce": headerValue(req.headers["x-hatchlock-proof-nonce"]),
+              },
               body,
             }),
           )
@@ -79,6 +84,10 @@ export function mockApi(): Plugin {
       });
     },
   };
+}
+
+function headerValue(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? undefined : value;
 }
 
 function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {

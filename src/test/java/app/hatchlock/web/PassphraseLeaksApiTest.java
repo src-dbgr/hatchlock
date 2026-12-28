@@ -59,7 +59,7 @@ class PassphraseLeaksApiTest {
         server = WebServer.start(vaults, new SecureRandom(), 600, "/web-test", null, () -> false, System::nanoTime,
                 System::currentTimeMillis);
         server.exportWorkFactor(10);
-        base = "http://127.0.0.1:" + server.port();
+        base = "http://localhost:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
         TreeMap<String, Long> known = new TreeMap<>();
         known.put(BreachListTest.sha1(LEAKED), 3_645_804L);

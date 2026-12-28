@@ -1,31 +1,64 @@
 # Local HTTP API (v1)
 
-The backend listens on `127.0.0.1` only, on a random port. It serves the
-frontend (static files) and this JSON API under `/api`.
+The backend is served at `http://localhost:<port>`, on a random port. It
+listens on both loopback addresses, `127.0.0.1:<port>` and `[::1]:<port>` (on
+Linux without any IPv6 stack on `127.0.0.1` only), never on any other address.
+It serves the frontend (static files) and this JSON API under `/api`.
 
 ## Security rules (enforced by the server)
 
 - **Session token.** On start the server opens
-  `http://127.0.0.1:<port>/#token=<token>`, where `<token>` is 43 base64url
+  `http://localhost:<port>/#token=<token>`, where `<token>` is 43 base64url
   characters (256 random bits). The frontend:
   - reads the token from `location.hash`,
   - keeps it in `sessionStorage` under `hatch-token`,
   - removes it from the address bar with
     `history.replaceState(null, "", location.pathname)`,
-  - sends `Authorization: Bearer <token>` with **every** `/api` request.
+  - sends `Authorization: Bearer <token>` with **every** `/api` request,
+  - before it does, has the server prove that it knows the token, without
+    sending it (`GET /api/proof`, below): before every request with a body
+    (where secrets travel) and every other request but a `GET` with a fresh
+    nonce; a `GET` may rely on a proof verified less than a second earlier; and again whenever
+    the tab becomes visible, is restored or gets the focus. Whoever answers is
+    not proven yet, so of an answer without a valid proof only the status is
+    used, never a text or a `reason`. A wrong or missing proof, or any status
+    but `200`, `429` and `503`, sends nothing: the tab forgets the token, shows
+    "Hatchlock has stopped" and after a few seconds leaves for `about:blank`
+    with `location.replace`. After a `429` it asks three more times within two
+    seconds, then says that nothing was sent; a `503` counts as below; no
+    proof within 10 seconds counts as no answer,
+  - after a request that got no answer at all, asks once more after five
+    seconds (`GET /api/state`, with its proof); if that gets no answer either,
+    it removes the token from `sessionStorage` and shows a static "Hatchlock
+    has stopped" message, with no further request and no automatic reload; a
+    wrong proof or a `503` on that retry counts as anywhere else,
+  - after `POST /api/quit`, and after a `503` (the app is shutting down),
+    shows a message for a few seconds and then leaves for `about:blank` with
+    `location.replace`.
 
-  Requests without a valid token get `403` (except `POST /api/instance`, below).
+  Requests without a valid token get `403` (except `GET /api/proof` and
+  `POST /api/instance`, below).
 - **Requests without a valid token are cheap and rate limited.** A rejected
   request (`403`) is answered with a constant body and `Connection: close`;
-  its body is never read. Requests without a valid token have two budgets of
-  64 at once and 16 per second each: one for rejected requests, one for static
-  files and `POST /api/instance`, so a flood of wrong tokens never blocks a
+  its body is never read. Requests without a valid token have three budgets:
+  64 at once and 16 per second for rejected requests, the same for static
+  files and `POST /api/instance`, and 64 at once and 32 per second for
+  `GET /api/proof` with a well-formed nonce. A request to `/api/proof` with
+  another method or without such a nonce, which is all that another website can
+  send there, counts as rejected. So a flood of wrong tokens or of requests from
+  a website never blocks an open tab, and a flood of wrong tokens never blocks a
   page load or a second start. Beyond its budget a request gets `429` without
   a body, with `Connection: close` and without any work. Requests with the
-  token are never limited.
-- **Host and Origin.** `Host` must be `127.0.0.1:<port>`; this blocks DNS
-  rebinding. If `Origin` is present it must be `http://127.0.0.1:<port>`.
-  Other requests get `403`.
+  token are never limited themselves, but the frontend asks for a proof before
+  them: a local process that floods `GET /api/proof` with well-formed nonces can
+  keep an open tab from sending anything while it does (availability only).
+- **Host and Origin.** `Host` must be exactly `localhost:<port>`; this blocks
+  DNS rebinding. If `Origin` is present it must be exactly
+  `http://localhost:<port>`. Comparisons are exact (no case folding, no trailing
+  dot): `127.0.0.1:<port>`, `[::1]:<port>`, `LOCALHOST:<port>`, `localhost.:<port>`,
+  `localhost` without the port and any other name (`evil.localhost` included)
+  get `403`. The only exception is `POST /api/instance` (below);
+  `GET /api/proof` follows these rules but needs no token.
 - **No CORS.** The server never sends CORS headers. `OPTIONS` returns `403`.
 - **Body limit.** Request bodies are limited to 64 KiB; larger bodies get
   `413`. Only the import of a file accepts more (`POST /api/import/csv`: 5 MiB of CSV or JSON,
@@ -50,8 +83,8 @@ frontend (static files) and this JSON API under `/api`.
   `application/octet-stream`. Anything else
   gets `415`.
 - **Slow clients.** A request whose line and headers are not complete within
-  10 s is disconnected. At most 32 connections and 50 headers per request are
-  allowed.
+  10 s is disconnected. At most 32 connections per listening address (64 in
+  all) and 50 headers per request are allowed.
 - **Headers on every response:**
   - `Cache-Control: no-store`
   - `X-Content-Type-Options: nosniff`
@@ -95,14 +128,19 @@ frontend (static files) and this JSON API under `/api`.
   start a second one. Content, one `key=value` per line:
 
   ```
-  proto=1
+  proto=2
   port=<port>
   token=<token>
+  hosts=127.0.0.1,::1
   folder=<base64url of the UTF-8 bytes of the vault directory's real path>
   ```
 
   Readers ignore keys they do not know. `proto` names the hand-off protocol;
-  `1` is the one below (`127.0.0.1`, `HMAC-SHA-256(token, nonce)`). A second
+  `2` is challenge v2 (below) on every address of `hosts`, which is
+  `127.0.0.1,::1`, or `127.0.0.1` on Linux without any IPv6 stack. A second
+  start also hands off to older instances that wrote `proto=1` (`127.0.0.1`
+  only, `HMAC-SHA-256(token, nonce)`): it opens their own page on
+  `http://127.0.0.1:<port>` and says that an older version runs. A second
   start of the app (web mode) hands off only if
   1. it finds a live file: the local file if its `<id>.lock` is held (after a
      crash the OS has released it: whatever listens on the old port now gets
@@ -114,8 +152,10 @@ frontend (static files) and this JSON API under `/api`.
      with "cannot be reached safely",
   3. its `proto` is known (otherwise: "A newer Hatchlock is running", and
      nothing is sent to the port), and
-  4. the server on that port answers the challenge `POST /api/instance`
-     (below) correctly. The second start never sends the token at all.
+  4. the server answers the challenge `POST /api/instance` (below) correctly on
+     every address of `hosts`, all answers name the same vault, and `localhost`
+     resolves to `127.0.0.1` and `::1` only. The second start never sends the
+     token at all.
 
   The same answer names the open vault (printed only if it is a valid vault
   name). The second start then opens the browser at that instance instead of
@@ -603,29 +643,52 @@ the same as `POST /api/health` already does, nothing more.
 
 ## Endpoints
 
+### `GET /api/proof` – page proof (no session token)
+Used by the frontend before it sends its token or a secret (see "Session
+token" above), so that a program that took the app's address after the app
+stopped receives neither. Header `X-Hatchlock-Proof-Nonce: <nonce>`, 43
+base64url characters (32 random bytes from `crypto.getRandomValues`); no
+body, no `Authorization`. `Host` and `Origin` as for every request
+(`localhost:<port>`, and no `Origin` or exactly `http://localhost:<port>`).
+→ `200 {"proof": "<proof>"}`, where `<proof>` =
+`base64url(HMAC-SHA-256(key = token, message = "hatchlock page proof" || 0x00
+|| nonce || 0x00 || origin))` without padding, all as ASCII, and `origin` is
+`http://localhost:<port>`. The frontend checks it with WebCrypto and the token
+it holds. The label starts every message with a character no nonce contains
+(a space), so no answer of this endpoint is an answer of `POST /api/instance`
+or the other way round. Known answer (`PageProofTest`,
+`web/src/lib/instanceProof.test.ts`): token `L`×43, nonce `n`×43, origin
+`http://localhost:50123` → `Uu-71ki6BrMFy4F17iZg-LqcPWuFhHqMS8ilVgUEIYI`.
+· `400` missing or malformed nonce · `405` other methods (both `429` beyond
+the budget of rejected requests) · `429` beyond its own budget · `503` while the app
+shuts down. Does not count as activity for the auto-lock.
+
 ### `POST /api/instance` – instance challenge (no session token)
-Used by a second start of the app, not by the frontend. Header
-`X-Spm-Nonce: <nonce>` (the header name is a protocol identifier from the original
-name and never changes), where `<nonce>` is 43 base64url characters (32
-random bytes); no body. Host and Origin rules apply as everywhere.
-→ `200 {"proof": "<proof>", "vault": "<name>"}`, where `<proof>` =
-`base64url(HMAC-SHA-256(key = token, message = nonce))` without padding (token
-and nonce taken as their ASCII characters) and `vault` is the vault that is
-currently open, as `vault.name` of `GET /api/state`.
+Used by a second start of the app, not by the frontend. Sent to each address
+the instance file lists, `http://127.0.0.1:<port>` and `http://[::1]:<port>`.
+Header `X-Spm-Nonce: <nonce>` (the header name is a protocol identifier from the
+original name and never changes), where `<nonce>` is 43 base64url characters
+(32 random bytes); no body. `Host` must be exactly the IP literal of the
+listener that receives the request, `127.0.0.1:<port>` on the IPv4 listener,
+`[::1]:<port>` on the IPv6 listener (what `java.net.http` sends for those
+addresses; `localhost:<port>` and the other listener's literal get `403`), and
+the request must carry **no** `Origin`, so no web page can call it.
+→ `200 {"proof": "<proof>", "vault": "<name>", "version": "<version>"}`, where
+`<proof>` = `base64url(HMAC-SHA-256(key = token, message = nonce || 0x00 || A))`
+without padding (**challenge v2**; token, nonce and `A` taken as ASCII), and `A`
+is the fixed text of the listener that answers: `127.0.0.1:<port>` or
+`[::1]:<port>`, the port in decimal without leading zeros. `A` comes from the
+listener that accepted the connection, never from `Host`. Known-answer vectors:
+`src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt` (frozen).
+`vault` is the vault that is currently open, as `vault.name` of
+`GET /api/state`; `version` is information only, shown after the proof
+verified. Any local user can call it and learn both.
 · `400` missing or malformed nonce · `405` other methods. Does not count as
 activity for the auto-lock.
 
-**Challenge v2** (frozen; answered by instances on `http://localhost`, which
-write `proto=2` into their instance file, from a later version on; starters
-from version 1.5 on check it): the same request, sent to each address the
-instance file lists, `http://127.0.0.1:<port>` and `http://[::1]:<port>`. The
-answer is `200 {"proof": "<proof>", "vault": "<name>", "version": "<version>"}`
-with `<proof>` = `base64url(HMAC-SHA-256(key = token, message = nonce || 0x00
-|| A))` without padding, token, nonce and `A` taken as ASCII, where `A` is the
-fixed text of the listener that answers: `127.0.0.1:<port>` or
-`[::1]:<port>`, the port in decimal without leading zeros. Known-answer
-vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
-`version` is information only, shown after the proof verified.
+Older versions (instance file `proto=1`) listen on `127.0.0.1` only, accept
+`Host: 127.0.0.1:<port>` and answer `{"proof", "vault"}` with
+`<proof>` = `base64url(HMAC-SHA-256(key = token, message = nonce))`.
 
 ### `GET /api/state`
 ```json
@@ -1072,7 +1135,7 @@ instance has the vault open, so there is no `409`.
 
 ### `POST /api/lock` → `204`
 ### `POST /api/ping` → `204` (keep-alive; counts as activity, no body)
-### `POST /api/quit` → `204`, then the server stops. The frontend shows a "closed, you can close this tab" screen.
+### `POST /api/quit` → `204`, then the server stops. The frontend shows a "closed" screen for a few seconds, then leaves for `about:blank`.
 
 ### `GET /api/entries` → `200 [Entry, …]` sorted by site, then username
 

@@ -52,7 +52,7 @@ class CompleteExportApiTest {
         vaults = new SwitchableVault(new VaultDirectory(dir), "vault", new FastTestKdf(), new SecureRandom());
         server = WebServer.start(vaults, new SecureRandom(), 600, "/web-test", null, () -> false, nanos::get, millis::get);
         server.exportWorkFactor(10);
-        base = "http://127.0.0.1:" + server.port();
+        base = "http://localhost:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
         HttpResponse<byte[]> offer = send("POST", "/api/slots/recovery/new", null, null);
         String[] numbers = offer.headers().firstValue("X-Recovery-Groups").orElseThrow().split(",");

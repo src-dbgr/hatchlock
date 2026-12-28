@@ -4,13 +4,12 @@ import app.hatchlock.bridge.BridgeService;
 import app.hatchlock.bridge.PairingStore;
 import app.hatchlock.vault.VaultService;
 import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -26,12 +25,18 @@ import java.util.function.Predicate;
  * Local web server for the frontend and the API: loopback only, random port, a small
  * fixed thread pool (the vault itself is synchronized), bounded request time.
  * <ul>
+ *   <li><b>Addresses:</b> the browser opens {@code http://localhost:<port>}. The server holds
+ *       {@code 127.0.0.1:<port>} and {@code [::1]:<port>}, both, since a browser may resolve
+ *       {@code localhost} to either ({@link LoopbackListeners}); two JDK servers share the
+ *       handler, the guard, the token, the rate limits, the worker threads and the memory
+ *       budget.</li>
  *   <li><b>Guard:</b> every request passes {@link RequestGuard} first.</li>
  *   <li><b>Rate limit:</b> requests without a valid session token pass a {@link RateLimiter}:
- *       rejected ones one bucket, static files and the instance challenge another, so a flood
- *       of rejected requests never blocks a page load or a second start. Beyond the rate a
- *       request gets {@code 429} without any work. Rejected requests are answered without
- *       reading their body.</li>
+ *       rejected ones (and malformed page proof requests) one bucket, static files and the
+ *       instance challenge another, the page proof a third, so a flood of rejected requests never
+ *       blocks a page load, a second start or an open tab. Beyond the rate a request gets
+ *       {@code 429} without any work. Rejected requests are answered without reading their
+ *       body.</li>
  *   <li><b>Auto-lock:</b> the vault locks itself after a period without API requests, and
  *       after the computer slept: idle time counts on the wall clock as well, and a jump of
  *       the wall clock between two observations ({@link #TIME_JUMP_MILLIS}) locks at once
@@ -68,7 +73,7 @@ public final class WebServer implements AutoCloseable {
     static final double MEMORY_BUDGET = 0.85;
     static final String STATIC_ROOT = "/web";
     /**
-     * Each of the two buckets for requests without a valid token (rejected ones; static files
+     * Each of these two buckets for requests without a valid token (rejected ones; static files
      * and the instance challenge): burst (a page load fetches about ten files) and rate per second.
      */
     static final int UNAUTHENTICATED_BURST = 64;
@@ -76,12 +81,25 @@ public final class WebServer implements AutoCloseable {
     /** Request header of the instance challenge (docs/API.md, {@code POST /api/instance}). */
     // protocol identifier from the original name (older instances send it); never change
     static final String NONCE_HEADER = "X-Spm-Nonce";
+    /** Request header of the page proof (docs/API.md, {@code GET /api/proof}): the tab's random nonce. */
+    static final String PROOF_NONCE_HEADER = "X-Hatchlock-Proof-Nonce";
+    /**
+     * Budget of the page proof: an open tab asks for one before every request that carries a secret
+     * and at most once a second besides, so this is far above what a tab needs; a bucket of its own,
+     * so that neither a page load nor a second start competes with it.
+     */
+    static final int PROOF_BURST = 64;
+    static final int PROOF_PER_SECOND = 32;
 
     static {
         JdkServerLimits.apply(); // before the first HttpServer of this JVM, which reads them once
     }
 
-    private final HttpServer server;
+    /** The IPv4 listener first, then the IPv6 one (if any), all on {@link #port}. */
+    private final List<LoopbackListeners.Listener> listeners;
+    private final int port;
+    /** The {@code hosts=} line of the instance file. */
+    private final String hosts;
     private final ExecutorService executor;
     private final ScheduledExecutorService scheduler;
     private final VaultService vault;
@@ -113,10 +131,12 @@ public final class WebServer implements AutoCloseable {
     private final AtomicLong jumpsSeen = new AtomicLong();
     private final Object jumpLock = new Object();
     private long jumpsHandled;
-    /** Requests the guard rejects. */
+    /** Requests the guard rejects, and malformed page proof requests. */
     private final RateLimiter rejected;
     /** Static files and the instance challenge: never drained by rejected requests. */
     private final RateLimiter publicRequests;
+    /** Well-formed page proof requests: never drained by malformed or rejected ones or page loads. */
+    private final RateLimiter proofRequests;
     private final CountDownLatch stopped = new CountDownLatch(1);
     /** Set by the first check that finds the budget exceeded: only that one stops the server. */
     private final AtomicBoolean memoryBudgetReached = new AtomicBoolean();
@@ -127,7 +147,7 @@ public final class WebServer implements AutoCloseable {
 
     private WebServer(VaultService vault, SecureRandom random, int idleLockSeconds, String staticRoot,
                       Path preloadedKeyFile, BooleanSupplier memoryBudgetExceeded, LongSupplier nanoClock,
-                      LongSupplier wallClock) throws IOException {
+                      LongSupplier wallClock, LoopbackListeners.Bound bound) throws IOException {
         this.vault = vault;
         this.memoryBudgetExceeded = memoryBudgetExceeded;
         this.nanoClock = nanoClock;
@@ -137,10 +157,13 @@ public final class WebServer implements AutoCloseable {
         this.lastClockMillis = lastActivityMillis;
         this.rejected = new RateLimiter(UNAUTHENTICATED_BURST, UNAUTHENTICATED_PER_SECOND, nanoClock);
         this.publicRequests = new RateLimiter(UNAUTHENTICATED_BURST, UNAUTHENTICATED_PER_SECOND, nanoClock);
+        this.proofRequests = new RateLimiter(PROOF_BURST, PROOF_PER_SECOND, nanoClock);
         this.idleLockSeconds = idleLockSeconds;
-        this.server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        this.listeners = bound.listeners();
+        this.port = bound.port();
+        this.hosts = bound.hosts();
         this.token = new SessionToken(random);
-        this.guard = new RequestGuard(server.getAddress().getPort(), token);
+        this.guard = new RequestGuard(port, token);
         this.bridge = new BridgeService(vault, pairingStore(), random, java.time.Clock.systemDefaultZone(), nanoClock,
                 new BridgeHooks());
         this.api = new ApiHandler(vault, idleLockSeconds, this::shutdownSoon, random, preloadedKeyFile, bridge);
@@ -156,8 +179,12 @@ public final class WebServer implements AutoCloseable {
             thread.setDaemon(true);
             return thread;
         });
-        server.createContext("/", this::handle);
-        server.setExecutor(executor);
+        for (LoopbackListeners.Listener listener : listeners) {
+            // the listener's address for the instance challenge is fixed here, never taken from the request
+            String address = listener.address();
+            listener.server().createContext("/", exchange -> handle(exchange, address));
+            listener.server().setExecutor(executor);
+        }
         ApiHandler.sweepImportFiles(); // ciphertext left by an encrypted import that could not delete it
     }
 
@@ -195,8 +222,13 @@ public final class WebServer implements AutoCloseable {
 
         @Override
         public void openUi() {
-            if (!shuttingDown) {
+            if (shuttingDown) {
+                return;
+            }
+            if (localhostAsExpected()) {
                 BrowserLauncher.open(launchUrl());
+            } else {
+                BrowserLauncher.showPage(ExplanationPage.LOCALHOST_UNEXPECTED.html(), false);
             }
         }
 
@@ -282,9 +314,23 @@ public final class WebServer implements AutoCloseable {
     static WebServer start(VaultService vault, SecureRandom random, int idleLockSeconds, String staticRoot,
                            Path preloadedKeyFile, BooleanSupplier memoryBudgetExceeded, LongSupplier nanoClock,
                            LongSupplier wallClock) throws IOException {
-        WebServer webServer = new WebServer(vault, random, idleLockSeconds, staticRoot, preloadedKeyFile,
-                memoryBudgetExceeded, nanoClock, wallClock);
-        webServer.server.start();
+        return start(vault, random, idleLockSeconds, staticRoot, preloadedKeyFile, memoryBudgetExceeded, nanoClock,
+                wallClock, LoopbackListeners.open());
+    }
+
+    /** For tests: on listeners bound by the test. */
+    static WebServer start(VaultService vault, SecureRandom random, int idleLockSeconds, String staticRoot,
+                           Path preloadedKeyFile, BooleanSupplier memoryBudgetExceeded, LongSupplier nanoClock,
+                           LongSupplier wallClock, LoopbackListeners.Bound bound) throws IOException {
+        WebServer webServer;
+        try {
+            webServer = new WebServer(vault, random, idleLockSeconds, staticRoot, preloadedKeyFile,
+                    memoryBudgetExceeded, nanoClock, wallClock, bound);
+        } catch (IOException | RuntimeException e) {
+            bound.listeners().forEach(listener -> LoopbackListeners.release(listener.server()));
+            throw e;
+        }
+        webServer.listeners.forEach(listener -> listener.server().start());
         long checkSeconds = Math.max(1, Math.min(5, idleLockSeconds));
         webServer.scheduler.scheduleAtFixedRate(() -> webServer.runMaintenance(webServer::lockIfIdle),
                 checkSeconds, checkSeconds, TimeUnit.SECONDS);
@@ -306,7 +352,42 @@ public final class WebServer implements AutoCloseable {
     }
 
     public int port() {
-        return server.getAddress().getPort();
+        return port;
+    }
+
+    /** The {@code hosts=} line of the instance file: {@code 127.0.0.1,::1}, or {@code 127.0.0.1} (Linux without IPv6). */
+    String hosts() {
+        return hosts;
+    }
+
+    /** The fixed address texts of the listeners, for tests: {@code 127.0.0.1:P} first, then {@code [::1]:P}. */
+    List<String> listenerAddresses() {
+        return listeners.stream().map(LoopbackListeners.Listener::address).toList();
+    }
+
+    /** {@code http://localhost:<port>}, the origin of the app. */
+    public String origin() {
+        return guard.origin();
+    }
+
+    /**
+     * Why the browser app must not start on this system, decided before the vault is opened or any
+     * port is bound (docs/concepts/unlock-and-recovery.md, sections 6.2 and 6.3): a Java setting
+     * that forces IPv4, a Linux IPv6 stack without {@code ::1}, or a {@code localhost} that does
+     * not resolve to {@code 127.0.0.1} and {@code ::1} only.
+     */
+    public static Optional<ExplanationPage> startRefusal() {
+        try {
+            LoopbackListeners.plan(LoopbackListeners.Platform.SYSTEM);
+        } catch (WebModeRefusedException e) {
+            return Optional.of(e.page());
+        }
+        return localhostAsExpected() ? Optional.empty() : Optional.of(ExplanationPage.LOCALHOST_UNEXPECTED);
+    }
+
+    /** The safety net before any {@code localhost} address is opened (concept, section 6.3). */
+    static boolean localhostAsExpected() {
+        return InstanceFile.resolvesToLoopbackOnly(InstanceFile.Network.SYSTEM);
     }
 
     /** The session token, for the {@link InstanceFile}. */
@@ -324,11 +405,12 @@ public final class WebServer implements AutoCloseable {
         stopped.await();
     }
 
-    private void handle(HttpExchange exchange) throws IOException {
+    /** @param listener the fixed address text of the listener that accepted the connection */
+    private void handle(HttpExchange exchange, String listener) throws IOException {
         var headers = exchange.getRequestHeaders();
         String path = exchange.getRequestURI().getRawPath();
         RequestGuard.Verdict verdict = guard.check(exchange.getRequestMethod(), path,
-                headers.getFirst("Host"), headers.getFirst("Origin"), headers.getFirst("Authorization"));
+                headers.getFirst("Host"), headers.getFirst("Origin"), headers.getFirst("Authorization"), listener);
         try {
             if (verdict == RequestGuard.Verdict.FORBIDDEN) {
                 if (rejected.tryAcquire()) {
@@ -338,11 +420,11 @@ public final class WebServer implements AutoCloseable {
                 }
                 return;
             }
-            if (verdict == RequestGuard.Verdict.PUBLIC && !publicRequests.tryAcquire()) {
+            if (verdict == RequestGuard.Verdict.PUBLIC && !bucketFor(exchange, path).tryAcquire()) {
                 Http.tooManyRequests(exchange);
                 return;
             }
-            dispatch(exchange, path, verdict);
+            dispatch(exchange, path, verdict, listener);
         } finally {
             // Every request counts, rejected ones included, since under the Epsilon GC nothing
             // is ever freed. Stop before the next operation could run out of memory.
@@ -350,14 +432,37 @@ public final class WebServer implements AutoCloseable {
         }
     }
 
-    private void dispatch(HttpExchange exchange, String path, RequestGuard.Verdict verdict) throws IOException {
+    /**
+     * The bucket a request without a token is charged to. A page proof request with another method or
+     * without a well-formed nonce counts as rejected: any website can send one (a GET without
+     * {@code Origin}), but not the nonce header, so it cannot use up the budget the open tab depends on.
+     */
+    private RateLimiter bucketFor(HttpExchange exchange, String path) {
+        if (!RequestGuard.PROOF_PATH.equals(path)) {
+            return publicRequests;
+        }
+        return exchange.getRequestMethod().equals("GET") && pageProofNonce(exchange) != null ? proofRequests : rejected;
+    }
+
+    /** The nonce of a page proof request, or null if it is missing or malformed. */
+    private static String pageProofNonce(HttpExchange exchange) {
+        String nonce = exchange.getRequestHeaders().getFirst(PROOF_NONCE_HEADER);
+        return nonce != null && SessionToken.FORMAT.matcher(nonce).matches() ? nonce : null;
+    }
+
+    private void dispatch(HttpExchange exchange, String path, RequestGuard.Verdict verdict, String listener)
+            throws IOException {
         stopIfMemoryBudgetExceeded(); // never start an operation beyond the budget
         if (shuttingDown) {
             Http.sendError(exchange, 503, "The app is shutting down - please restart it");
             return;
         }
         if (path.equals(RequestGuard.INSTANCE_PATH)) {
-            answerInstanceChallenge(exchange); // no activity: it carries no token
+            answerInstanceChallenge(exchange, listener); // no activity: it carries no token
+            return;
+        }
+        if (path.equals(RequestGuard.PROOF_PATH)) {
+            answerPageProof(exchange); // no activity: it carries no token
             return;
         }
         if (verdict == RequestGuard.Verdict.PUBLIC) {
@@ -386,16 +491,19 @@ public final class WebServer implements AutoCloseable {
         }
     }
 
-    /** Answer to the instance challenge: the proof and the name of the open vault. */
-    record InstanceProof(String proof, String vault) {
+    /** Answer to the instance challenge: the proof, the name of the open vault and the version. */
+    record InstanceProof(String proof, String vault, String version) {
     }
 
     /**
      * {@code POST /api/instance} with a random nonce in {@value #NONCE_HEADER}: proves that
      * this server knows the session token, without sending it, and names the open vault, so
      * that a second start never needs to send the token at all (see {@link InstanceFile}).
+     * Challenge v2: the proof is bound to {@code listener}, the fixed address text of the listener
+     * that accepted the connection ({@link SessionToken#proofV2}), never to the {@code Host} header,
+     * which the client chooses; a program squatting the other address family cannot relay it.
      */
-    private void answerInstanceChallenge(HttpExchange exchange) throws IOException {
+    private void answerInstanceChallenge(HttpExchange exchange, String listener) throws IOException {
         if (!exchange.getRequestMethod().equals("POST")) {
             Http.sendError(exchange, 405, "Method not allowed");
             return;
@@ -405,7 +513,27 @@ public final class WebServer implements AutoCloseable {
             Http.sendError(exchange, 400, "Invalid nonce");
             return;
         }
-        Http.sendJson(exchange, 200, new InstanceProof(token.proof(nonce), api.currentVaultName()));
+        Http.sendJson(exchange, 200, new InstanceProof(SessionToken.proofV2(token.value(), nonce, listener),
+                api.currentVaultName(), app.hatchlock.Version.current().orElse("unknown")));
+    }
+
+    /**
+     * {@code GET /api/proof} with a random nonce in {@value #PROOF_NONCE_HEADER}: proves to an open tab
+     * that this is the app whose token it holds, without the tab sending the token
+     * ({@link SessionToken#pageProof}, bound to the app's origin). The tab asks before it sends its token
+     * or a secret; a program that took the address after the app stopped cannot answer it.
+     */
+    private void answerPageProof(HttpExchange exchange) throws IOException {
+        if (!exchange.getRequestMethod().equals("GET")) {
+            Http.sendError(exchange, 405, "Method not allowed");
+            return;
+        }
+        String nonce = pageProofNonce(exchange);
+        if (nonce == null) {
+            Http.sendError(exchange, 400, "Invalid nonce");
+            return;
+        }
+        Http.sendJson(exchange, 200, java.util.Map.of("proof", SessionToken.pageProof(token.value(), nonce, guard.origin())));
     }
 
     /**
@@ -544,7 +672,7 @@ public final class WebServer implements AutoCloseable {
         try {
             vault.lockVault();
         } finally {
-            server.stop(0);
+            listeners.forEach(listener -> listener.server().stop(0));
             executor.shutdownNow();
             scheduler.shutdownNow();
             clockObserver.shutdownNow();
