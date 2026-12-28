@@ -1111,8 +1111,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * flow): on a vault with a key file, the one named must be the vault's own. Otherwise a wrong file chosen by
      * mistake would become the one the vault needs from then on. Removing it (null) stays possible.
      */
-    private void requireOwnKeyFile(KeyFile newKeyFile) throws WrongKeyFileException {
-        Optional<SlotParams.Master> params = masterParamsOf(slots);
+    @Override
+    public synchronized void requireOwnKeyFile(KeyFile newKeyFile) throws WrongKeyFileException {
+        Optional<SlotParams.Master> params = metadata == null ? Optional.empty()
+                : masterParamsOf(dataKey != null ? slots : metadata.slots());
         if (newKeyFile != null && params.isPresent() && params.get().hasKeyFile()) {
             requireMatchingKeyFile(params.get(), newKeyFile);
         }

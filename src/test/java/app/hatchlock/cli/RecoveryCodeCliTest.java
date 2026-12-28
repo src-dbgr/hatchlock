@@ -206,6 +206,26 @@ class RecoveryCodeCliTest {
     }
 
     @Test
+    void recoverRefusesAWrongKeyFileBeforeItAsksForAnythingOrShowsACode() throws Exception {
+        Path key = dir.resolve("vault.key");
+        Path wrong = dir.resolve("wrong.key");
+        ok(false, "keyfile new " + key);
+        ok(false, "keyfile new " + wrong);
+        String code = ok(true, "init --keyfile " + key, MASTER, MASTER, GROUP, GROUP).recoveryCode();
+        byte[] before = Files.readAllBytes(file());
+        ScriptedTerminal refused = new ScriptedTerminal(code, NEW_MASTER, NEW_MASTER, GROUP, GROUP);
+        assertEquals(VaultCli.FAILED, run(true, refused, "recover", "--keyfile", wrong.toString()));
+        assertEquals("Wrong key file - it does not belong to this vault.", refused.errors.getFirst());
+        assertTrue(refused.secrets.isEmpty(), "no new code was shown");
+        assertTrue(refused.prompts.isEmpty(), refused.prompts.toString());
+        assertFalse(String.join("\n", refused.output).contains("keeps its key file"), refused.output.toString());
+        assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(file())), "byte-identical");
+
+        ScriptedTerminal kept = ok(true, "recover --keyfile " + key, code, NEW_MASTER, NEW_MASTER, GROUP, GROUP);
+        assertTrue(String.join("\n", kept.output).contains("The vault keeps its key file"), kept.output.toString());
+    }
+
+    @Test
     void aNewCodeNeedsTheMasterAndReplacesTheOldOne() {
         String code = init();
         ScriptedTerminal script = new ScriptedTerminal(MASTER);

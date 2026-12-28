@@ -155,6 +155,18 @@ public interface VaultService {
     }
 
     /**
+     * Whether a key file may be that of a new master slot whose request does not bring the current one: on a vault with
+     * a key file only its own. {@link #finishRecovery} checks it too; a client asks before it shows a new recovery code,
+     * so that nobody writes one down for nothing. Compares public ids only, in any state (while locked with the file's
+     * slots, not yet verified).
+     *
+     * @param newKeyFile null for none (removes it), which is always possible
+     * @throws WrongKeyFileException if the vault has a key file and this is another one
+     */
+    default void requireOwnKeyFile(KeyFile newKeyFile) throws WrongKeyFileException {
+    }
+
+    /**
      * Ends the recover flow: one transaction writes a new master slot ({@code newMaster}, with
      * {@code newKeyFile} if not null) and the recovery code offered by {@link #startRecovery}, and
      * removes the old master and recovery slots; then the vault is unlocked. The data key stays the

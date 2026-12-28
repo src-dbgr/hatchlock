@@ -284,6 +284,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized void requireOwnKeyFile(KeyFile newKeyFile) throws WrongKeyFileException {
+        current.requireOwnKeyFile(newKeyFile);
+    }
+
+    @Override
     public synchronized void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation)
             throws WrongKeyFileException {
         current.finishRecovery(newMaster, newKeyFile, confirmation);

@@ -536,6 +536,9 @@ public final class VaultCli {
             throw new NoRecoveryCodeException();
         }
         Prompts.requireHeapFor(vault.kdfParameters());
+        if (keyFilePath != null) {
+            ownKeyFile().close(); // a wrong or unreadable one is refused before the user types anything
+        }
         terminal.info("Recover " + vaultLabel() + " with its recovery code: you choose a new master passphrase and get a new"
                 + " recovery code. Until both are saved at the end, nothing changes and the current recovery code stays valid.");
         RecoveryCodeOffer offer = null;
@@ -573,17 +576,30 @@ public final class VaultCli {
         offerToTrashOldCopies();
     }
 
+    /** The key file given with --keyfile; on a vault with a key file it must be the vault's own. */
+    private KeyFile ownKeyFile() throws WrongKeyFileException {
+        KeyFile keyFile = KeyFile.read(keyFilePath);
+        try {
+            vault.requireOwnKeyFile(keyFile);
+            return keyFile;
+        } catch (WrongKeyFileException e) {
+            keyFile.close();
+            throw e;
+        }
+    }
+
     /**
      * The key file of the master set by the recover flow: the vault's own (given with --keyfile) if it has
      * one; without --keyfile the user decides explicitly to remove it. Never dropped silently.
      */
-    private KeyFile recoveredKeyFile() {
+    private KeyFile recoveredKeyFile() throws WrongKeyFileException {
         if (!vault.requiresKeyFile()) {
             return keyFilePath == null ? null : KeyFile.read(keyFilePath);
         }
         if (keyFilePath != null) {
+            KeyFile keyFile = ownKeyFile(); // again, now against the verified vault and before the new code is shown
             terminal.info("The vault keeps its key file " + Printable.of(keyFilePath.toString()) + ".");
-            return KeyFile.read(keyFilePath);
+            return keyFile;
         }
         terminal.warning("This vault is protected with a key file, and none was given (--keyfile <file>).");
         String answer;
