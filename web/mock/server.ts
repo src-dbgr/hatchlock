@@ -6,6 +6,7 @@ import { parseUnlockFrame } from "../src/lib/unlockFrame.ts";
 import { DEV_KEY_FILE, HttpError, newKeyFileText, validatePolicy, type ReadOnlyReason, type RecoveryOfferState } from "./vault.ts";
 import { VaultDirectory } from "./vaults.ts";
 import { MockBridge } from "./bridge.ts";
+import { pageProof, PROOF_PATH } from "../src/lib/instanceProof.ts";
 
 export const BODY_LIMIT = 64 * 1024;
 export const CSV_LIMIT = 5 * 1024 * 1024;
@@ -145,6 +146,13 @@ export class MockServer {
     const url = new URL(req.url, "http://mock.invalid");
     const method = req.method;
     if (method === "OPTIONS") return error(403, "forbidden");
+    // The page proof (docs/API.md GET /api/proof): no token; bound to the origin the tab sees (its Host).
+    if (url.pathname === PROOF_PATH) {
+      if (method !== "GET") return error(405, "Method not allowed");
+      const nonce = req.headers["x-hatchlock-proof-nonce"];
+      if (nonce === undefined || !/^[A-Za-z0-9_-]{43}$/.test(nonce)) return error(400, "Invalid nonce");
+      return json(200, { proof: await pageProof(this.token, nonce, `http://${req.headers.host ?? ""}`) });
+    }
     if (req.headers.authorization !== `Bearer ${this.token}`) return error(403, "missing or invalid token");
 
     const dir = this.dir;

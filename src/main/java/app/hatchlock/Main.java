@@ -25,7 +25,10 @@ import app.hatchlock.vault.VaultInUseException;
 import app.hatchlock.vault.VaultService;
 import app.hatchlock.web.BridgeEndpoint;
 import app.hatchlock.web.BrowserLauncher;
+import app.hatchlock.web.ExplanationPage;
 import app.hatchlock.web.InstanceFile;
+import app.hatchlock.web.WeakenedJvmPage;
+import app.hatchlock.web.WebModeRefusedException;
 import app.hatchlock.web.WebServer;
 
 import java.io.IOException;
@@ -159,7 +162,16 @@ public final class Main {
         }
         // Started hardened (relaunched, or by a packaged launcher): the flags must also be in effect
         if (!HardenedJvm.verify(System.getenv(), System.err)) {
-            System.exit(1);
+            try {
+                if (showsRefusalPage(arguments, System.getProperty("jpackage.app-path"))) {
+                    // started from the desktop, where nobody sees standard error: say it in the browser (names only)
+                    WeakenedJvmPage.show(HardenedJvm.weakenings(), JvmOptions.setVariables(System.getenv()));
+                }
+            } catch (RuntimeException e) {
+                // the page is only a help (an invalid java.io.tmpdir, say); the reason is on standard error
+            } finally {
+                System.exit(1);
+            }
             return;
         }
         // Before any input is read or any key exists: no core dump of this process (a failure stops nothing)
@@ -168,6 +180,30 @@ public final class Main {
             System.err.println(coreDumps.warning());
         }
         System.exit(run(arguments));
+    }
+
+    /** The name of the packaged app's own launcher (without {@code .exe}), the one the desktop starts. */
+    static final String APP_LAUNCHER = "Hatchlock";
+
+    /**
+     * Whether a start that a weakened JVM refuses also shows why in the browser ({@link WeakenedJvmPage}): only the
+     * browser app started by the packaged app's own launcher (macOS Finder or Dock, the Windows Start menu, a Linux
+     * desktop entry; started without a console, so nobody would see standard error), never {@code hatch} or the jar,
+     * whose message on standard error is seen, and not with {@code --no-browser}.
+     *
+     * @param appPath the launcher that started this JVM ({@code jpackage.app-path}, set by a jpackage launcher), null
+     *                if not packaged
+     */
+    static boolean showsRefusalPage(Arguments arguments, String appPath) {
+        if (appPath == null || !arguments.command().isEmpty() || arguments.flag("--no-browser")) {
+            return false;
+        }
+        // the last part of the path, with either separator (Windows takes both)
+        String name = appPath.substring(Math.max(appPath.lastIndexOf('/'), appPath.lastIndexOf('\\')) + 1);
+        if (name.toLowerCase(java.util.Locale.ROOT).endsWith(".exe")) {
+            name = name.substring(0, name.length() - 4);
+        }
+        return name.equalsIgnoreCase(APP_LAUNCHER);
     }
 
     /** The version of this build (from the Maven project), "unknown" outside of a build. */
@@ -313,6 +349,12 @@ public final class Main {
             System.err.println(bindRefusal.get());
             return 1;
         }
+        // IPv4-only Java, a Linux IPv6 stack without ::1, a localhost that is not the loopback addresses
+        Optional<ExplanationPage> webRefusal = WebServer.startRefusal();
+        if (webRefusal.isPresent()) {
+            webRefusal.get().show(openBrowser);
+            return 1;
+        }
         SwitchableVault vault;
         try {
             vault = new SwitchableVault(location.directory(), location.name(), new Argon2idKdf(), Randomness.drbg());
@@ -322,6 +364,9 @@ public final class Main {
         OptionalInt ran;
         try (vault) {
             ran = runWeb(vault, keyFile, openBrowser);
+        } catch (WebModeRefusedException e) { // no port free on both loopback addresses
+            e.page().show(openBrowser);
+            return 1;
         }
         if (ran.isPresent()) {
             return ran.getAsInt();
@@ -390,9 +435,9 @@ public final class Main {
     private static OptionalInt handOffToRunningInstance(VaultDirectory.Location location, boolean vaultChosen,
                                                         boolean openBrowser) {
         InstanceFile.Lookup found = InstanceFile.find(location.directory().path());
-        Optional<String> refusal = handOffRefusal(found.status());
+        Optional<ExplanationPage> refusal = ExplanationPage.forStatus(found.status());
         if (refusal.isPresent()) {
-            System.err.println(refusal.get());
+            refusal.get().show(openBrowser); // printed, and opened as a page: a start from the Dock has no terminal
             return OptionalInt.of(1);
         }
         if (found.status() != InstanceFile.Status.RUNNING) {
@@ -402,6 +447,9 @@ public final class Main {
         System.out.println("Hatchlock is already running for " + location.directory().path() + ".");
         if (running.version() != null) { // named in its answer after the proof verified: information only
             System.out.println("It is version " + running.version() + ".");
+        }
+        if (running.older()) {
+            System.out.println("An older Hatchlock is running; quit it to use this version.");
         }
         handOffNote(running.vaultName(), location, vaultChosen).ifPresent(System.out::println);
         if (openBrowser && BrowserLauncher.openAndWait(running.url())) {
@@ -414,21 +462,7 @@ public final class Main {
 
     /** Why a running instance is not used, for the statuses that end this start without a hand-off. */
     static Optional<String> handOffRefusal(InstanceFile.Status status) {
-        return switch (status) {
-            case NEWER -> Optional.of("A newer Hatchlock is running; update this one or quit the running one.");
-            case UNTRUSTED -> Optional.of("Hatchlock is running but cannot be reached safely: its instance file,"
-                    + " or the folder that holds it, is not private to you. Quit it and start again.");
-            case UNVERIFIABLE -> Optional.of("Hatchlock is running but cannot be reached safely: this start could not"
-                    + " determine your user account to check its instance file. Use its window, or quit it and start again.");
-            case ALARM -> Optional.of("Another program is listening on this app's address, or Hatchlock is overloaded."
-                    + " Nothing was opened. Try again in a moment; if it persists, quit Hatchlock and start it again.");
-            case LOCALHOST_UNEXPECTED -> Optional.of("Hatchlock is running, but \"localhost\" is not set up as expected"
-                    + " on this computer: it must resolve to 127.0.0.1 and ::1 only, the computer's own addresses. Nothing"
-                    + " was opened.");
-            case RESTART -> Optional.of("Hatchlock is running on 127.0.0.1 only, but this computer has an IPv6 loopback"
-                    + " address (::1) that another program could take. Nothing was opened; quit Hatchlock and start it again.");
-            default -> Optional.empty();
-        };
+        return ExplanationPage.forStatus(status).map(ExplanationPage::text);
     }
 
     /** The JDK's switch for exclusive port binding on Windows ({@code SO_EXCLUSIVEADDRUSE}). */
@@ -537,7 +571,7 @@ public final class Main {
                     System.err.println(VaultFormat.tooNewMessage(vault.tooNewFormat()) // the page says the same
                             + " Your other vaults can be opened in the app.");
                 }
-                System.out.println("Running on http://127.0.0.1:" + server.port() + " (only reachable from this computer).");
+                System.out.println("Running on " + server.origin() + " (only reachable from this computer).");
                 if (!openBrowser || !BrowserLauncher.open(server.launchUrl())) {
                     printAddress(server.launchUrl());
                 }

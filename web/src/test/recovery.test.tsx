@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { parseSecretFrame } from "../lib/secretFrame";
+import { keyFileBytesFromText } from "../lib/unlockFrame";
 import {
   confirmRecoveryCode,
   formError,
@@ -55,6 +56,26 @@ describe("recovery code: a new vault", () => {
     expect(code).toContain(second!);
   });
 
+  it("is created with the key file the user saved", async () => {
+    const mock = installMock({ initial: "uninitialized" });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Create vault/ });
+    await typeMasterTwice(user, "Master passphrase", "Repeat master passphrase", NEW_MASTER);
+    await user.click(screen.getByRole("button", { name: /Add a key file/ }));
+    await user.click(screen.getByRole("button", { name: "Create key file" }));
+    const shown = (await screen.findByLabelText("Key text")).textContent!;
+    await user.click(screen.getByRole("checkbox", { name: "I have saved the key file" }));
+    await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
+    await confirmRecoveryCode(user);
+    await waitForVault();
+    const calls = mock.callsTo("POST", "/api/vault");
+    expect(calls).toHaveLength(1);
+    const [keyFile, master] = parseSecretFrame(calls[0]!.body, 4);
+    expect(keyFile).toEqual(keyFileBytesFromText(shown));
+    expect(text(master!)).toBe(NEW_MASTER);
+  });
+
   it("goes back to the master passphrase without creating anything", async () => {
     const mock = installMock({ initial: "uninitialized" });
     const user = userEvent.setup();
@@ -66,6 +87,34 @@ describe("recovery code: a new vault", () => {
     await screen.findByRole("heading", { name: /Create vault/ });
     expect(mock.callsTo("POST", "/api/vault")).toHaveLength(0);
     expect(mock.server.dir.current.state).toBe("UNINITIALIZED");
+  });
+
+  it("keeps the saved key file on Back, and drops it for another new vault", async () => {
+    const mock = installMock({ initial: "uninitialized" });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Create vault/ });
+    await typeMasterTwice(user, "Master passphrase", "Repeat master passphrase", NEW_MASTER);
+    await user.click(screen.getByRole("button", { name: /Add a key file/ }));
+    await user.click(screen.getByRole("button", { name: "Create key file" }));
+    const saved = (await screen.findByLabelText("Key text")).textContent;
+    await user.click(screen.getByRole("checkbox", { name: "I have saved the key file" }));
+    await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
+    await user.click(await screen.findByRole("button", { name: "Back" }));
+    expect((await screen.findByLabelText("Key text")).textContent).toBe(saved);
+    expect(screen.getByText(/You already saved this key file as/)).toBeTruthy();
+    expect(mock.callsTo("POST", "/api/keyfile/new")).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: /Switch vault/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "New vault…" }));
+    const dialog = await screen.findByRole("dialog", { name: "New vault" });
+    await user.type(within(dialog).getByRole("textbox"), "second");
+    await user.click(within(dialog).getAllByRole("button").at(-1)!);
+    await screen.findByRole("heading", { name: /Create vault.*second/ });
+    expect(screen.queryByLabelText("Key text")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Add a key file/ }));
+    await user.click(screen.getByRole("button", { name: "Create key file" }));
+    expect((await screen.findByLabelText("Key text")).textContent).not.toBe(saved);
   });
 });
 
@@ -226,6 +275,7 @@ describe("recovery code: the Security dialog", () => {
     await waitFor(() => expect(formError()).toBe("The master passphrase is wrong."));
     await user.type(within(recovery).getByLabelText("Current master passphrase"), SAMPLE_MASTER);
     await user.click(within(recovery).getByRole("button", { name: "Show the new code" }));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/slots/recovery/new")).toHaveLength(2)); // the refused one before
     const reEntry = parseSecretFrame(mock.callsTo("POST", "/api/slots/recovery/new").at(-1)!.body, 3).map(text);
     expect(reEntry).toEqual(["\u0001", "", SAMPLE_MASTER]);
     expect(mock.server.dir.current.currentRecoveryCode()).toBe(old); // not until confirmed

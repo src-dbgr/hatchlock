@@ -261,8 +261,9 @@ describe("undo of a move to the trash (F7)", () => {
 
       // restored meanwhile elsewhere: a neutral message, the list is read again
       await user.click(screen.getAllByRole("button", { name: /Delete/ }).find((b) => b.closest(`#entry-${mock.server.dir.current.idOf("Visa")}`))!);
+      const undo = await screen.findByRole("button", { name: "Undo" }); // the entry is in the trash now
       mock.server.dir.current.restore(mock.server.dir.current.idOf("Visa"));
-      await user.click(await screen.findByRole("button", { name: "Undo" }));
+      await user.click(undo);
       await waitFor(() => expect(toasts()).toContain("Visa is not in the trash."));
       expect(await screen.findByText("Visa", { selector: ".entry-site" })).toBeTruthy();
       expect(document.querySelector(".toast-error")).toBeNull();

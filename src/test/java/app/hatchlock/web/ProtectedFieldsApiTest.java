@@ -120,7 +120,7 @@ class ProtectedFieldsApiTest {
             vaults.unlockVault(master);
         }
         server = WebServer.start(vaults, new SecureRandom(), 60, "/web-test", null, NO_BUDGET, nanos::get, millis::get);
-        base = "http://127.0.0.1:" + server.port();
+        base = "http://localhost:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
     }
 

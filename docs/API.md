@@ -1,31 +1,64 @@
 # Local HTTP API (v1)
 
-The backend listens on `127.0.0.1` only, on a random port. It serves the
-frontend (static files) and this JSON API under `/api`.
+The backend is served at `http://localhost:<port>`, on a random port. It
+listens on both loopback addresses, `127.0.0.1:<port>` and `[::1]:<port>` (on
+Linux without any IPv6 stack on `127.0.0.1` only), never on any other address.
+It serves the frontend (static files) and this JSON API under `/api`.
 
 ## Security rules (enforced by the server)
 
 - **Session token.** On start the server opens
-  `http://127.0.0.1:<port>/#token=<token>`, where `<token>` is 43 base64url
+  `http://localhost:<port>/#token=<token>`, where `<token>` is 43 base64url
   characters (256 random bits). The frontend:
   - reads the token from `location.hash`,
   - keeps it in `sessionStorage` under `hatch-token`,
   - removes it from the address bar with
     `history.replaceState(null, "", location.pathname)`,
-  - sends `Authorization: Bearer <token>` with **every** `/api` request.
+  - sends `Authorization: Bearer <token>` with **every** `/api` request,
+  - before it does, has the server prove that it knows the token, without
+    sending it (`GET /api/proof`, below): before every request with a body
+    (where secrets travel) and every other request but a `GET` with a fresh
+    nonce; a `GET` may rely on a proof verified less than a second earlier; and again whenever
+    the tab becomes visible, is restored or gets the focus. Whoever answers is
+    not proven yet, so of an answer without a valid proof only the status is
+    used, never a text or a `reason`. A wrong or missing proof, or any status
+    but `200`, `429` and `503`, sends nothing: the tab forgets the token, shows
+    "Hatchlock has stopped" and after a few seconds leaves for `about:blank`
+    with `location.replace`. After a `429` it asks three more times within two
+    seconds, then says that nothing was sent; a `503` counts as below; no
+    proof within 10 seconds counts as no answer,
+  - after a request that got no answer at all, asks once more after five
+    seconds (`GET /api/state`, with its proof); if that gets no answer either,
+    it removes the token from `sessionStorage` and shows a static "Hatchlock
+    has stopped" message, with no further request and no automatic reload; a
+    wrong proof or a `503` on that retry counts as anywhere else,
+  - after `POST /api/quit`, and after a `503` (the app is shutting down),
+    shows a message for a few seconds and then leaves for `about:blank` with
+    `location.replace`.
 
-  Requests without a valid token get `403` (except `POST /api/instance`, below).
+  Requests without a valid token get `403` (except `GET /api/proof` and
+  `POST /api/instance`, below).
 - **Requests without a valid token are cheap and rate limited.** A rejected
   request (`403`) is answered with a constant body and `Connection: close`;
-  its body is never read. Requests without a valid token have two budgets of
-  64 at once and 16 per second each: one for rejected requests, one for static
-  files and `POST /api/instance`, so a flood of wrong tokens never blocks a
+  its body is never read. Requests without a valid token have three budgets:
+  64 at once and 16 per second for rejected requests, the same for static
+  files and `POST /api/instance`, and 64 at once and 32 per second for
+  `GET /api/proof` with a well-formed nonce. A request to `/api/proof` with
+  another method or without such a nonce, which is all that another website can
+  send there, counts as rejected. So a flood of wrong tokens or of requests from
+  a website never blocks an open tab, and a flood of wrong tokens never blocks a
   page load or a second start. Beyond its budget a request gets `429` without
   a body, with `Connection: close` and without any work. Requests with the
-  token are never limited.
-- **Host and Origin.** `Host` must be `127.0.0.1:<port>`; this blocks DNS
-  rebinding. If `Origin` is present it must be `http://127.0.0.1:<port>`.
-  Other requests get `403`.
+  token are never limited themselves, but the frontend asks for a proof before
+  them: a local process that floods `GET /api/proof` with well-formed nonces can
+  keep an open tab from sending anything while it does (availability only).
+- **Host and Origin.** `Host` must be exactly `localhost:<port>`; this blocks
+  DNS rebinding. If `Origin` is present it must be exactly
+  `http://localhost:<port>`. Comparisons are exact (no case folding, no trailing
+  dot): `127.0.0.1:<port>`, `[::1]:<port>`, `LOCALHOST:<port>`, `localhost.:<port>`,
+  `localhost` without the port and any other name (`evil.localhost` included)
+  get `403`. The only exception is `POST /api/instance` (below);
+  `GET /api/proof` follows these rules but needs no token.
 - **No CORS.** The server never sends CORS headers. `OPTIONS` returns `403`.
 - **Body limit.** Request bodies are limited to 64 KiB; larger bodies get
   `413`. Only the import of a file accepts more (`POST /api/import/csv`: 5 MiB of CSV or JSON,
@@ -50,8 +83,8 @@ frontend (static files) and this JSON API under `/api`.
   `application/octet-stream`. Anything else
   gets `415`.
 - **Slow clients.** A request whose line and headers are not complete within
-  10 s is disconnected. At most 32 connections and 50 headers per request are
-  allowed.
+  10 s is disconnected. At most 32 connections per listening address (64 in
+  all) and 50 headers per request are allowed.
 - **Headers on every response:**
   - `Cache-Control: no-store`
   - `X-Content-Type-Options: nosniff`
@@ -95,14 +128,19 @@ frontend (static files) and this JSON API under `/api`.
   start a second one. Content, one `key=value` per line:
 
   ```
-  proto=1
+  proto=2
   port=<port>
   token=<token>
+  hosts=127.0.0.1,::1
   folder=<base64url of the UTF-8 bytes of the vault directory's real path>
   ```
 
   Readers ignore keys they do not know. `proto` names the hand-off protocol;
-  `1` is the one below (`127.0.0.1`, `HMAC-SHA-256(token, nonce)`). A second
+  `2` is challenge v2 (below) on every address of `hosts`, which is
+  `127.0.0.1,::1`, or `127.0.0.1` on Linux without any IPv6 stack. A second
+  start also hands off to older instances that wrote `proto=1` (`127.0.0.1`
+  only, `HMAC-SHA-256(token, nonce)`): it opens their own page on
+  `http://127.0.0.1:<port>` and says that an older version runs. A second
   start of the app (web mode) hands off only if
   1. it finds a live file: the local file if its `<id>.lock` is held (after a
      crash the OS has released it: whatever listens on the old port now gets
@@ -114,8 +152,10 @@ frontend (static files) and this JSON API under `/api`.
      with "cannot be reached safely",
   3. its `proto` is known (otherwise: "A newer Hatchlock is running", and
      nothing is sent to the port), and
-  4. the server on that port answers the challenge `POST /api/instance`
-     (below) correctly. The second start never sends the token at all.
+  4. the server answers the challenge `POST /api/instance` (below) correctly on
+     every address of `hosts`, all answers name the same vault, and `localhost`
+     resolves to `127.0.0.1` and `::1` only. The second start never sends the
+     token at all.
 
   The same answer names the open vault (printed only if it is a valid vault
   name). The second start then opens the browser at that instance instead of
@@ -315,6 +355,7 @@ below are all the server sends (a test checks this list against the server and t
 | `OTP_PERIOD` | 400 | `min`, `max` | a period out of range |
 | `OTP_TOO_LONG` | 400 | `max` (bytes) | the URI is too long |
 | `OTP_VENDOR` | 400 |  | a vendor-specific code (the `encoder` parameter, e.g. Steam) |
+| `PASSPHRASE_BREACHED` | 400 | `count` | a new master or export passphrase is in the Pwned Passwords file the request names (`X-Breach-File`, see "Leak check of a new passphrase"); nothing changed |
 | `PASSWORD_EMPTY` | 400 |  | an empty password |
 | `PASSWORD_INVALID_CHARACTER` | 400 |  | a password with an invalid character |
 | `PASSWORD_TOO_LONG` | 400 | `max` | a password longer than a saved one may be |
@@ -578,31 +619,79 @@ compares its data key with the one it holds, in constant time: `401 WRONG_MASTER
 depends on the kind). The recovery code is never a re-entry: there is no kind for it, and a
 recovery code typed where the master is expected is just a wrong master.
 
+### Leak check of a new passphrase
+
+The requests that set a new master passphrase (`POST /api/vault`, `POST /api/recover/finish`,
+`PUT /api/vault/master`, `POST /api/vault/rekey/new`, `POST /api/vault/rekey`) or an export passphrase
+(`POST /api/export/age`, `/json-age`, `/selected`) take an optional request header:
+
+- `X-Breach-File` – the path of a downloaded Pwned Passwords file on this computer (SHA-1, ordered by hash,
+  as for `POST /api/health`), percent-encoded UTF-8 (`encodeURIComponent`). The web app sends the file that
+  *Check passwords* remembers.
+
+The server looks the new passphrase up in that file (`health/BreachList`: its UTF-8, as the key derivation
+receives it, never a string; nothing over the network), after the length rule and before anything else is
+done. Found: `400 PASSPHRASE_BREACHED` with `count`, the times it was seen; nothing changed. The answer to an
+accepted request says what happened:
+
+- `X-Breach-Check: checked` – the file was searched and the passphrase is not in it;
+- `X-Breach-Check: skipped` with `X-Breach-Check-Problem` (a `problem` of `BREACH_FILE_INVALID`: `notAFile`,
+  `ntlm`, `format`, `path`, `unreadable`) – the file could not be used; this never blocks the request.
+
+Without the header nothing is checked and neither header is answered; nor when the new master is the current one
+(`PUT /api/vault/master` changing only the key file; a re-key answers `400 SAME_MASTER` first). A network path
+(`\\host\share\…`, `//host/…`) is never opened: it counts as `path`, as in `POST /api/health`. The header lets
+a holder of the session token have the server open a local path and say whether it is a Pwned Passwords file:
+the same as `POST /api/health` already does, nothing more.
+
 ## Endpoints
 
+### `GET /api/proof` – page proof (no session token)
+Used by the frontend before it sends its token or a secret (see "Session
+token" above), so that a program that took the app's address after the app
+stopped receives neither. Header `X-Hatchlock-Proof-Nonce: <nonce>`, 43
+base64url characters (32 random bytes from `crypto.getRandomValues`); no
+body, no `Authorization`. `Host` and `Origin` as for every request
+(`localhost:<port>`, and no `Origin` or exactly `http://localhost:<port>`).
+→ `200 {"proof": "<proof>"}`, where `<proof>` =
+`base64url(HMAC-SHA-256(key = token, message = "hatchlock page proof" || 0x00
+|| nonce || 0x00 || origin))` without padding, all as ASCII, and `origin` is
+`http://localhost:<port>`. The frontend checks it with WebCrypto and the token
+it holds. The label starts every message with a character no nonce contains
+(a space), so no answer of this endpoint is an answer of `POST /api/instance`
+or the other way round. Known answer (`PageProofTest`,
+`web/src/lib/instanceProof.test.ts`): token `L`×43, nonce `n`×43, origin
+`http://localhost:50123` → `Uu-71ki6BrMFy4F17iZg-LqcPWuFhHqMS8ilVgUEIYI`.
+· `400` missing or malformed nonce · `405` other methods (both `429` beyond
+the budget of rejected requests) · `429` beyond its own budget · `503` while the app
+shuts down. Does not count as activity for the auto-lock.
+
 ### `POST /api/instance` – instance challenge (no session token)
-Used by a second start of the app, not by the frontend. Header
-`X-Spm-Nonce: <nonce>` (the header name is a protocol identifier from the original
-name and never changes), where `<nonce>` is 43 base64url characters (32
-random bytes); no body. Host and Origin rules apply as everywhere.
-→ `200 {"proof": "<proof>", "vault": "<name>"}`, where `<proof>` =
-`base64url(HMAC-SHA-256(key = token, message = nonce))` without padding (token
-and nonce taken as their ASCII characters) and `vault` is the vault that is
-currently open, as `vault.name` of `GET /api/state`.
+Used by a second start of the app, not by the frontend. Sent to each address
+the instance file lists, `http://127.0.0.1:<port>` and `http://[::1]:<port>`.
+Header `X-Spm-Nonce: <nonce>` (the header name is a protocol identifier from the
+original name and never changes), where `<nonce>` is 43 base64url characters
+(32 random bytes); no body. `Host` must be exactly the IP literal of the
+listener that receives the request, `127.0.0.1:<port>` on the IPv4 listener,
+`[::1]:<port>` on the IPv6 listener (what `java.net.http` sends for those
+addresses; `localhost:<port>` and the other listener's literal get `403`), and
+the request must carry **no** `Origin`, so no web page can call it.
+→ `200 {"proof": "<proof>", "vault": "<name>", "version": "<version>"}`, where
+`<proof>` = `base64url(HMAC-SHA-256(key = token, message = nonce || 0x00 || A))`
+without padding (**challenge v2**; token, nonce and `A` taken as ASCII), and `A`
+is the fixed text of the listener that answers: `127.0.0.1:<port>` or
+`[::1]:<port>`, the port in decimal without leading zeros. `A` comes from the
+listener that accepted the connection, never from `Host`. Known-answer vectors:
+`src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt` (frozen).
+`vault` is the vault that is currently open, as `vault.name` of
+`GET /api/state`; `version` is information only, shown after the proof
+verified. Any local user can call it and learn both.
 · `400` missing or malformed nonce · `405` other methods. Does not count as
 activity for the auto-lock.
 
-**Challenge v2** (frozen; answered by instances on `http://localhost`, which
-write `proto=2` into their instance file, from a later version on; starters
-from version 1.5 on check it): the same request, sent to each address the
-instance file lists, `http://127.0.0.1:<port>` and `http://[::1]:<port>`. The
-answer is `200 {"proof": "<proof>", "vault": "<name>", "version": "<version>"}`
-with `<proof>` = `base64url(HMAC-SHA-256(key = token, message = nonce || 0x00
-|| A))` without padding, token, nonce and `A` taken as ASCII, where `A` is the
-fixed text of the listener that answers: `127.0.0.1:<port>` or
-`[::1]:<port>`, the port in decimal without leading zeros. Known-answer
-vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
-`version` is information only, shown after the proof verified.
+Older versions (instance file `proto=1`) listen on `127.0.0.1` only, accept
+`Host: 127.0.0.1:<port>` and answer `{"proof", "vault"}` with
+`<proof>` = `base64url(HMAC-SHA-256(key = token, message = nonce))`.
 
 ### `GET /api/state`
 ```json
@@ -709,12 +798,15 @@ frontend shows it and asks for the two groups it names. Body: secret frame
 passphrase, (3) and (4) the two groups of the offered code as typed (case, spaces, hyphens and
 the aliases O → 0, I/L → 1 do not matter). The frontend asks for the passphrase twice and
 compares the two locally, and refuses a passphrase that its strength estimate rates *Too weak*,
-fewer than about 10^8 guesses (DESIGN.md §6.2) – a rule of the frontend, not of the server. If
+fewer than about 10^8 guesses (DESIGN.md §6.2) – a rule of the frontend, not of the server. With
+`X-Breach-File` the server refuses a passphrase found in that Pwned Passwords file ("Leak check of
+a new passphrase"). If
 the user chose a key file, the frontend gets it from `POST /api/keyfile/new` first and lets the
 user save it.
 → `204` (vault created and unlocked) · `400` too short / invalid key file ·
 `400 RECOVERY_CODE_CONFIRMATION` (the groups do not match; the code stays offered) ·
-`409 RECOVERY_CODE_EXPIRED` (no code offered, or the vault was locked since) · `409` exists.
+`409 RECOVERY_CODE_EXPIRED` (no code offered, or the vault was locked since) · `409` exists ·
+`400 PASSPHRASE_BREACHED` (with `X-Breach-File`, see "Leak check of a new passphrase").
 Two Argon2id runs (master and recovery code), about 3 s.
 
 ### Recovery code
@@ -763,7 +855,8 @@ text, (3) the new master passphrase – then (4) and (5) the two groups of the n
 transaction removes the old master and recovery slots and writes the new ones; then the vault is
 `UNLOCKED`. No password changes. On a key-file vault the frontend keeps the key file (the user
 chooses it) unless the user explicitly removes it.
-→ `204` · `400` too short / `RECOVERY_CODE_CONFIRMATION` (nothing written, still `RECOVERING`) ·
+→ `204` · `400` too short / `PASSPHRASE_BREACHED` ("Leak check of a new passphrase") /
+`RECOVERY_CODE_CONFIRMATION` (nothing written, still `RECOVERING`) ·
 `409 RECOVERY_CODE_EXPIRED`. Cancelling is `POST /api/lock`: nothing changed, the old code and
 master still work.
 
@@ -852,8 +945,9 @@ passphrase"), puts it into both passphrase fields, shows it in plain text with
 a note to write it down (hidden again with the field's eye button, never in a
 live region), and drops every other reference. There is no
 endpoint that rates a passphrase: the strength estimate of a typed passphrase
-runs in the browser (DESIGN.md §6.2); the server only enforces
-`minMasterLength`.
+runs in the browser (DESIGN.md §6.2); the server enforces
+`minMasterLength` and, with `X-Breach-File`, refuses a passphrase found in that Pwned Passwords
+file ("Leak check of a new passphrase"); it does not rate strength.
 
 ### `PUT /api/vault/master` – a new master slot: master passphrase and key file
 Vault must be unlocked and writable. Replaces `POST /api/vault/master`, `PUT /api/vault/keyfile`
@@ -884,7 +978,8 @@ uses) and the key file stays the same, nothing would change: `400 SAME_MASTER` (
 passphrase is the same as the current one."), before any Argon2id run, whether or not the
 re-entry is right. Then the re-entry is checked (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`,
 `400 KEY_FILE_REQUIRED`). Choice 1 without a key file, a key file with choice 0 or 2, choice 2
-without `--keyfile`, or another choice byte: `400`. **No password changes**: the data key stays
+without `--keyfile`, or another choice byte: `400`. A new master is checked against the file of
+`X-Breach-File` before the re-entry ("Leak check of a new passphrase"). **No password changes**: the data key stays
 the same, only the master slot is new (one transaction). → `204` · `409 VAULT_READ_ONLY` ·
 `423` locked. Takes about 3 s (two Argon2id runs; one when only the key file changes). The
 command line (`hatch master`, `hatch keyfile on|off`) does the same.
@@ -905,7 +1000,8 @@ Vault must be unlocked and writable. Body: secret frame with seven fields:
 7. consent, one byte: `0x01` the vault's passkey and device slots may be removed, `0x00` not.
 
 Checked in this order, nothing written: `minMasterLength` (`400`), the key file choice (`400`), a new master
-that is the re-entry's after NFC (`400 SAME_MASTER`, before any Argon2id run), passkey or device slots without
+that is the re-entry's after NFC (`400 SAME_MASTER`, before any Argon2id run), the leak check with
+`X-Breach-File` (`400 PASSPHRASE_BREACHED`, "Leak check of a new passphrase"), passkey or device slots without
 consent (`409 REKEY_REMOVES_SLOTS`), room in the keyring for the former data key (`409 REKEY_KEYRING_FULL`),
 then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). → `200` with a new
 recovery code exactly as `POST /api/slots/recovery/new` (the code as `text/plain`, `X-Recovery-Groups`,
@@ -1065,7 +1161,7 @@ instance has the vault open, so there is no `409`.
 
 ### `POST /api/lock` → `204`
 ### `POST /api/ping` → `204` (keep-alive; counts as activity, no body)
-### `POST /api/quit` → `204`, then the server stops. The frontend shows a "closed, you can close this tab" screen.
+### `POST /api/quit` → `204`, then the server stops. The frontend shows a "closed" screen for a few seconds, then leaves for `about:blank`.
 
 ### `GET /api/entries` → `200 [Entry, …]` sorted by site, then username
 
@@ -1352,10 +1448,11 @@ passphrase (UTF-8, at least 12 characters, not normalised). → `200`,
 `application/octet-stream`: an age v1 file (https://age-encryption.org/v1)
 with one scrypt stanza, work factor 2^20 (`age -d` opens it).
 · `400` export passphrase empty or shorter than 12 characters (checked before
-the master) · `401 WRONG_MASTER` · `423` locked. Takes about 3 s (Argon2id,
+the master) · `400 PASSPHRASE_BREACHED` (with `X-Breach-File`, "Leak check of a new
+passphrase", also before the master) · `401 WRONG_MASTER` · `423` locked. Takes about 3 s (Argon2id,
 then scrypt). The frontend asks for the export passphrase twice and applies the
 strength rule of a new master passphrase (DESIGN.md §6.2), and recommends a
-passphrase other than the master; the server enforces only the length.
+passphrase other than the master; the server enforces the length and, with a file, the leak check.
 
 #### `POST /api/export/json-age` – complete, encrypted (recommended)
 As `POST /api/export/age` (same frame, checks and errors), with the complete JSON and the attachments inside the
