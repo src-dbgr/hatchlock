@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { parseSecretFrame } from "../lib/secretFrame";
+import { keyFileBytesFromText } from "../lib/unlockFrame";
 import {
   confirmRecoveryCode,
   formError,
@@ -53,6 +54,26 @@ describe("recovery code: a new vault", () => {
     expect([keyFile, master]).toEqual(["", NEW_MASTER]);
     expect(code).toContain(first!);
     expect(code).toContain(second!);
+  });
+
+  it("is created with the key file the user saved", async () => {
+    const mock = installMock({ initial: "uninitialized" });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Create vault/ });
+    await typeMasterTwice(user, "Master passphrase", "Repeat master passphrase", NEW_MASTER);
+    await user.click(screen.getByRole("button", { name: /Add a key file/ }));
+    await user.click(screen.getByRole("button", { name: "Create key file" }));
+    const shown = (await screen.findByLabelText("Key text")).textContent!;
+    await user.click(screen.getByRole("checkbox", { name: "I have saved the key file" }));
+    await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
+    await confirmRecoveryCode(user);
+    await waitForVault();
+    const calls = mock.callsTo("POST", "/api/vault");
+    expect(calls).toHaveLength(1);
+    const [keyFile, master] = parseSecretFrame(calls[0]!.body, 4);
+    expect(keyFile).toEqual(keyFileBytesFromText(shown));
+    expect(text(master!)).toBe(NEW_MASTER);
   });
 
   it("goes back to the master passphrase without creating anything", async () => {
