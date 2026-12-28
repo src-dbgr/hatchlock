@@ -38,6 +38,28 @@ public final class BreachList implements Closeable {
     }
 
     /**
+     * The path of a Pwned Passwords file as the user typed it, on this computer only. A network path (Windows UNC
+     * {@code \\host\share\...} or {@code //host/...}) is refused: opening it would contact that host (on
+     * Windows with the user's NTLM credentials) and can hang on an unreachable share.
+     *
+     * @throws app.hatchlock.message.InvalidInputException {@code BREACH_FILE_INVALID} with problem {@code path}
+     */
+    public static Path localPath(String typed) {
+        String text = typed.strip();
+        boolean network = text.startsWith("\\\\") || text.startsWith("//") || text.startsWith("\\/") || text.startsWith("/\\");
+        if (!network && !text.isEmpty()) {
+            try {
+                return Path.of(text);
+            } catch (java.nio.file.InvalidPathException e) {
+                // below
+            }
+        }
+        throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.BREACH_FILE_INVALID,
+                (network ? "Not a path on this computer: " : "Not a valid path: ") + text,
+                java.util.Map.of("problem", "path", "file", text));
+    }
+
+    /**
      * Opens the file and checks that its first line looks like the SHA-1 version.
      *
      * @throws IllegalArgumentException if it is not a regular file or not in that format (the NTLM version

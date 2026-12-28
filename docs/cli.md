@@ -38,6 +38,7 @@ hatch import bitwarden_export.json --dry-run   # preview an import (JSON, CSV, e
 hatch export backup.json.age                # all entries, complete, encrypted with a passphrase you choose
 hatch export shared.json.age --select github   # only these entries, to give them to someone (also --tag, --favorites)
 hatch master                                # change the master passphrase
+hatch master --breached pwnedpasswords.txt  # ... and refuse one found in leaks (also init, recover, rekey, export)
 hatch recover                               # forgot the master: new master and new code with the recovery code
 hatch recovery-code new                     # a new recovery code (the old one works until you confirm it)
 hatch slots                                 # the ways in: master, recovery code, devices with Touch ID or Face ID

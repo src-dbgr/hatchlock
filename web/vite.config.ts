@@ -20,7 +20,7 @@ export default defineConfig({
     // catalog and zxcvbn run only when they are needed.
     rolldownOptions: { output: { codeSplitting: false } },
     // The zxcvbn dictionaries (src/lib/strength.ts) are large on purpose.
-    chunkSizeWarningLimit: 3000,
+    chunkSizeWarningLimit: 4000,
   },
   server: {
     host: "127.0.0.1",
