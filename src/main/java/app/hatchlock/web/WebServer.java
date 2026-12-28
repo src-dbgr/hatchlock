@@ -32,11 +32,11 @@ import java.util.function.Predicate;
  *       budget.</li>
  *   <li><b>Guard:</b> every request passes {@link RequestGuard} first.</li>
  *   <li><b>Rate limit:</b> requests without a valid session token pass a {@link RateLimiter}:
- *       rejected ones one bucket, static files and the instance challenge another, the page proof
- *       a third, so a flood of rejected requests never blocks a page load, a second start or an
- *       open tab. Beyond the rate a
- *       request gets {@code 429} without any work. Rejected requests are answered without
- *       reading their body.</li>
+ *       rejected ones (and malformed page proof requests) one bucket, static files and the
+ *       instance challenge another, the page proof a third, so a flood of rejected requests never
+ *       blocks a page load, a second start or an open tab. Beyond the rate a request gets
+ *       {@code 429} without any work. Rejected requests are answered without reading their
+ *       body.</li>
  *   <li><b>Auto-lock:</b> the vault locks itself after a period without API requests, and
  *       after the computer slept: idle time counts on the wall clock as well, and a jump of
  *       the wall clock between two observations ({@link #TIME_JUMP_MILLIS}) locks at once
@@ -73,7 +73,7 @@ public final class WebServer implements AutoCloseable {
     static final double MEMORY_BUDGET = 0.85;
     static final String STATIC_ROOT = "/web";
     /**
-     * Each of the two buckets for requests without a valid token (rejected ones; static files
+     * Each of these two buckets for requests without a valid token (rejected ones; static files
      * and the instance challenge): burst (a page load fetches about ten files) and rate per second.
      */
     static final int UNAUTHENTICATED_BURST = 64;
@@ -131,11 +131,11 @@ public final class WebServer implements AutoCloseable {
     private final AtomicLong jumpsSeen = new AtomicLong();
     private final Object jumpLock = new Object();
     private long jumpsHandled;
-    /** Requests the guard rejects. */
+    /** Requests the guard rejects, and malformed page proof requests. */
     private final RateLimiter rejected;
     /** Static files and the instance challenge: never drained by rejected requests. */
     private final RateLimiter publicRequests;
-    /** The page proof: never drained by rejected requests or page loads. */
+    /** Well-formed page proof requests: never drained by malformed or rejected ones or page loads. */
     private final RateLimiter proofRequests;
     private final CountDownLatch stopped = new CountDownLatch(1);
     /** Set by the first check that finds the budget exceeded: only that one stops the server. */
@@ -420,8 +420,7 @@ public final class WebServer implements AutoCloseable {
                 }
                 return;
             }
-            RateLimiter bucket = RequestGuard.PROOF_PATH.equals(path) ? proofRequests : publicRequests;
-            if (verdict == RequestGuard.Verdict.PUBLIC && !bucket.tryAcquire()) {
+            if (verdict == RequestGuard.Verdict.PUBLIC && !bucketFor(exchange, path).tryAcquire()) {
                 Http.tooManyRequests(exchange);
                 return;
             }
@@ -431,6 +430,24 @@ public final class WebServer implements AutoCloseable {
             // is ever freed. Stop before the next operation could run out of memory.
             stopIfMemoryBudgetExceeded();
         }
+    }
+
+    /**
+     * The bucket a request without a token is charged to. A page proof request with another method or
+     * without a well-formed nonce counts as rejected: any website can send one (a GET without
+     * {@code Origin}), but not the nonce header, so it cannot use up the budget the open tab depends on.
+     */
+    private RateLimiter bucketFor(HttpExchange exchange, String path) {
+        if (!RequestGuard.PROOF_PATH.equals(path)) {
+            return publicRequests;
+        }
+        return exchange.getRequestMethod().equals("GET") && pageProofNonce(exchange) != null ? proofRequests : rejected;
+    }
+
+    /** The nonce of a page proof request, or null if it is missing or malformed. */
+    private static String pageProofNonce(HttpExchange exchange) {
+        String nonce = exchange.getRequestHeaders().getFirst(PROOF_NONCE_HEADER);
+        return nonce != null && SessionToken.FORMAT.matcher(nonce).matches() ? nonce : null;
     }
 
     private void dispatch(HttpExchange exchange, String path, RequestGuard.Verdict verdict, String listener)
@@ -511,8 +528,8 @@ public final class WebServer implements AutoCloseable {
             Http.sendError(exchange, 405, "Method not allowed");
             return;
         }
-        String nonce = exchange.getRequestHeaders().getFirst(PROOF_NONCE_HEADER);
-        if (nonce == null || !SessionToken.FORMAT.matcher(nonce).matches()) {
+        String nonce = pageProofNonce(exchange);
+        if (nonce == null) {
             Http.sendError(exchange, 400, "Invalid nonce");
             return;
         }

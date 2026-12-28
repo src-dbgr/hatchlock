@@ -28,6 +28,7 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.junit.jupiter.api.Assertions.*;
@@ -326,6 +327,45 @@ class LocalhostServerTest {
                 .startsWith("HTTP/1.1 400"), "a nonce of the wrong form");
         assertTrue(raw("127.0.0.1", port, "GET /api/proof HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n" + nonceLine
                 + "Connection: close\r\n\r\n").startsWith("HTTP/1.1 403"), "only on the name localhost");
+    }
+
+    /**
+     * What any website can send without a preflight (a GET without the nonce header, a POST) must not use
+     * up the page proof's budget, which every request of an open tab depends on, Lock and Quit included:
+     * it counts as a rejected request. Well-formed proof requests still have their own limit.
+     */
+    @Test
+    void malformedProofRequestsDoNotUseUpTheProofBudget() throws Exception {
+        AtomicLong clock = new AtomicLong(); // frozen: no bucket refills
+        WebServer server = WebServer.start(new InMemoryVault(), new SecureRandom(), 600, "/web-test", null, () -> false, clock::get);
+        closing.add(server);
+        int port = server.port();
+        String nonceLine = WebServer.PROOF_NONCE_HEADER + ": " + NONCE + "\r\n";
+        String[] malformed = {
+            pageProofRequest(port, "GET", ""),
+            pageProofRequest(port, "GET", WebServer.PROOF_NONCE_HEADER + ": short\r\n"),
+            pageProofRequest(port, "POST", nonceLine),
+        };
+        int limited = 0;
+        int requests = 2 * Math.max(WebServer.PROOF_BURST, WebServer.UNAUTHENTICATED_BURST);
+        for (int i = 0; i < requests; i++) {
+            String status = raw("127.0.0.1", port, malformed[i % malformed.length]).substring("HTTP/1.1 ".length(), "HTTP/1.1 ".length() + 3);
+            if (status.equals("429")) {
+                limited++;
+            } else {
+                assertEquals(i % malformed.length == 2 ? "405" : "400", status);
+            }
+        }
+        assertEquals(requests - WebServer.UNAUTHENTICATED_BURST, limited, "they share the budget of the rejected requests");
+
+        for (int i = 0; i < WebServer.PROOF_BURST; i++) {
+            String response = raw("127.0.0.1", port, pageProofRequest(port, "GET", nonceLine));
+            assertTrue(response.startsWith("HTTP/1.1 200"), "proof " + i + ": " + response);
+        }
+        assertTrue(raw("127.0.0.1", port, pageProofRequest(port, "GET", nonceLine)).startsWith("HTTP/1.1 429"),
+                "well-formed ones have a limit of their own");
+        assertTrue(raw("127.0.0.1", port, "GET / HTTP/1.1\r\nHost: localhost:" + port + "\r\nConnection: close\r\n\r\n")
+                .startsWith("HTTP/1.1 200"), "a page load is not affected");
     }
 
     /** The safety net of section 6.3 on this system: localhost resolves to the loopback addresses only. */
