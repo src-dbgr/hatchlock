@@ -3817,8 +3817,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             if (before == null || before.v2().rev() == entry.v2().rev() || device() == null) {
                 return entry;
             }
-            JsonValue.Obj ext = LocalMerge.extAfterEdit(entryJson(before.v2()), entry.v2().ext(), entry.v2().rev(),
-                    device());
+            JsonValue.Obj ext = LocalMerge.extAfterEdit(entryJson(before.v2()), entryJson(entry.v2()), device());
             return LoginView.view(entry.id(), entry.v2().withExt(ext));
         }
 
@@ -4765,18 +4764,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 }
             }
             long rev = (main == null ? copy.v2().rev() : main.v2().rev()) + 1;
-            JsonValue.Obj ext = EntryV2Codec.withoutSync(v2.ext());
-            if (device() != null) {
-                ext = main == null ? LocalMerge.extAfterEdit(copyJson, ext, rev, device())
-                        : LocalMerge.extAfterKeep(entryJson(main.v2()), copyJson, ext, rev, device());
-                if (main == null) { // the mark goes: the copy is an entry of its own now
-                    ext = LocalMerge.withoutCopyMark(ext);
-                }
-            }
             EntryV2 next = new EntryV2(v2.kind(), v2.title(), v2.username(), v2.urls(), v2.token(), v2.secret(),
                     v2.history(), v2.notes(), v2.fields(), attachments, v2.tags(), v2.favorite(), v2.expires(),
                     v2.reprompt() || main != null && main.v2().reprompt(), v2.trashed(), rev, main == null ? v2.created() : main.v2().created(), Instant.now(),
-                    ext, v2.crit());
+                    EntryV2Codec.withoutSync(v2.ext()), v2.crit());
+            if (device() != null) {
+                // without a main entry the mark goes: the copy is an entry of its own now
+                next = next.withExt(main == null
+                        ? LocalMerge.withoutCopyMark(LocalMerge.extAfterEdit(copyJson, entryJson(next), device()))
+                        : LocalMerge.extAfterKeep(entryJson(main.v2()), copyJson, entryJson(next), device()));
+            }
             byte[] json = EntryV2Codec.encode(next);
             change.putMergedEntry(target, json, true);
             if (main != null) {

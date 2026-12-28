@@ -486,9 +486,7 @@ public final class SyncMerge {
             base = SyncMeta.joinBases(base, v.meta().base());
             rekey = later(rekey, v.meta().rekey());
         }
-        if (vv.size() > SyncMeta.MAX_MEMBERS) {
-            throw new Refusal("vector-full");
-        }
+        requireRoom(vv);
         SyncMeta result = new SyncMeta(vv, base, EntryRefs.rev(winner.json()), winner.meta().of(), winner.meta().why(),
                 rekey);
         entries.put(id, withMeta(winner.json(), result));
@@ -497,6 +495,13 @@ public final class SyncMerge {
             if (v != winner) {
                 maker.make(id, v, "edit", shared, null);
             }
+        }
+    }
+
+    /** A vector the merge makes holds at most 32 devices (5.4): a larger one would be read as no vector. */
+    private static void requireRoom(TreeMap<String, Long> vv) {
+        if (vv.size() > SyncMeta.MAX_MEMBERS) {
+            throw new Refusal("vector-full");
         }
     }
 
@@ -600,6 +605,7 @@ public final class SyncMerge {
         if (!any) {
             return new Tomb(chosen, null);
         }
+        requireRoom(vv);
         SyncMeta own = tombstoneMeta(chosen);
         SyncMeta meta = new SyncMeta(vv, base, EntryRefs.rev(chosen), own == null ? null : own.of(),
                 own == null ? null : own.why(), rekey);
@@ -721,6 +727,7 @@ public final class SyncMerge {
                 Obj next = Json.with(Json.with(Json.with(entry, "fields", new Arr(fields)), "rev", Num.of(rev)),
                         "updated", new Str(updated));
                 SyncMeta meta = SyncMeta.read(ext(entry).get("sync")).plus(in.localDevice(), 1).withRev(rev);
+                requireRoom(new TreeMap<>(meta.vv()));
                 entries.put(e.getKey(), withMeta(next, meta));
             }
         }

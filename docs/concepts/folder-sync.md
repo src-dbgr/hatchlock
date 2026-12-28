@@ -461,6 +461,9 @@ An optional key of the entry's and the tombstone's `ext`, never named in `crit`:
   16 047 < 16 320 bytes (F7 §9.9). A join that
   would hold more than 8 bases keeps the 8 smallest as bytes: a version then dominates fewer
   others, which can only produce a spurious copy, never a lost edit (5.2).
+* **A full vector.** A vector names at most 32 devices. An edit by a further one starts a new vector for the
+  entry (docs/sync-1.md 3.2), and a purge leaves the vector as it is: valid either way, at the price of
+  a spurious copy in a later merge and of a new id for the devices whose counts it held (3.3).
 * **Older versions** keep it unchanged (F7 §12 rule 1) when they edit the entry; `rev` then moves
   past `sync.rev`, which marks the vector as stale (5.2). An older writer that counts it in its
   byte count may refuse an edit of an entry close to the limit; that is the only effect.

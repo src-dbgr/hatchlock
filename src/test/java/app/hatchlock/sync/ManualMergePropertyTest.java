@@ -369,7 +369,7 @@ class ManualMergePropertyTest {
                     Obj next = Json.with(Json.with(Json.with(e, "secret", new Str(secret)), "rev", Num.of(rev)), "updated",
                             new Str(run.time()));
                     v.entries.put(mark.of(), Json.with(next, "ext",
-                            LocalMerge.extAfterKeep(main, e, SyncMerge.ext(LocalMerge.withoutSync(next)), rev, v.device)));
+                            LocalMerge.extAfterKeep(main, e, LocalMerge.withoutSync(next), v.device)));
                     purge(run, v, id);
                     prune(v);
                     gone.add(replaced);
@@ -466,7 +466,7 @@ class ManualMergePropertyTest {
         long rev = EntryRefs.rev(before) + 1;
         next = Json.with(Json.with(next, "rev", Num.of(rev)), "updated", new Str(run.time()));
         if (withSync) {
-            next = Json.with(next, "ext", LocalMerge.extAfterEdit(before, SyncMerge.ext(next), rev, v.device));
+            next = Json.with(next, "ext", LocalMerge.extAfterEdit(before, next, v.device));
         }
         v.entries.put(id, next);
     }

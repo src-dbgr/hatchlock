@@ -86,6 +86,12 @@ without `ext.sync` (section 6.2). It is not damage and refuses nothing. The keys
   if `ext` has no `sync`, it is appended as the last member of `ext`. Every other member of `ext` keeps its
   position and its literal text (F7 §12 rule 1).
 * `ext.sync` alone is not content: writing it changes neither `rev` nor `updated` (amends F7 §9.8).
+* **A full vector:** an edit by a device that a vector of 32 members does not name writes no 33rd member,
+  which would make `ext.sync` invalid (3.1). The entry starts a new vector: `"vv":{}`, `base` =
+  `[H(the edited entry)]`, `rev` its `rev`, `copy` and `rekey` kept. A purge by such a device keeps in the
+  tombstone the entry's stored `vv` and `base` as they are. Either way a version that a full count would
+  have replaced may come back as a conflict copy; none is lost, since neither dominates a version its
+  writer had not seen, and no other version dominates the edited entry.
 * **Saturation:** every increment of a vector component (6.2, 7.4, 9.5) or of an `lww` counter (9.3)
   stops at `MAX`.
 * **Joins:** the *join* of vectors is the member-wise maximum (absent members count 0). The join of bases
@@ -185,7 +191,7 @@ The merge is refused, and nothing is written, with the first reason that applies
 |---|---|
 | `damaged-state` | the live vault's state key `sync` breaks the form of 8.1 (checked before materialisation) |
 | `removed-slots-full` | the materialised live vault records more than 64 removed slot ids (a writer without sync removed slots, 10.1) |
-| `vector-full` | a join of vectors in 6.4 has more than 32 members |
+| `vector-full` | a vector of the result has more than 32 members: a join in 6.4 or 7.1, or the count of 9.5 |
 | `keyring-conflict` | two inputs hold one `(salt, m, t, p)` with different keys (9.6) |
 | `keyring-full` | the resulting keyring has more than 160 keys |
 | `attachment-limit` | the sum of `size` over the resulting attachment headers exceeds 33 554 432 (F7 §14.1) |

@@ -41,27 +41,43 @@ public final class LocalMerge {
     }
 
     /**
-     * The {@code ext} of an edited entry: {@code newExt} with {@code sync} set to the stored version's
+     * The {@code ext} of an edited entry: that of {@code edited} with {@code sync} set to the stored version's
      * effective vector (an older writer's edits counted to this device) plus one edit of this device, and
      * {@code rev} the new revision (concept 4.1). In place if {@code sync} exists, else appended.
      *
      * @param stored the entry JSON as stored before the edit
-     * @param newExt the {@code ext} of the entry as edited
-     * @param newRev the {@code rev} of the entry as edited
+     * @param edited the entry JSON after the edit, with its new {@code rev}; its {@code ext.sync} is not looked at
      * @param device this device's id
      */
-    public static Obj extAfterEdit(Obj stored, Obj newExt, long newRev, String device) {
-        SyncMeta meta = SyncMerge.effective(stored, device).plus(device, 1).withRev(newRev);
-        return Json.with(newExt, "sync", meta.toJson());
+    public static Obj extAfterEdit(Obj stored, Obj edited, String device) {
+        return Json.with(SyncMerge.ext(edited), "sync", counted(SyncMerge.effective(stored, device), edited, device)
+                .toJson());
+    }
+
+    /**
+     * One more edit of {@code device}. If the vector has no room for it, {@code edited} starts a vector of its own
+     * (docs/sync-1.md 3.2): it then dominates nothing and nothing dominates it, which costs a second version in a
+     * later merge, never an edit.
+     */
+    private static SyncMeta counted(SyncMeta before, Obj edited, String device) {
+        SyncMeta next = before.plus(device, 1).withRev(EntryRefs.rev(edited));
+        return next.vv().size() <= SyncMeta.MAX_MEMBERS ? next
+                : new SyncMeta(new TreeMap<>(), new TreeSet<>(List.of(contentHash(edited))), next.rev(), next.of(),
+                        next.why(), next.rekey());
     }
 
     /**
      * The {@code ext} of the tombstone of a purged entry: the entry's effective vector plus one edit of
-     * this device, {@code rev} the tombstone's (concept 5.5, "Purge after a merge").
+     * this device, {@code rev} the tombstone's (concept 5.5, "Purge after a merge"). If the vector has no room for it,
+     * the entry's stored vector as it is (docs/sync-1.md 3.2): the tombstone then deletes every version the entry had
+     * replaced, but leaves a second version of the entry itself if a merge brings it back.
      */
     public static Obj tombstoneExt(Obj stored, long tombstoneRev, String device) {
-        SyncMeta meta = SyncMerge.effective(stored, device).plus(device, 1).withRev(tombstoneRev);
-        return Json.object("sync", meta.toJson());
+        SyncMeta meta = SyncMerge.effective(stored, device).plus(device, 1);
+        if (meta.vv().size() > SyncMeta.MAX_MEMBERS) {
+            meta = SyncMeta.read(SyncMerge.ext(stored).get("sync")); // valid: it is what the effective one is from
+        }
+        return Json.object("sync", meta.withRev(tombstoneRev).toJson());
     }
 
     /** The conflict-copy mark {@code ext.sync.copy} of an entry, or null if it is none (concept 5.4). */
@@ -100,10 +116,10 @@ public final class LocalMerge {
      * then dominate edits nobody saw. Neither old version comes back all the same: the entry's vector has held the
      * losing version's since the merge that made the copy, and the copy itself is purged with a tombstone.
      */
-    public static Obj extAfterKeep(Obj main, Obj copy, Obj newExt, long newRev, String device) {
-        SyncMeta meta = SyncMerge.effective(main, device).plus(device, 1).withRev(newRev);
+    public static Obj extAfterKeep(Obj main, Obj copy, Obj kept, String device) {
+        SyncMeta meta = counted(SyncMerge.effective(main, device), kept, device);
         String rekey = SyncMerge.later(meta.rekey(), SyncMerge.effective(copy, device).rekey());
-        return Json.with(newExt, "sync", meta.withRekey(rekey).toJson());
+        return Json.with(SyncMerge.ext(kept), "sync", meta.withRekey(rekey).toJson());
     }
 
     // ------------------------------------------------------------------ the manual merge (concept 8.4)
