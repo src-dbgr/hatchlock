@@ -88,6 +88,34 @@ describe("recovery code: a new vault", () => {
     expect(mock.callsTo("POST", "/api/vault")).toHaveLength(0);
     expect(mock.server.dir.current.state).toBe("UNINITIALIZED");
   });
+
+  it("keeps the saved key file on Back, and drops it for another new vault", async () => {
+    const mock = installMock({ initial: "uninitialized" });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Create vault/ });
+    await typeMasterTwice(user, "Master passphrase", "Repeat master passphrase", NEW_MASTER);
+    await user.click(screen.getByRole("button", { name: /Add a key file/ }));
+    await user.click(screen.getByRole("button", { name: "Create key file" }));
+    const saved = (await screen.findByLabelText("Key text")).textContent;
+    await user.click(screen.getByRole("checkbox", { name: "I have saved the key file" }));
+    await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
+    await user.click(await screen.findByRole("button", { name: "Back" }));
+    expect((await screen.findByLabelText("Key text")).textContent).toBe(saved);
+    expect(screen.getByText(/You already saved this key file as/)).toBeTruthy();
+    expect(mock.callsTo("POST", "/api/keyfile/new")).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: /Switch vault/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "New vault…" }));
+    const dialog = await screen.findByRole("dialog", { name: "New vault" });
+    await user.type(within(dialog).getByRole("textbox"), "second");
+    await user.click(within(dialog).getAllByRole("button").at(-1)!);
+    await screen.findByRole("heading", { name: /Create vault.*second/ });
+    expect(screen.queryByLabelText("Key text")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Add a key file/ }));
+    await user.click(screen.getByRole("button", { name: "Create key file" }));
+    expect((await screen.findByLabelText("Key text")).textContent).not.toBe(saved);
+  });
 });
 
 describe("recovery code: the idle lock while the code is written down", () => {

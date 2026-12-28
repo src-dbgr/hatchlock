@@ -92,7 +92,7 @@ export function KeyFileSetup({ onReady, saved: savedText = null, disabled = fals
 
   return (
     <div className="keyfile-setup">
-      <p className="small">{rich("auth.keyFile.saving", { fileName: <strong className="mono">{fileName}</strong> })}</p>
+      <p className="small">{rich(first.current !== null ? "auth.keyFile.kept" : "auth.keyFile.saving", { fileName: <strong className="mono">{fileName}</strong> })}</p>
       <div className="keyfile-text">
         <code id={textId} aria-label={t("auth.keyFile.keyText")}>
           {keyText.trim()}
