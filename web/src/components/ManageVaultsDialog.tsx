@@ -74,9 +74,7 @@ export function ManageVaultsDialog({ unlocked, onClose, onMerged }: { unlocked: 
       setView({ kind: "merged", file, result });
       if (result.changed) onMerged?.();
     } catch (err) {
-      if (isFatal(err)) handleError(err);
-      else if (err instanceof ApiError) notify(err.message, "error");
-      else handleError(err);
+      handleError(err); // the server's message, or the lock screen if it locked meanwhile
     } finally {
       setBusy(null);
     }
@@ -104,8 +102,7 @@ export function ManageVaultsDialog({ unlocked, onClose, onMerged }: { unlocked: 
       doneRef.current?.focus(); // the button pressed is gone
       await load();
     } catch (err) {
-      if (err instanceof ApiError && !isFatal(err)) notify(err.message, "error");
-      else handleError(err);
+      handleError(err);
     } finally {
       setBusy(null);
     }
@@ -304,7 +301,7 @@ export function ManageVaultsDialog({ unlocked, onClose, onMerged }: { unlocked: 
           </p>
           <div className="dialog-actions">
             <button type="button" className="button button-primary" onClick={back} data-autofocus>
-              Done
+              {t("common.done")}
             </button>
           </div>
         </>
@@ -380,7 +377,7 @@ export function ManageVaultsDialog({ unlocked, onClose, onMerged }: { unlocked: 
           </p>
           <div className="dialog-actions">
             <button type="button" className="button button-primary" onClick={back} data-autofocus>
-              Done
+              {t("common.done")}
             </button>
           </div>
         </>

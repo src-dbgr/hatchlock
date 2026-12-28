@@ -184,6 +184,19 @@ describe("possible sync conflict copies", () => {
     await waitFor(() => expect(screen.queryByRole("list", { name: "Possible sync conflict copies" })).toBeNull());
   });
 
+  it("shows the lock screen if the vault locked meanwhile", async () => {
+    const mock = installMock({ conflictCopies: ["vault (conflicted copy 2026-12-24).db"] });
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    const dialog = await openManageVaults();
+    const merge = await within(dialog).findByRole("button", { name: /^Merge .* into vault$/ });
+    mock.server.dir.current.lock();
+    await user.click(merge);
+    await screen.findByLabelText("Master passphrase");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("offers no merge while the vault is locked", async () => {
     installMock({ conflictCopies: ["vault 2.db"], initial: "locked" });
     renderApp();

@@ -747,7 +747,6 @@ export const api = {
   deleteVault: async (name: string): Promise<string> =>
     (await json<{ trashedTo: string }>(await request("POST", "/api/vaults/delete", { kind: "json", value: { name } }))).trashedTo,
 
-  /** Writes a backup copy; returns its path. */
   /** Merges a file of `conflictCopies` (GET /api/vaults) into the open vault (concept folder-sync 8.4). */
   mergeCopy: async (file: string): Promise<MergeResult> =>
     json<MergeResult>(await request("POST", "/api/vault/merge", { kind: "json", value: { file } })),
@@ -765,6 +764,7 @@ export const api = {
     await request("POST", `${entryPath(id)}/delete-version`);
   },
 
+  /** Writes a backup copy; returns its path. */
   backupVault: async (name: string): Promise<string> =>
     (await json<{ file: string }>(await request("POST", "/api/vaults/backup", { kind: "json", value: { name } }))).file,
 
