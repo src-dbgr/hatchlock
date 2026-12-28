@@ -559,6 +559,70 @@ class MergeCopyTest {
     }
 
     /**
+     * The entry's attachment came from its second version, kept on another computer: here that attachment still
+     * belongs to the second version. The merge seals its header for the entry (docs/sync-1.md 7.5).
+     */
+    @Test
+    void aVersionKeptOnOneComputerMergesIntoTheOther() throws Exception {
+        byte[] content = new byte[20_000];
+        RANDOM.nextBytes(content);
+        Path a = newVault(v -> v.addStored(draft("a.example", "first"), "p".toCharArray()));
+        Path there = copyOf(a);
+        with(there, v -> v.attach(idOf(v, "a.example"), "there.bin", content));
+        later();
+        UUID[] ids = new UUID[2];
+        with(a, v -> {
+            ids[0] = idOf(v, "a.example");
+            v.update(ids[0], draft("a.example", "here, later"));
+            ids[1] = v.mergeCopy(there).copies().getFirst();
+        });
+        Path b = Files.createDirectories(dir.resolve("b")).resolve("vault.db");
+        Files.copy(a, b);
+        Path before = dir.resolve("before.db");
+        Files.copy(a, before);
+        with(a, v -> v.keepConflictVersion(ids[1]));
+        for (int i = 0; i < 2; i++) { // into the other computer's vault, then an old file into the vault that kept it
+            Path into = i == 0 ? b : a;
+            Path from = i == 0 ? a : before;
+            with(into, v -> v.mergeCopy(from));
+            with(into, v -> { // verified by the unlock
+                assertEquals(1, v.entries().size());
+                AttachmentInfo info = v.attachments(ids[0]).getFirst();
+                assertEquals("there.bin", info.name());
+                org.junit.jupiter.api.Assertions.assertArrayEquals(content, v.attachment(ids[0], info.id()));
+                assertFalse(v.mergeCopy(from).changed());
+            });
+        }
+    }
+
+    /** A second version without the re-prompt flag does not take it off the entry, nor the other way round. */
+    @Test
+    void keepingAVersionNeverTakesTheRepromptFlagOff() throws Exception {
+        for (boolean onMain : List.of(true, false)) {
+            Path folder = Files.createDirectories(dir.resolve("reprompt-" + onMain));
+            Path live = folder.resolve("vault.db");
+            try (SqliteVault vault = SqliteVault.open(live, new FastTestKdf(), RANDOM)) {
+                TestVaults.create(vault, master());
+                vault.addStored(draft("a.example", "first"), "p".toCharArray());
+            }
+            Path copy = copyOf(live);
+            with(copy, v -> flag(v, "there", !onMain));
+            later();
+            with(live, v -> flag(v, "here, later", onMain));
+            with(live, v -> {
+                EntryDetails kept = v.keepConflictVersion(v.mergeCopy(copy).copies().getFirst());
+                assertEquals("there", kept.notes());
+                assertTrue(kept.reprompt(), "flag on the entry: " + onMain);
+            });
+        }
+    }
+
+    private static void flag(SqliteVault vault, String notes, boolean reprompt) {
+        vault.editEntry(idOf(vault, "a.example"), new EntryContent("login", "a.example", "user", List.of(), notes,
+                List.of(), false, null, reprompt));
+    }
+
+    /**
      * The released format 7 fixture (every kind, a read-only entry of a later version, a tombstone, an attachment)
      * and a conflict copy of it, both edited: after the merge, every version that was the latest on either side is
      * an entry. Real Argon2id.

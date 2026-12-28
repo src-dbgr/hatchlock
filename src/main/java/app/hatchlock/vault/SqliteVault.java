@@ -4701,7 +4701,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * <i>Keep this version</i> of a conflict copy (concept folder-sync 9.2): the entry it was split from becomes the
      * copy's content (an edit of the entry: {@code rev} + 1, one more count of this device; neither version comes back
      * from a merge, {@link LocalMerge#extAfterKeep}), with the copy's secrets sealed anew for it and the copy's attachments moved to it (the entry's own
-     * attachments stay as well: nothing is lost); the copy is then purged. If the entry it was split from is gone
+     * attachments stay as well: nothing is lost); the re-prompt flag is set if either version has it, since taking it off
+     * asks for the master passphrase; the copy is then purged. If the entry it was split from is gone
      * (deleted since), the copy simply stays as an ordinary entry: its mark is removed.
      *
      * @return the entry that holds the kept version
@@ -4762,7 +4763,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             EntryV2 next = new EntryV2(v2.kind(), v2.title(), v2.username(), v2.urls(), v2.token(), v2.secret(),
                     v2.history(), v2.notes(), v2.fields(), attachments, v2.tags(), v2.favorite(), v2.expires(),
-                    v2.reprompt(), v2.trashed(), rev, main == null ? v2.created() : main.v2().created(), Instant.now(),
+                    v2.reprompt() || main != null && main.v2().reprompt(), v2.trashed(), rev, main == null ? v2.created() : main.v2().created(), Instant.now(),
                     ext, v2.crit());
             byte[] json = EntryV2Codec.encode(next);
             change.putMergedEntry(target, json, true);
@@ -4995,8 +4996,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 if (owner == null) {
                     change.putMergedSecret(UUID.fromString(s.getValue().entry()), UUID.fromString(s.getKey()),
                             s.getValue().value());
-                } else if (!owner.equals(s.getValue().entry())) {
-                    throw mergeRefused("damaged", null);
+                } else if (!owner.equals(s.getValue().entry())) { // moved to another entry: sealed anew for it (7.5)
+                    change.deleteSecret(UUID.fromString(s.getKey()));
+                    change.putMergedSecret(UUID.fromString(s.getValue().entry()), UUID.fromString(s.getKey()),
+                            s.getValue().value());
                 }
             }
             for (String id : secretOwners.keySet()) {
@@ -5008,7 +5011,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 String owner = attachmentOwners.get(a.getKey());
                 if (owner != null) {
                     if (!owner.equals(a.getValue().entry())) {
-                        throw mergeRefused("damaged", null);
+                        // a second version kept on another computer took its attachments along: the header names its
+                        // entry, so it is sealed anew (docs/sync-1.md 7.5); the chunks do not, so they stay
+                        change.resealAttachmentHeader(UUID.fromString(a.getValue().entry()), a.getKey(),
+                                a.getValue().header().canonical());
                     }
                     continue;
                 }
