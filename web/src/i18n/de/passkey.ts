@@ -44,6 +44,12 @@ export const passkey: Translation<typeof source> = {
   // Security dialog: what opens the vault
   "passkey.status.title": "Mit Passkeys geöffnet",
   "passkey.status.text": "Dieser Tresor hat kein Master-Passwort. Ihre Passkeys öffnen ihn, und der Wiederherstellungscode bringt Sie zurück.",
+  "passkey.status.eitherTitle": "Master-Passwort oder Passkey",
+  "passkey.status.eitherText": "Ihr Master-Passwort oder einer Ihrer Passkeys öffnet diesen Tresor: Er ist so sicher wie der schwächere der beiden Wege.",
+  "passkey.status.keyFileTitle": "Master-Passwort mit Schlüsseldatei oder Passkey",
+  "passkey.status.keyFileText": "Ihr Master-Passwort zusammen mit der Schlüsseldatei oder einer Ihrer Passkeys allein öffnet diesen Tresor.",
+  "passkey.recovery.exists":
+    "Dieser Tresor hat den Wiederherstellungscode {sequence}. Er ist der Weg zurück, wenn Ihre Passkeys nicht mehr funktionieren; er wird nie wieder angezeigt.",
   "passkey.list.heading": "Passkeys",
   "passkey.list.text":
     "Entsperren Sie mit Fingerabdruck, Gesicht, PIN oder Sicherheitsschlüssel, statt das Master-Passwort zu tippen. Fügen Sie für jedes Gerät einen hinzu: Ein Passkey kann auf einem anderen Gerät ein anderes Ergebnis liefern, auch wenn er synchronisiert ist.",

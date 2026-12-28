@@ -504,6 +504,18 @@ export function SecurityDialog({
     </>
   );
 
+  /** What opens the vault, in one line. */
+  const withPasskeys = info.slots.passkeys > 0;
+  const status = !hasMaster
+    ? ({ title: "passkey.status.title", text: "passkey.status.text" } as const)
+    : protectedByKey
+      ? withPasskeys
+        ? ({ title: "passkey.status.keyFileTitle", text: "passkey.status.keyFileText" } as const)
+        : ({ title: "security.status.keyFile", text: "security.status.keyFileText" } as const)
+      : withPasskeys
+        ? ({ title: "passkey.status.eitherTitle", text: "passkey.status.eitherText" } as const)
+        : ({ title: "security.status.masterOnly", text: "security.status.masterOnlyText" } as const);
+
   const canUsePasskeys = passkeysSupported();
   const passkeySlots = Array.isArray(slotList) ? slotList.filter((slot) => slot.kind === "passkey" && !slot.newer) : [];
 
@@ -526,10 +538,10 @@ export function SecurityDialog({
             <ShieldIcon />
             <div>
               <strong>
-                {t(!hasMaster ? "passkey.status.title" : protectedByKey ? "security.status.keyFile" : "security.status.masterOnly")}
+                {t(status.title)}
               </strong>
               <p className="small muted">
-                {t(!hasMaster ? "passkey.status.text" : protectedByKey ? "security.status.keyFileText" : "security.status.masterOnlyText")}
+                {t(status.text)}
               </p>
             </div>
           </div>
@@ -647,7 +659,9 @@ export function SecurityDialog({
               <ShieldIcon className="icon-inline" /> {t("security.recovery.heading")}
             </h3>
             <p className="small muted">
-              {info.recoveryCode?.exists
+              {info.recoveryCode?.exists && !hasMaster
+                ? t("passkey.recovery.exists", { sequence: String(info.recoveryCode.sequence ?? "") })
+                : info.recoveryCode?.exists
                 ? info.recoveryCode.created
                   ? t("security.recovery.existsCreated", {
                       sequence: String(info.recoveryCode.sequence ?? ""),

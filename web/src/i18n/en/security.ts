@@ -61,7 +61,7 @@ export const security = {
   "security.add.replaces": "The new key file replaces the current one; the old file will no longer open the vault.",
   "security.passwordsUnchanged": "Your passwords do not change.",
   "security.recovery.lead":
-    "A new recovery code replaces the current one once you have written it down and confirmed it. Until then the current code stays valid. Confirm with your master passphrase.",
+    "A new recovery code replaces the current one once you have written it down and confirmed it. Until then the current code stays valid. Confirm that it is you.",
   "security.remove.warning":
     "The vault will then be protected by your master passphrase only. A stolen vault file can be attacked by guessing the passphrase.",
 

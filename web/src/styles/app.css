@@ -2046,7 +2046,7 @@ html:has(.topbar) {
 .device-slots {
   display: grid;
   gap: 8px;
-  margin: 0 0 10px;
+  margin: 10px 0;
   padding: 0;
   list-style: none;
 }

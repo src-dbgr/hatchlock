@@ -127,8 +127,8 @@ export const io = {
   "io.exportSelected.contains":
     "With all fields, one-time codes, tags, previous passwords and attachments. Not included: every other entry. Always encrypted: a file to hand over should not show its passwords to whoever gets hold of it.",
   "io.exportSelected.reprompt": {
-    one: "{count} of them asks for the master passphrase before showing secrets: the master passphrase below confirms it.",
-    other: "{count} of them ask for the master passphrase before showing secrets: the master passphrase below confirms them.",
+    one: "{count} of them asks you to confirm that it is you before showing secrets: the confirmation below covers it.",
+    other: "{count} of them ask you to confirm that it is you before showing secrets: the confirmation below covers them.",
   },
   "io.exportSelected.passphraseNote":
     "The other person needs this passphrase to import the file. Do not use your master passphrase, and tell it another way than the file: in person or by phone, not in the same message.",

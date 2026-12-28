@@ -66,3 +66,11 @@ More mock behaviour for testing:
   `src/main/resources/app/hatchlock/crypto/`, like the server. The strength meter (zxcvbn) runs in the page.
 
 After *Quit* the mock refuses all API connections until the dev server restarts.
+
+## End-to-end check of passkeys
+
+`e2e/passkeys.mjs` drives the real app in a real Chrome with a virtual authenticator (create, unlock,
+user verification off, another port, no master passphrase, removal). It is not part of the build: it
+needs [Playwright](https://playwright.dev), which is no dependency of this project. How to run it is
+at the top of the file. Run it after a change of the passkey ceremonies or their server-side check;
+the logic is also covered by `src/test/passkeys.test.tsx`, `PasskeyApiTest` and `PasskeyAssertionTest`.

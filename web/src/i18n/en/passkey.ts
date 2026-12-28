@@ -41,6 +41,11 @@ export const passkey = {
   // Security dialog: what opens the vault
   "passkey.status.title": "Opened with passkeys",
   "passkey.status.text": "This vault has no master passphrase. Your passkeys open it, and the recovery code lets you back in.",
+  "passkey.status.eitherTitle": "Master passphrase or passkey",
+  "passkey.status.eitherText": "Your master passphrase or one of your passkeys opens this vault: it is as safe as the weaker of the two.",
+  "passkey.status.keyFileTitle": "Master passphrase with key file, or passkey",
+  "passkey.status.keyFileText": "Your master passphrase together with the key file, or one of your passkeys alone, opens this vault.",
+  "passkey.recovery.exists": "This vault has recovery code {sequence}. It is the way back if your passkeys no longer work; it is never shown again.",
   "passkey.list.heading": "Passkeys",
   "passkey.list.text":
     "Unlock with a fingerprint, your face, a PIN or a security key instead of typing the master passphrase. Add one for each device: a passkey may give another result on another device, even if it is synchronised.",

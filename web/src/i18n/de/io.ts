@@ -129,8 +129,8 @@ export const io: Translation<typeof source> = {
   "io.exportSelected.contains":
     "Mit allen Feldern, Einmalcodes, Tags, früheren Passwörtern und Anhängen. Nicht enthalten: alle anderen Einträge. Immer verschlüsselt: Eine Datei zum Weitergeben soll ihre Passwörter niemandem zeigen, der sie unterwegs in die Hände bekommt.",
   "io.exportSelected.reprompt": {
-    one: "{count} davon fragt nach dem Master-Passwort, bevor Geheimnisse angezeigt werden: Das Master-Passwort unten bestätigt ihn.",
-    other: "{count} davon fragen nach dem Master-Passwort, bevor Geheimnisse angezeigt werden: Das Master-Passwort unten bestätigt sie.",
+    one: "Bei {count} davon müssen Sie bestätigen, dass Sie es sind, bevor Geheimes angezeigt wird: Die Bestätigung unten gilt auch dafür.",
+    other: "Bei {count} davon müssen Sie bestätigen, dass Sie es sind, bevor Geheimes angezeigt wird: Die Bestätigung unten gilt auch dafür.",
   },
   "io.exportSelected.passphraseNote":
     "Die andere Person braucht diese Passphrase, um die Datei zu importieren. Verwenden Sie nicht Ihr Master-Passwort, und teilen Sie sie auf einem anderen Weg mit als die Datei: persönlich oder am Telefon, nicht in derselben Nachricht.",

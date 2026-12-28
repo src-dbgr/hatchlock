@@ -357,7 +357,7 @@ describe("export of selected entries", () => {
     expect((jane as HTMLInputElement).checked).toBe(true);
     await user.click(within(bar).getByRole("button", { name: "Export selected…" }));
     const dialog = await screen.findByRole("dialog", { name: "Export selected entries" });
-    expect(within(dialog).getByText(/1 of them asks for the master passphrase before showing secrets/)).toBeTruthy();
+    expect(within(dialog).getByText(/1 of them asks you to confirm that it is you before showing secrets/)).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(jane.isConnected && (jane as HTMLInputElement).checked).toBe(true); // a cancelled export keeps the selection

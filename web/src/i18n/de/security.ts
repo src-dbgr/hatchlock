@@ -64,7 +64,7 @@ export const security: Translation<typeof source> = {
     "Die neue Schlüsseldatei ersetzt die aktuelle; die alte Datei öffnet den Tresor danach nicht mehr.",
   "security.passwordsUnchanged": "Ihre Passwörter ändern sich nicht.",
   "security.recovery.lead":
-    "Ein neuer Wiederherstellungscode ersetzt den aktuellen, sobald Sie ihn notiert und bestätigt haben. Bis dahin bleibt der aktuelle Code gültig. Bestätigen Sie mit Ihrem Master-Passwort.",
+    "Ein neuer Wiederherstellungscode ersetzt den aktuellen, sobald Sie ihn notiert und bestätigt haben. Bis dahin bleibt der aktuelle Code gültig. Bestätigen Sie, dass Sie es sind.",
   "security.remove.warning":
     "Der Tresor ist dann nur noch durch Ihr Master-Passwort geschützt. Eine gestohlene Tresordatei kann durch Erraten des Master-Passworts angegriffen werden.",
 
