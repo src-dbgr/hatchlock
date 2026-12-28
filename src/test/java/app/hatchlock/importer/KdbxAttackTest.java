@@ -487,4 +487,183 @@ class KdbxAttackTest {
             assertEquals(1, result.items().size(), "UTF-8 declared in any case is read");
         }
     }
+
+    // ------------------------------------------------------------------ lengths, members and the inner stream
+
+    @Test
+    void aParameterListCutOffAtTheEndOfTheFileIsRefused() {
+        byte[] start = {0x03, (byte) 0xD9, (byte) 0xA2, (byte) 0x9A, 0x67, (byte) 0xFB, 0x4B, (byte) 0xB5, 1, 0, 4, 0};
+        for (int type : new int[]{0x04, 0x05, 0x08, 0x0C, 0x0D}) { // numbers and booleans with a value of no bytes
+            byte[] list = {0, 1, (byte) type, 1, 0, 0, 0, 'P', 0, 0, 0, 0};
+            byte[] file = KdbxFixtures.concat(start, new byte[]{11}, KdbxFixtures.le32(list.length), list);
+            IllegalArgumentException e = refused(file);
+            assertEquals(Code.KDBX_INVALID, code(e), "type " + type);
+            assertEquals("header", problem(e), "type " + type);
+        }
+    }
+
+    private static byte[] gzip(byte[] content) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (java.util.zip.GZIPOutputStream gzip = new java.util.zip.GZIPOutputStream(out)) {
+            gzip.write(content);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+        return out.toByteArray();
+    }
+
+    @Test
+    void onlyOneGzipMemberIsRead() {
+        byte[] empty = gzip(new byte[0]);
+        for (int members : new int[]{0, 1, 100_000}) { // empty members between two parts of the payload
+            KdbxFixtures.Builder builder = KdbxFixtures.builder()
+                    .xml(xml("", entry("", "Title", "t", "*Password", "p")));
+            builder.compressor = plain -> {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                out.writeBytes(gzip(Arrays.copyOf(plain, 200)));
+                for (int i = 0; i < members; i++) {
+                    out.writeBytes(empty);
+                }
+                out.writeBytes(gzip(Arrays.copyOfRange(plain, 200, plain.length)));
+                return out.toByteArray();
+            };
+            IllegalArgumentException e = refused(builder.build());
+            assertEquals(Code.KDBX_INVALID, code(e), members + " empty members");
+            assertEquals("payload", problem(e), members + " empty members");
+        }
+    }
+
+    @Test
+    void protectedValuesInElementsThatAreNotReadAdvanceTheInnerStream() {
+        String hidden = "<Value Protected=\"True\">not read</Value>";
+        String after = entry("", "Title", "After", "*Password", "right");
+        List<String> roots = List.of(
+                "<CustomData><Item><Key>k</Key>" + hidden + "</Item></CustomData>" + after,
+                "<Unknown>" + hidden + "<A><B>" + hidden + "</B></A></Unknown>" + after,
+                entry("<Binary><Key>a.txt</Key>" + hidden + "</Binary>", "Title", "Before", "*Password", "p") + after,
+                entry("<CustomData><Item>" + hidden + "</Item></CustomData>", "Title", "Before", "*Password", "p") + after,
+                entry("<History><Entry><Unknown>" + hidden + "</Unknown></Entry></History>", "Title", "Before",
+                        "*Password", "p") + after,
+                entry("<AutoType><Association>" + hidden + "</Association></AutoType>", "Title", "Before", "*Password",
+                        "p") + after,
+                entry("<String><Key>k</Key><Unknown>" + hidden + "</Unknown><Value>v</Value></String>", "Title",
+                        "Before", "*Password", "p") + after);
+        for (String root : roots) {
+            try (EntryImportResult result = read(withXml(xml("", root)))) {
+                assertEquals("right", new String(KdbxImportTest.titled(result, "After").password()), root);
+            }
+        }
+        try (EntryImportResult result = read(withXml(xml("<CustomData>" + hidden + "</CustomData>", after)))) {
+            assertEquals("right", new String(KdbxImportTest.titled(result, "After").password()), "in Meta");
+        }
+        // where the reader expects plain text, a protected value refuses the file instead of being read as text
+        String key = entry("<Tags Protected=\"True\">AAAA</Tags>", "Title", "t", "*Password", "p");
+        assertEquals("protectedValue", problem(refused(withXml(xml("", key)))));
+    }
+
+    // ------------------------------------------------------------------ memory: no count or name grows it either
+
+    private static void assertAllocates(long mib, byte[] file, String what) {
+        allocation(file); // classes loaded
+        long allocated = allocation(file);
+        assertTrue(allocated < mib << 20, what + ": " + (allocated >> 20) + " MiB");
+    }
+
+    @Test
+    void longGroupNamesInDeepGroupsAreNotCopiedPerGroup() {
+        String name = "n".repeat(65_000);
+        String deep = ("<Group><Name>" + name + "</Name>").repeat(50) + "<Group/>".repeat(300)
+                + entry("", "Title", "Deep", "*Password", "p").repeat(20) + "</Group>".repeat(50);
+        byte[] file = withXml(xml("", deep));
+        assertAllocates(8, file, "50 long names, 320 groups and entries below them");
+        try (EntryImportResult result = read(file)) {
+            assertEquals(20, result.items().size());
+            assertEquals(List.of("n".repeat(BitwardenJson.MAX_TAG)), result.items().getFirst().content().tags());
+            assertTrue(KdbxImportTest.warningCodes(result).contains(Code.ITEM_TAG_SHORTENED));
+        }
+        assertAllocates(8, withXml(xml("", "<Group>" + ("<Name>" + name + "</Name>").repeat(500) + "</Group>")),
+                "500 names of one group");
+    }
+
+    @Test
+    void timesThatAreNoTimesCostNothing() {
+        for (String time : List.of("x", "2024-13-45T00:00:00Z", "AAAAAAAAAAA!", "t".repeat(500))) {
+            int count = 50_000;
+            String times = "<Times>" + ("<LastModificationTime>" + time + "</LastModificationTime>").repeat(count)
+                    + ("<ExpiryTime>" + time + "</ExpiryTime>").repeat(count) + "</Times>";
+            assertAllocates(8, withXml(xml("", entry(times, "Title", "t", "*Password", "p"))), time);
+        }
+    }
+
+    @Test
+    void moreAttachmentsOrOlderVersionsOfAnEntryThanTheLimit() {
+        String binaries = "<Binary><Key>a</Key></Binary>".repeat(KdbxFile.MAX_BINARIES + 1);
+        IllegalArgumentException many = refused(withXml(xml("", entry(binaries, "Title", "t", "*Password", "p"))));
+        assertEquals(Map.of("problem", "limit", "what", "binaries", "max", KdbxFile.MAX_BINARIES),
+                ((Coded) many).data());
+        String histories = ("<History>" + "<Entry/>".repeat(KdbxXml.MAX_HISTORY / 2 + 1) + "</History>").repeat(2);
+        assertEquals("history", ((Coded) refused(withXml(xml("", "<Entry>" + histories + "</Entry>")))).data().get("what"));
+    }
+
+    @Test
+    void warningsAreCappedAndTheRestCounted() {
+        String missing = "<Binary><Key>a</Key></Binary>".repeat(KdbxFile.MAX_BINARIES);
+        int entries = 40;
+        StringBuilder root = new StringBuilder();
+        for (int i = 0; i < entries; i++) {
+            root.append(entry(missing, "Title", "t".repeat(60) + i, "*Password", "p"));
+        }
+        byte[] file = withXml(xml("", root.toString()));
+        try (EntryImportResult result = read(file)) {
+            assertEquals(entries, result.items().size());
+            assertEquals(KdbxXml.MAX_WARNINGS + 1, result.warnings().size());
+            assertEquals(Code.IMPORT_MORE_WARNINGS, result.warnings().getLast().code());
+            assertEquals(entries * KdbxFile.MAX_BINARIES - KdbxXml.MAX_WARNINGS,
+                    result.warnings().getLast().data().get("count"));
+            assertEquals(entries, result.notImported().stream()
+                    .filter(n -> n.what().equals(OnePasswordJson.ATTACHMENT_MISSING)).findFirst().orElseThrow().count(),
+                    "the summary still counts every entry");
+        }
+        assertAllocates(48, file, "40 000 missing attachments");
+    }
+
+    @Test
+    void longKeysAndTagListsAreBounded() {
+        String[] strings = new String[204];
+        for (int i = 0; i < 202; i += 2) {
+            strings[i] = "k" + i + "k".repeat(50_000);
+            strings[i + 1] = "v";
+        }
+        strings[202] = "*Password";
+        strings[203] = "p";
+        byte[] keys = withXml(xml("", entry("", strings) + entry("", "Title", "After", "*Password", "p")));
+        assertAllocates(8, keys, "101 keys of 50 000 characters");
+        try (EntryImportResult result = read(keys)) {
+            assertEquals(1, result.items().size(), "an entry beyond what one can hold is left out");
+            assertEquals(1, result.skipped());
+        }
+        StringBuilder tagged = new StringBuilder();
+        for (int i = 0; i < 50; i++) {
+            tagged.append(entry("<Tags>" + "a,b;".repeat(6000) + "</Tags>", "Title", "t" + i, "*Password", "p"));
+        }
+        byte[] tags = withXml(xml("", tagged.toString()));
+        assertAllocates(16, tags, "50 entries with 12 000 tags each");
+        try (EntryImportResult result = read(tags)) {
+            assertEquals(List.of("a", "b"), result.items().getFirst().content().tags());
+            assertTrue(KdbxImportTest.warningCodes(result).contains(Code.ITEM_TAGS_BEYOND), "the rest is named");
+        }
+    }
+
+    @Test
+    void theHeapIsCheckedWhileElementsAreRead() {
+        byte[] file = withXml(xml("<X>" + "<a/>".repeat(10_000) + "</X>", "")); // no entry, no value, no binary
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        app.hatchlock.vault.HeapCheck.setForTest(() -> calls.incrementAndGet() > 4 ? 1L << 40 : 0,
+                () -> 1L << 40);
+        try {
+            assertThrows(app.hatchlock.vault.HeapCheck.Refused.class, () -> read(file));
+        } finally {
+            app.hatchlock.vault.HeapCheck.resetForTest();
+        }
+    }
 }

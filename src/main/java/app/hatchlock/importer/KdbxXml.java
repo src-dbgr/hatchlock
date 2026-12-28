@@ -59,6 +59,8 @@ final class KdbxXml {
     static final int MAX_STRINGS = 1000;
     static final int MAX_HISTORY = 1000;
     static final int MAX_ATTRIBUTES = 16;
+    /** Warnings of one file kept one by one; the number of the others is one last {@code IMPORT_MORE_WARNINGS}. */
+    static final int MAX_WARNINGS = 5000;
     /**
      * Longest text value kept, in characters: an entry of format 7 holds at most about 14 000 bytes, so a longer value
      * can never be stored; it is read past (a protected one still advances the inner stream) and its entry left out.
@@ -68,6 +70,18 @@ final class KdbxXml {
     static final int MAX_TAG_BYTES = 64 * 1024;
     /** Longest text between two tags, in bytes (a value of {@link #MAX_VALUE_CHARS} as Base64 is far below). */
     static final int MAX_TEXT_BYTES = 2 * 1024 * 1024;
+    /**
+     * Characters of a group's name, and of a group path, from which on nothing is added to it: the path becomes one tag
+     * of at most {@link BitwardenJson#MAX_TAG} characters, so more would only be cut off again.
+     */
+    static final int MAX_GROUP_CHARS = 200;
+    /** Tags of an entry looked at, repeated ones included (it keeps {@link BitwardenJson#MAX_TAGS}). */
+    static final int MAX_TAG_PIECES = 3 * BitwardenJson.MAX_TAGS;
+    /** Characters of an attachment's name read: more than a name may have after it is made valid. */
+    private static final int MAX_FILE_NAME = 1024;
+    /** Elements between two looks at the cancel flag and the heap. */
+    private static final int CHECK_INTERVAL = 1000;
+    private static final String ZERO_UUID = "AAAAAAAAAAAAAAAAAAAAAA==";
     /** Longest XML declaration, in bytes. */
     static final int MAX_DECLARATION_BYTES = 256;
     /** The byte limit of an entry (docs/vault-format-7.md 9.9), named when a value alone passes it. */
@@ -85,7 +99,6 @@ final class KdbxXml {
 
     static final Map<String, Object> KEEPASS = Map.of("app", "keepass");
     private static final java.util.regex.Pattern KP2A_URL = java.util.regex.Pattern.compile("KP2A_URL_[0-9]{1,4}");
-    private static final java.util.regex.Pattern TAG_SEPARATOR = java.util.regex.Pattern.compile("[;,]");
 
     static final What IN_TRASH = What.of(Code.LOST_IN_TRASH, "Entries in the KeePass recycle bin", KEEPASS);
     static final What COLORS = keepass("colors", "Entry colours");
@@ -176,7 +189,7 @@ final class KdbxXml {
         final Set<What> lost = new HashSet<>();
         String tags = "";
         boolean expires;
-        String expiryTime;
+        long expiryTime = Long.MIN_VALUE;
         long modified = Long.MIN_VALUE;
         /** a value longer than {@link #MAX_VALUE_CHARS}, or values beyond {@link #ENTRY_CHARS}: it cannot be stored */
         long tooLong;
@@ -209,6 +222,8 @@ final class KdbxXml {
         private final NotImported.Counter skippedItems = new NotImported.Counter();
         private final NotImported.Counter values = new NotImported.Counter();
         private int skipped;
+        /** warnings beyond {@link #MAX_WARNINGS}: counted, not kept */
+        private int moreWarnings;
         private int index;
         private int depth;
         private int elements;
@@ -247,6 +262,15 @@ final class KdbxXml {
             }
         }
 
+        /** Whether another warning is kept; else it is counted. */
+        private boolean takesWarning() {
+            if (warnings.size() < MAX_WARNINGS) {
+                return true;
+            }
+            moreWarnings++;
+            return false;
+        }
+
         EntryImportResult read() throws XMLStreamException {
             boolean done = false;
             try {
@@ -267,6 +291,10 @@ final class KdbxXml {
                 while (xml.hasNext()) {
                     next(); // the rest: comments and white space only, or the parser refuses it
                 }
+                if (moreWarnings > 0) {
+                    warnings.add(Notice.of(Code.IMPORT_MORE_WARNINGS, moreWarnings + " more warning(s) not listed",
+                            Map.of("count", moreWarnings)));
+                }
                 done = true;
                 NotImported.Counter all = new NotImported.Counter();
                 all.addAll(skippedItems);
@@ -282,8 +310,8 @@ final class KdbxXml {
         private void meta() throws XMLStreamException {
             while (child()) {
                 switch (xml.getLocalName()) {
-                    case "RecycleBinEnabled" -> recycleBinEnabled = !textString().equalsIgnoreCase("False");
-                    case "RecycleBinUUID" -> recycleBin = textString();
+                    case "RecycleBinEnabled" -> recycleBinEnabled = !textIsAnyCase("False");
+                    case "RecycleBinUUID" -> recycleBin = shortText();
                     default -> skip(); // custom icons, memory protection, custom data, …: not stored
                 }
             }
@@ -303,20 +331,32 @@ final class KdbxXml {
 
         /** A group: {@code path} null for the root group, whose entries get no group tag. */
         private void group(String path, boolean inBin) throws XMLStreamException {
-            String name = "";
+            String name = null;
+            String own = null; // the path of this group, made once, for the first entry or group in it
             boolean bin = inBin;
             while (child()) {
                 switch (xml.getLocalName()) {
                     case "UUID" -> {
-                        String uuid = textString();
-                        if (recycleBinEnabled && recycleBin != null && !uuid.isEmpty() && uuid.equals(recycleBin)
-                                && !isZeroUuid(uuid)) {
+                        String bins = recycleBin == null ? "" : recycleBin;
+                        if (textIs(bins) && recycleBinEnabled && !bins.isEmpty() && !bins.equals(ZERO_UUID)) {
                             bin = true;
                         }
                     }
-                    case "Name" -> name = textString();
-                    case "Entry" -> entry(own(path, name), bin);
-                    case "Group" -> group(own(path, name), bin);
+                    case "Name" -> {
+                        if (name == null) {
+                            name = clippedText(MAX_GROUP_CHARS);
+                        } else {
+                            skip(); // a second name (KeePass writes one)
+                        }
+                    }
+                    case "Entry" -> {
+                        own = own != null ? own : own(path, name);
+                        entry(own, bin);
+                    }
+                    case "Group" -> {
+                        own = own != null ? own : own(path, name);
+                        group(own, bin);
+                    }
                     default -> skip(); // notes, icons, times, auto-type, searching: groups only give tags
                 }
             }
@@ -324,11 +364,14 @@ final class KdbxXml {
 
         /** The path of a group below the root ("" for the root group itself). */
         private static String own(String parent, String name) {
-            return parent == null ? "" : parent.isEmpty() ? name.strip() : parent + "/" + name.strip();
-        }
-
-        private static boolean isZeroUuid(String uuid) {
-            return uuid.equals("AAAAAAAAAAAAAAAAAAAAAA==");
+            if (parent == null) {
+                return "";
+            }
+            if (parent.length() > MAX_GROUP_CHARS) {
+                return parent; // already longer than a tag: the rest would only be cut off
+            }
+            String last = name == null ? "" : name;
+            return parent.isEmpty() ? last : parent + "/" + last;
         }
 
         // ---- entries
@@ -384,6 +427,9 @@ final class KdbxXml {
 
         /** The warning of an entry left out because it breaks a rule of the vault (the caller counts it). */
         void breaksRule(String title, IllegalArgumentException e) {
+            if (!takesWarning()) {
+                return;
+            }
             Map<String, Object> data = new LinkedHashMap<>(BitwardenJson.whereData(index, title));
             Coded.of(e).ifPresent(coded -> data.put("cause", Coded.nested(coded)));
             warnings.add(Notice.of(Code.ITEM_BREAKS_RULE, BitwardenJson.where(index, title) + ": not imported, "
@@ -392,6 +438,8 @@ final class KdbxXml {
 
         private void readEntry(Draft draft) throws XMLStreamException {
             int strings = 0;
+            int attached = 0;
+            int versions = 0;
             while (child()) {
                 switch (xml.getLocalName()) {
                     case "String" -> {
@@ -400,11 +448,18 @@ final class KdbxXml {
                         }
                         string(draft);
                     }
-                    case "Binary" -> binary(draft);
-                    case "Tags" -> draft.tags = textString();
+                    case "Binary" -> {
+                        if (++attached > KdbxFile.MAX_BINARIES) {
+                            throw limit("binaries", KdbxFile.MAX_BINARIES);
+                        }
+                        binary(draft);
+                    }
+                    case "Tags" -> {
+                        String tags = entryText(draft);
+                        draft.tags = tags == null ? "" : tags;
+                    }
                     case "Times" -> times(draft);
                     case "History" -> {
-                        int versions = 0;
                         while (child()) {
                             if (!xml.getLocalName().equals("Entry")) {
                                 skip();
@@ -435,13 +490,12 @@ final class KdbxXml {
                         }
                     }
                     case "CustomIconUUID" -> {
-                        String icon = textString();
-                        if (!icon.isEmpty() && !isZeroUuid(icon)) {
+                        if (!textIs("", ZERO_UUID)) {
                             draft.lost.add(ICONS);
                         }
                     }
                     case "QualityCheck" -> {
-                        if (textString().equalsIgnoreCase("False")) {
+                        if (textIsAnyCase("False")) {
                             draft.lost.add(QUALITY);
                         }
                     }
@@ -521,8 +575,7 @@ final class KdbxXml {
                             keyRead = true;
                         }
                         case "Value" -> {
-                            String flag = xml.getAttributeValue(null, "Protected");
-                            boolean isProtected = flag != null && flag.equalsIgnoreCase("True");
+                            boolean isProtected = isProtected();
                             if (value != null) {
                                 Arrays.fill(value, '\0');
                                 value = null;
@@ -558,12 +611,17 @@ final class KdbxXml {
             }
         }
 
-        /** The bytes a protected value of {@link #textCount} Base64 characters stands for. */
+        /** The bytes the protected value in {@link #text} stands for. */
         private long protectedLength() {
-            if (textCount % 4 != 0) {
-                throw KdbxFile.invalid("protectedValue", "A protected value of the KeePass database is malformed");
+            return protectedLength(textCount, padding);
+        }
+
+        /** The bytes a protected value of {@code count} Base64 characters, {@code padding} of them "=", stands for. */
+        private static long protectedLength(long count, int padding) {
+            if (count % 4 != 0) {
+                throw badProtectedValue();
             }
-            return textCount / 4 * 3 - padding;
+            return count / 4 * 3 - padding;
         }
 
         private void string(Draft draft) throws XMLStreamException {
@@ -573,13 +631,12 @@ final class KdbxXml {
             try {
                 while (child()) {
                     switch (xml.getLocalName()) {
-                        case "Key" -> key = textString();
+                        case "Key" -> key = entryText(draft);
                         case "Value" -> {
                             if (value != null) {
                                 Arrays.fill(value, '\0');
                             }
-                            String flag = xml.getAttributeValue(null, "Protected");
-                            isProtected = flag != null && flag.equalsIgnoreCase("True");
+                            isProtected = isProtected();
                             String memory = xml.getAttributeValue(null, "ProtectInMemory");
                             value = isProtected ? protectedValue(draft) : plainValue(draft);
                             isProtected |= memory != null && memory.equalsIgnoreCase("True");
@@ -607,7 +664,7 @@ final class KdbxXml {
             String ref = null;
             while (child()) {
                 switch (xml.getLocalName()) {
-                    case "Key" -> key = textString();
+                    case "Key" -> key = clippedText(MAX_FILE_NAME);
                     case "Value" -> {
                         ref = xml.getAttributeValue(null, "Ref");
                         skip();
@@ -623,8 +680,8 @@ final class KdbxXml {
         private void times(Draft draft) throws XMLStreamException {
             while (child()) {
                 switch (xml.getLocalName()) {
-                    case "Expires" -> draft.expires = textString().equalsIgnoreCase("True");
-                    case "ExpiryTime" -> draft.expiryTime = textString();
+                    case "Expires" -> draft.expires = textIsAnyCase("True");
+                    case "ExpiryTime" -> draft.expiryTime = secondsOfText();
                     case "LastModificationTime" -> draft.modified = secondsOfText();
                     default -> skip();
                 }
@@ -702,56 +759,59 @@ final class KdbxXml {
             }
         }
 
-        /**
-         * The time of a leaf element in Unix seconds, read from the text buffer without a string: Base64 of the
-         * seconds since 0001-01-01 (KDBX 4), else as {@link #seconds}; {@link Long#MIN_VALUE} if it is none.
-         */
+        /** The time of a leaf element in Unix seconds ({@link KdbxXml#seconds}), read without a string. */
         private long secondsOfText() throws XMLStreamException {
             readText(false);
             try {
-                if (textLength == 12 && text[11] == '=' && text[10] != '=') {
-                    long value = 0;
-                    int bits = 0;
-                    byte[] raw = new byte[8];
-                    int o = 0;
-                    for (int i = 0; i < 11; i++) {
-                        char c = text[i];
-                        int digit = c < 128 ? BASE64[c] : -1;
-                        if (digit < 0) {
-                            return Long.MIN_VALUE;
-                        }
-                        value = value << 6 | digit;
-                        bits += 6;
-                        if (bits >= 8 && o < 8) {
-                            raw[o++] = (byte) (value >> (bits - 8));
-                            bits -= 8;
-                        }
-                    }
-                    return KdbxFile.u64(raw, 0) - 62_135_596_800L;
-                }
-                Long seconds = textCount > MAX_VALUE_CHARS ? null : seconds(new String(text, 0, textLength).strip());
-                return seconds == null ? Long.MIN_VALUE : seconds;
+                int from = textFrom();
+                return textCount > MAX_VALUE_CHARS ? Long.MIN_VALUE : seconds(text, from, textTo(from));
             } finally {
                 Arrays.fill(text, 0, textLength, '\0');
             }
         }
 
+        /** The first character of {@link #text} that is no white space, or its length. */
+        private int textFrom() {
+            int from = 0;
+            while (from < textLength && Character.isWhitespace(text[from])) {
+                from++;
+            }
+            return from;
+        }
+
+        /** The end of {@link #text} without the white space after it, at least {@code from}. */
+        private int textTo(int from) {
+            int to = textLength;
+            while (to > from && Character.isWhitespace(text[to - 1])) {
+                to--;
+            }
+            return to;
+        }
+
         /** Whether the text of a leaf element is one of {@code values} (after white space), without a string. */
         private boolean textIs(String... values) throws XMLStreamException {
+            return textIs(false, values);
+        }
+
+        private boolean textIsAnyCase(String value) throws XMLStreamException {
+            return textIs(true, value);
+        }
+
+        private boolean textIs(boolean anyCase, String... values) throws XMLStreamException {
             readText(false);
             try {
-                int from = 0;
-                int to = textLength;
-                while (from < to && Character.isWhitespace(text[from])) {
-                    from++;
-                }
-                while (to > from && Character.isWhitespace(text[to - 1])) {
-                    to--;
-                }
+                int from = textFrom();
+                int length = textTo(from) - from;
                 for (String value : values) {
-                    if (to - from == value.length() && textCount <= MAX_VALUE_CHARS
-                            && value.contentEquals(java.nio.CharBuffer.wrap(text, from, to - from))) {
-                        return true;
+                    if (length == value.length() && textCount <= MAX_VALUE_CHARS) {
+                        int same = 0;
+                        while (same < length && (text[from + same] == value.charAt(same) || anyCase
+                                && Character.toLowerCase(text[from + same]) == Character.toLowerCase(value.charAt(same)))) {
+                            same++;
+                        }
+                        if (same == length) {
+                            return true;
+                        }
                     }
                 }
                 return false;
@@ -760,14 +820,43 @@ final class KdbxXml {
             }
         }
 
-        /** The text of a leaf element as a string (names, flags, times: no secrets), stripped. */
-        private String textString() throws XMLStreamException {
+        /** The start of the text of a leaf element, stripped, at most {@code max} characters: a name, no secret. */
+        private String clippedText(int max) throws XMLStreamException {
             readText(false);
             try {
-                if (textCount > MAX_VALUE_CHARS) {
-                    return "";
+                int from = textFrom();
+                int to = Math.min(textTo(from), from + max);
+                if (to > from && to < textLength && Character.isHighSurrogate(text[to - 1])) {
+                    to--;
                 }
-                return new String(text, 0, textLength).strip();
+                return new String(text, from, to - from).strip();
+            } finally {
+                Arrays.fill(text, 0, textLength, '\0');
+            }
+        }
+
+        /** The text of a leaf element, stripped, or "" if it is longer than any id KeePass writes. */
+        private String shortText() throws XMLStreamException {
+            String start = clippedText(MAX_GROUP_CHARS);
+            return start.length() == MAX_GROUP_CHARS ? "" : start;
+        }
+
+        /**
+         * A text an entry keeps besides its values (a string's name, its tags), stripped; it counts towards the
+         * characters an entry may keep. Null (and the entry marked) if that is too much.
+         */
+        private String entryText(Draft draft) throws XMLStreamException {
+            readText(false);
+            try {
+                int from = textFrom();
+                int length = textTo(from) - from;
+                if (textCount > MAX_VALUE_CHARS || draft.chars + length > ENTRY_CHARS) {
+                    draft.tooLong = Math.max(draft.tooLong, draft.chars + textCount);
+                    return null;
+                }
+                charge(2L * length);
+                draft.chars += length;
+                return new String(text, from, length);
             } finally {
                 Arrays.fill(text, 0, textLength, '\0');
             }
@@ -777,8 +866,12 @@ final class KdbxXml {
          * Reads the text of the current element into {@link #text} (at most {@link #MAX_VALUE_CHARS} characters kept;
          * {@link #textCount} counts all), up to its end; child elements are skipped. For Base64 ({@code base64}),
          * white space is dropped and characters are checked, and {@link #padding} counts the {@code =} at the end.
+         * A protected value where plain text is expected refuses the file.
          */
         private void readText(boolean base64) throws XMLStreamException {
+            if (!base64 && isProtected()) {
+                throw badProtectedValue();
+            }
             textLength = 0;
             textCount = 0;
             padding = 0;
@@ -805,16 +898,7 @@ final class KdbxXml {
                         if (c == ' ' || c == '\n' || c == '\r' || c == '\t') {
                             continue;
                         }
-                        if (c == '=') {
-                            padding++;
-                            if (padding > 2) {
-                                throw KdbxFile.invalid("protectedValue", "A protected value of the KeePass database is"
-                                        + " malformed");
-                            }
-                        } else if (padding > 0 || BASE64[c & 0x7F] < 0 || c > 0x7F) {
-                            throw KdbxFile.invalid("protectedValue", "A protected value of the KeePass database is"
-                                    + " malformed");
-                        }
+                        padding = padding(c, padding);
                     }
                     textCount++;
                     if (textCount > MAX_VALUE_CHARS) {
@@ -828,6 +912,55 @@ final class KdbxXml {
                     text[textLength++] = c;
                 }
             }
+        }
+
+        /** The {@code =} read so far of a Base64 text after its next character; one that cannot follow is refused. */
+        private static int padding(char c, int padding) {
+            if (c == '=' ? padding == 2 : padding > 0 || c > 0x7F || BASE64[c] < 0) {
+                throw badProtectedValue();
+            }
+            return c == '=' ? padding + 1 : padding;
+        }
+
+        /** Whether the current element (at its start) holds a protected value: inner-stream ciphertext in Base64. */
+        private boolean isProtected() {
+            if (xml.getAttributeCount() == 0) {
+                return false;
+            }
+            String flag = xml.getAttributeValue(null, "Protected");
+            return flag != null && flag.equalsIgnoreCase("True");
+        }
+
+        /**
+         * Reads past the protected value of the current element (at its start) and advances the inner stream by it.
+         * {@link #text} is not touched: this may be an element inside one whose text is being read.
+         */
+        private void skipProtectedValue() throws XMLStreamException {
+            int start = depth;
+            long count = 0;
+            int pad = 0;
+            while (true) {
+                int event = next();
+                if (event == XMLStreamConstants.END_ELEMENT && depth < start) {
+                    break;
+                }
+                if (event == XMLStreamConstants.START_ELEMENT) {
+                    skip();
+                } else if (event == XMLStreamConstants.CHARACTERS || event == XMLStreamConstants.SPACE) {
+                    char[] chars = xml.getTextCharacters();
+                    int from = xml.getTextStart();
+                    for (int i = from; i < from + xml.getTextLength(); i++) {
+                        char c = chars[i];
+                        if (c != ' ' && c != '\n' && c != '\r' && c != '\t') {
+                            pad = padding(c, pad);
+                            count++;
+                        }
+                    }
+                } else if (event == XMLStreamConstants.END_DOCUMENT) {
+                    throw malformed();
+                }
+            }
+            file.skipProtected(protectedLength(count, pad));
         }
 
         // ---- the parser, with its limits
@@ -852,8 +985,9 @@ final class KdbxXml {
                     if (xml.getAttributeCount() > MAX_ATTRIBUTES) {
                         throw limit("attributes", MAX_ATTRIBUTES);
                     }
-                    if (elements % 1000 == 0) {
+                    if (elements % CHECK_INTERVAL == 0) {
                         progress.check();
+                        HeapCheck.require(0); // whatever the elements cost: refused before the heap is full
                     }
                 }
                 case XMLStreamConstants.END_ELEMENT -> depth--;
@@ -880,13 +1014,18 @@ final class KdbxXml {
             }
         }
 
-        /** Skips the current element (at its start) with everything in it. */
+        /**
+         * Skips the current element (at its start) with everything in it. The inner stream runs over every protected
+         * value of the document, read or not, so those in it still advance it: otherwise every later password would
+         * be decrypted with the wrong part of the stream.
+         */
         private void skip() throws XMLStreamException {
-            int start = depth;
-            while (depth >= start) {
-                if (next() == XMLStreamConstants.END_DOCUMENT) {
-                    throw malformed();
-                }
+            if (isProtected()) {
+                skipProtectedValue();
+                return;
+            }
+            while (child()) {
+                skip();
             }
         }
     }
@@ -907,6 +1046,11 @@ final class KdbxXml {
             this.file = file;
             this.draft = draft;
             this.path = path;
+        }
+
+        @Override
+        protected boolean takesWarning() {
+            return file.takesWarning();
         }
 
         ImportItem read() {
@@ -1054,13 +1198,14 @@ final class KdbxXml {
             if (!path.isEmpty()) {
                 names.add(path);
             }
-            for (String tag : TAG_SEPARATOR.split(draft.tags)) {
-                if (!tag.isBlank()) {
-                    names.add(tag.strip());
-                }
+            boolean allTags = splitTags(draft.tags, names);
+            List<String> tags = tags(names);
+            if (!allTags && lost.add(BitwardenJson.MANY_TAGS)) {
+                warn(Code.ITEM_TAGS_BEYOND, "tags beyond " + BitwardenJson.MAX_TAGS + " not imported",
+                        Map.of("max", BitwardenJson.MAX_TAGS));
             }
             String expires = draft.expires ? expiry(draft.expiryTime) : null;
-            EntryContent entry = new EntryContent(kind, title, username, urls, notesText, tags(names), false, expires,
+            EntryContent entry = new EntryContent(kind, title, username, urls, notesText, tags, false, expires,
                     null);
             if (!draft.binaries.isEmpty() && (file.skippedDuplicates == null
                     || !file.skippedDuplicates.matches(ImportItem.draftOf(entry)))) {
@@ -1070,6 +1215,30 @@ final class KdbxXml {
             }
             return ImportItem.entry(entry, kind.equals(EntryContent.LOGIN) ? password : null, null, history, fields,
                     attachments, index);
+        }
+
+        /** Adds the tags of {@code text} (between ";" or ","); false if it has more than {@link #MAX_TAG_PIECES}. */
+        private static boolean splitTags(String text, List<String> names) {
+            int pieces = 0;
+            int from = 0;
+            for (int i = 0; i <= text.length(); i++) {
+                if (i < text.length() && text.charAt(i) != ';' && text.charAt(i) != ',') {
+                    continue;
+                }
+                int start = from;
+                while (start < i && Character.isWhitespace(text.charAt(start))) {
+                    start++;
+                }
+                from = i + 1;
+                if (start == i) {
+                    continue;
+                }
+                if (++pieces > MAX_TAG_PIECES) {
+                    return false;
+                }
+                names.add(text.substring(start, i).strip());
+            }
+            return true;
         }
 
         private char[] own(char[] chars) {
@@ -1364,9 +1533,8 @@ final class KdbxXml {
             return unique;
         }
 
-        private String expiry(String time) {
-            Long seconds = time == null ? null : seconds(time);
-            if (seconds == null || seconds < -62_135_596_800L || seconds > 253_402_300_799L) {
+        private String expiry(long seconds) {
+            if (seconds < -62_135_596_800L || seconds > 253_402_300_799L) {
                 return null; // no time, or one KeePass never writes
             }
             String day = Instant.ofEpochSecond(seconds).atZone(ZoneOffset.UTC).toLocalDate().toString();
@@ -1521,28 +1689,82 @@ final class KdbxXml {
     // ------------------------------------------------------------------ helpers
 
     /**
-     * A time of the file in Unix seconds: KDBX 4 writes Base64 of the seconds since 0001-01-01 (little-endian int64),
-     * an XML export ISO 8601; null if it is neither.
+     * A time of the file ({@code text} from {@code from} to {@code to}) in Unix seconds: KDBX 4 writes Base64 of the
+     * seconds since 0001-01-01 (little-endian int64), an XML export ISO 8601 with {@code Z} or an offset;
+     * {@link Long#MIN_VALUE} if it is neither. Without an exception or a string for text that is no time: a file may
+     * hold a million of them.
      */
-    static Long seconds(String text) {
-        if (text.isEmpty()) {
-            return null;
-        }
-        if (text.length() == 12 && text.endsWith("=")) {
-            try {
-                byte[] raw = java.util.Base64.getDecoder().decode(text);
-                if (raw.length == 8) {
-                    return KdbxFile.u64(raw, 0) - 62_135_596_800L;
+    static long seconds(char[] text, int from, int to) {
+        if (to - from == 12 && text[to - 1] == '=') {
+            long value = 0;
+            int buffer = 0;
+            int bits = 0;
+            int shift = 0;
+            for (int i = from; i < to - 1; i++) {
+                int digit = text[i] < 128 ? BASE64[text[i]] : -1;
+                if (digit < 0) {
+                    return Long.MIN_VALUE;
                 }
-            } catch (IllegalArgumentException e) {
-                return null;
+                buffer = buffer << 6 | digit;
+                bits += 6;
+                if (bits >= 8) {
+                    bits -= 8;
+                    value |= (buffer >> bits & 0xFFL) << shift;
+                    shift += 8;
+                }
+            }
+            return value - 62_135_596_800L;
+        }
+        if (to - from < 20 || text[from + 4] != '-' || text[from + 7] != '-' || (text[from + 10] | 0x20) != 't'
+                || text[from + 13] != ':' || text[from + 16] != ':') {
+            return Long.MIN_VALUE;
+        }
+        int year = digits(text, from, 4);
+        int month = digits(text, from + 5, 2);
+        int day = digits(text, from + 8, 2);
+        int hour = digits(text, from + 11, 2);
+        int minute = digits(text, from + 14, 2);
+        int second = digits(text, from + 17, 2);
+        if (year < 0 || month < 1 || month > 12 || day < 1
+                || day > java.time.Month.of(month).length(java.time.Year.isLeap(year))
+                || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+            return Long.MIN_VALUE;
+        }
+        int at = from + 19;
+        if (text[at] == '.') {
+            int start = ++at;
+            while (at < to && text[at] >= '0' && text[at] <= '9') {
+                at++;
+            }
+            if (at == start || at == to) {
+                return Long.MIN_VALUE;
             }
         }
-        try {
-            return Instant.parse(text).getEpochSecond();
-        } catch (java.time.format.DateTimeParseException e) {
-            return null;
+        long offset = 0;
+        if (to - at == 6 && (text[at] == '+' || text[at] == '-') && text[at + 3] == ':') {
+            int hours = digits(text, at + 1, 2);
+            int minutes = digits(text, at + 4, 2);
+            if (hours < 0 || hours > 18 || minutes < 0 || minutes > 59) {
+                return Long.MIN_VALUE;
+            }
+            offset = (text[at] == '-' ? -60L : 60L) * (hours * 60L + minutes);
+        } else if (to - at != 1 || (text[at] | 0x20) != 'z') {
+            return Long.MIN_VALUE;
         }
+        return java.time.LocalDate.of(year, month, day).toEpochDay() * 86_400 + hour * 3600L + minute * 60L + second
+                - offset;
+    }
+
+    /** The number of {@code count} decimal digits at {@code at}, or -1 if one is no digit. */
+    private static int digits(char[] text, int at, int count) {
+        int value = 0;
+        for (int i = at; i < at + count; i++) {
+            if (text[i] < '0' || text[i] > '9') {
+                return -1;
+            }
+            value = value * 10 + text[i] - '0';
+        }
+        return value;
     }
 
     private static final byte[] BASE64 = new byte[128];
@@ -1568,7 +1790,7 @@ final class KdbxXml {
             int n = a << 18 | b << 12 | c << 6 | d;
             if (a < 0 || b < 0 || c < 0 || d < 0) {
                 Arrays.fill(out, (byte) 0);
-                throw KdbxFile.invalid("protectedValue", "A protected value of the KeePass database is malformed");
+                throw badProtectedValue();
             }
             if (o < out.length) {
                 out[o++] = (byte) (n >> 16);
@@ -1663,28 +1885,28 @@ final class KdbxXml {
         int b = bytes[i] & 0xFF;
         int n = b < 0x80 ? 1 : b >= 0xC2 && b <= 0xDF ? 2 : b >= 0xE0 && b <= 0xEF ? 3 : b >= 0xF0 && b <= 0xF4 ? 4 : 0;
         if (n == 0 || i + n > bytes.length) {
-            throw badUtf8();
+            throw badProtectedValue();
         }
         for (int k = 1; k < n; k++) {
             if ((bytes[i + k] & 0xC0) != 0x80) {
-                throw badUtf8();
+                throw badProtectedValue();
             }
         }
         if (n == 3) {
             int second = bytes[i + 1] & 0xFF;
             if (b == 0xE0 && second < 0xA0 || b == 0xED && second > 0x9F) {
-                throw badUtf8(); // overlong, or a surrogate
+                throw badProtectedValue(); // overlong, or a surrogate
             }
         } else if (n == 4) {
             int second = bytes[i + 1] & 0xFF;
             if (b == 0xF0 && second < 0x90 || b == 0xF4 && second > 0x8F) {
-                throw badUtf8(); // overlong, or above U+10FFFF
+                throw badProtectedValue(); // overlong, or above U+10FFFF
             }
         }
         return n;
     }
 
-    private static InvalidInputException badUtf8() {
+    private static InvalidInputException badProtectedValue() {
         return KdbxFile.invalid("protectedValue", "A protected value of the KeePass database is malformed");
     }
 

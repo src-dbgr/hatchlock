@@ -436,6 +436,7 @@ export const server: Translation<typeof source> = {
     one: "{title}: 1 Feld einer neueren Hatchlock-Version wird nicht exportiert ({labels}). Öffnen Sie den Tresor mit dieser Version, um es zu exportieren.",
     other: "{title}: {count} Felder einer neueren Hatchlock-Version werden nicht exportiert ({labels}). Öffnen Sie den Tresor mit dieser Version, um sie zu exportieren.",
   },
+  "server.IMPORT_MORE_WARNINGS": { one: "{count} weitere Warnung nicht aufgeführt.", other: "{count} weitere Warnungen nicht aufgeführt." },
   "server.EXPORT_MORE_WARNINGS": {
     one: "1 weitere Warnung ({total} insgesamt); der Export auf der Kommandozeile (hatch export) zeigt alle.",
     other: "{count} weitere Warnungen ({total} insgesamt); der Export auf der Kommandozeile (hatch export) zeigt alle.",

@@ -80,6 +80,8 @@ final class KdbxFixtures {
         Map<String, Object> kdfExtra = new LinkedHashMap<>();
         /** changes the plaintext payload (inner header and XML) before it is compressed and encrypted */
         UnaryOperator<byte[]> payloadHook = UnaryOperator.identity();
+        /** compresses the payload in another way than one GZip member (null: one member, as KeePass writes it) */
+        UnaryOperator<byte[]> compressor;
         /** extra raw header fields: id → data, written before the end field */
         Map<Integer, byte[]> extraFields = new LinkedHashMap<>();
         long seed = 1;
@@ -327,7 +329,9 @@ final class KdbxFixtures {
         field(plain, 0, new byte[0]);
         plain.write(protect(b.xml, b.innerStream, b.innerStream == 2 ? java.util.Arrays.copyOf(innerKey, 32) : innerKey));
         byte[] payload = b.payloadHook.apply(plain.toByteArray());
-        if (b.gzip) {
+        if (b.gzip && b.compressor != null) {
+            payload = b.compressor.apply(payload);
+        } else if (b.gzip) {
             ByteArrayOutputStream zipped = new ByteArrayOutputStream();
             try (GZIPOutputStream gzip = new GZIPOutputStream(zipped, 1 << 16)) {
                 if (b.bomb > 0) {

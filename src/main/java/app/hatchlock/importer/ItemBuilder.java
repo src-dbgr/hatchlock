@@ -48,12 +48,20 @@ class ItemBuilder {
         this.index = index;
     }
 
+    /** Whether another warning is kept: a reader that caps the warnings of a file counts the others instead. */
+    protected boolean takesWarning() {
+        return true;
+    }
+
     final void warn(Code code, String what) {
         warn(code, what, Map.of());
     }
 
     /** A warning about this item: {@code item} and {@code title} and {@code data}. */
     final void warn(Code code, String what, Map<String, Object> data) {
+        if (!takesWarning()) {
+            return;
+        }
         Map<String, Object> all = new LinkedHashMap<>(BitwardenJson.whereData(index, title));
         all.putAll(data);
         warnings.add(Notice.of(code, BitwardenJson.where(index, title) + ": " + what, all));

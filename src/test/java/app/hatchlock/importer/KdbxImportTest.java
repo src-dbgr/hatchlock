@@ -594,4 +594,31 @@ class KdbxImportTest {
                     .contains("secret=JBSWY3DPEHPK3PXP"));
         }
     }
+
+    @Test
+    void timesInIso8601AreReadAsWell() {
+        Map<String, String> days = new java.util.LinkedHashMap<>();
+        days.put("2027-03-01T12:00:00Z", "2027-03-01");
+        days.put("2028-02-29T23:59:59.123456789Z", "2028-02-29");
+        days.put("2027-03-01T00:30:00+02:00", "2027-02-28");
+        days.put(time(java.time.Instant.parse("2027-03-01T12:00:00Z").getEpochSecond()), "2027-03-01");
+        for (String none : List.of("2027-02-29T12:00:00Z", "2027-13-01T12:00:00Z", "2027-03-01T24:00:01Z",
+                "2027-03-01", "2027-03-01T12:00:00", "2027-03-01T12:00:00.Z", "2027-03-01T12:00:00Zx", "x", "")) {
+            days.put(none, null);
+        }
+        days.forEach((text, day) -> {
+            String times = "<Times><Expires>True</Expires><ExpiryTime> " + text + " </ExpiryTime></Times>";
+            try (EntryImportResult result = read(KdbxFixtures.builder()
+                    .xml(xml("", entry(times, "Title", "S", "*Password", "p"))).build())) {
+                assertEquals(day, result.items().getFirst().content().expires(), text);
+            }
+        });
+        String history = "<History>" + entry("", "*Password", "newer").replace(time(1_700_000_000L), "2024-01-02T00:00:00Z")
+                + entry("", "*Password", "newest").replace(time(1_700_000_000L), "2024-01-03T00:00:00Z") + "</History>";
+        try (EntryImportResult result = read(KdbxFixtures.builder()
+                .xml(xml("", entry(history, "Title", "S", "*Password", "p"))).build())) {
+            assertEquals(List.of("newest", "newer"),
+                    result.items().getFirst().history().stream().map(String::new).toList());
+        }
+    }
 }

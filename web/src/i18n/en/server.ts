@@ -413,6 +413,7 @@ export const server = {
     one: "{title}: 1 field of a newer Hatchlock version is not exported ({labels}). Open the vault with that version to export it.",
     other: "{title}: {count} fields of a newer Hatchlock version are not exported ({labels}). Open the vault with that version to export them.",
   },
+  "server.IMPORT_MORE_WARNINGS": { one: "{count} more warning not listed.", other: "{count} more warnings not listed." },
   "server.EXPORT_MORE_WARNINGS": {
     one: "1 more warning ({total} in all); the command line export (hatch export) shows them all.",
     other: "{count} more warnings ({total} in all); the command line export (hatch export) shows them all.",

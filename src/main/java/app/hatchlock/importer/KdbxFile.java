@@ -357,11 +357,20 @@ final class KdbxFile implements AutoCloseable {
             if (valueLength < 0 || valueLength > MAX_DICTIONARY_VALUE || valueLength > end - at) {
                 throw invalid("header", "A parameter list of the KeePass database is malformed");
             }
+            int expected = switch (type) { // checked before the value is read: it may be the end of the file
+                case 0x04, 0x0C -> 4;
+                case 0x05, 0x0D -> 8;
+                case 0x08 -> 1;
+                default -> valueLength;
+            };
+            if (valueLength != expected) {
+                throw invalid("header", "A parameter list of the KeePass database is malformed");
+            }
             Object value = switch (type) {
-                case 0x04 -> fixed(valueLength, 4, u32(file, at) & 0xFFFFFFFFL);
-                case 0x0C -> fixed(valueLength, 4, (long) u32(file, at));
-                case 0x05, 0x0D -> fixed(valueLength, 8, u64(file, at));
-                case 0x08 -> fixed(valueLength, 1, file[at] != 0);
+                case 0x04 -> u32(file, at) & 0xFFFFFFFFL;
+                case 0x0C -> (long) u32(file, at);
+                case 0x05, 0x0D -> u64(file, at);
+                case 0x08 -> file[at] != 0;
                 case 0x18 -> new String(file, at, valueLength, java.nio.charset.StandardCharsets.UTF_8);
                 case 0x42 -> Arrays.copyOfRange(file, at, at + valueLength);
                 default -> throw invalid("header", "A parameter list of the KeePass database has an unknown type");
@@ -375,13 +384,6 @@ final class KdbxFile implements AutoCloseable {
             throw invalid("header", "A parameter list of the KeePass database has data after its end");
         }
         return items;
-    }
-
-    private static Object fixed(int length, int expected, Object value) {
-        if (length != expected) {
-            throw invalid("header", "A parameter list of the KeePass database is malformed");
-        }
-        return value;
     }
 
     // ------------------------------------------------------------------ the key
@@ -844,10 +846,30 @@ final class KdbxFile implements AutoCloseable {
         }
     }
 
-    /** {@link GZIPInputStream} whose buffer of compressed bytes is wiped on close. */
+    /**
+     * {@link GZIPInputStream} of one member, whose buffer of compressed bytes is wiped on close. The JDK reads the
+     * next member by calling {@link #read(byte[], int, int)} from within itself, once more on the stack for every
+     * empty member, so a file of many would end in a {@link StackOverflowError}. KeePass and KeePassXC write one
+     * member: that call, a second member, refuses the file.
+     */
     private static final class WipingGzip extends GZIPInputStream {
+        private boolean reading;
+
         WipingGzip(InputStream in) throws IOException {
             super(in, 8192);
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (reading) {
+                throw new java.util.zip.ZipException("More than one GZIP member");
+            }
+            reading = true;
+            try {
+                return super.read(b, off, len);
+            } finally {
+                reading = false;
+            }
         }
 
         @Override

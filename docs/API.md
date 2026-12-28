@@ -390,6 +390,7 @@ below are all the server sends (a test checks this list against the server and t
 | `EXPORT_TITLE_TOO_LONG` | `title` | a title longer than Bitwarden imports |
 | `EXPORT_TOO_LARGE_TO_IMPORT` | `size`, `max` (MiB) | the export (or its entries without the attachments) is larger than this app imports |
 | `EXPORT_VALUE_TOO_LONG` | `title`, `what`: `password` · `previousPassword`, `max` (bytes) | a value longer than Bitwarden imports |
+| `IMPORT_MORE_WARNINGS` | `count` | the last warning of the import of a KeePass database that has more than 5 000: the number of warnings not listed (`notImported` counts every entry) |
 | `ITEM_ARCHIVED` | `item`, `title` | an archived 1Password item, imported with the tag `archived` |
 | `ITEM_ATTACHMENTS` | `item`, `title`, `count`; `app`: `protonPass` | attachments left out |
 | `ITEM_ATTACHMENT_LEFT_OUT` | `item`, `title`, `problem`: `missing` · `tooLarge` · `beyond` · `vaultFull` · `damaged` | an attachment of a 1PUX file or of this app's complete export left out: not in the archive, larger than 1 MiB, beyond 10 per entry, beyond the room of the vault, or (complete export) its content does not match its size or SHA-512, or it is not readable |
