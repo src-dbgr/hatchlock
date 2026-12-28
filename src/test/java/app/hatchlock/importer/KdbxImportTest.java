@@ -621,4 +621,41 @@ class KdbxImportTest {
                     result.items().getFirst().history().stream().map(String::new).toList());
         }
     }
+
+    /** A preview names what an import would leave out, but keeps no attachment and needs no memory for one. */
+    @Test
+    void aPreviewDecidesOnAttachmentsWithoutKeepingThem() {
+        int size = (int) ImportItem.MAX_ATTACHMENT_BYTES;
+        KdbxFixtures.Builder builder = KdbxFixtures.builder();
+        StringBuilder refs = new StringBuilder();
+        for (int i = 0; i < 12; i++) {
+            builder.binary(new byte[i == 11 ? size + 1 : size]);
+            refs.append("<Binary><Key>f").append(i).append("</Key><Value Ref=\"").append(i).append("\"/></Binary>");
+        }
+        String large = "<Binary><Key>large</Key><Value Ref=\"11\"/></Binary>";
+        byte[] file = builder.xml(xml("", entry(refs.toString(), "Title", "Files", "*Password", "p")
+                + entry(large + "<Binary><Key>last</Key><Value Ref=\"0\"/></Binary>"
+                        + "<Binary><Key>full</Key><Value Ref=\"1\"/></Binary>", "Title", "Room", "*Password", "p")))
+                .build();
+        long room = 11L * size;
+        List<Notice> imported;
+        try (ImportPreview plan = ImportFile.planKeePass(file, PASSWORD.getBytes(UTF_8), null, List.of(),
+                DuplicateMode.SKIP, room, ImportProgress.none())) {
+            imported = plan.warnings();
+        }
+        assertEquals(List.of("beyond", "beyond", "tooLarge", "vaultFull"),
+                imported.stream().map(w -> w.data().get("problem")).toList());
+        long start = ImportMemoryTest.allocated();
+        try (ImportPreview preview = ImportFile.planKeePass(file, PASSWORD.getBytes(UTF_8), null, List.of(),
+                DuplicateMode.SKIP, room, ImportProgress.none(), false)) {
+            long allocated = ImportMemoryTest.allocated() - start;
+            assertEquals(imported, preview.warnings(), "the same decisions as the import");
+            assertEquals(2, preview.count());
+            assertTrue(allocated < 4L << 20, (allocated >> 20) + " MiB for 12 MiB of attachments");
+        }
+        try (EntryImportResult result = KdbxImport.parse(file, PASSWORD.getBytes(UTF_8), null, room, null,
+                ImportProgress.none(), false)) {
+            assertTrue(result.items().stream().allMatch(item -> item.attachments().isEmpty()));
+        }
+    }
 }

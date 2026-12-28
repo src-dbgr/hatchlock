@@ -1791,7 +1791,7 @@ final class ApiHandler implements HttpHandler {
                 }
                 progress.started();
                 try (ImportPreview plan = ImportFile.planKeePass(frame.field(2), frame.field(0), frame.field(1),
-                        vault.entries(), query.duplicates(), vault.attachmentRoom(), progress)) {
+                        vault.entries(), query.duplicates(), vault.attachmentRoom(), progress, !query.preview())) {
                     frame.close(); // the password, key file and database are no longer needed
                     if (query.preview()) {
                         if (!progress.cancelled() && current()) {

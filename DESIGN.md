@@ -1408,7 +1408,9 @@ tab gets `409 IMPORT_RUNNING`. A job belongs to its vault and unlock session (a 
 unlock or a switch cancels it, and its import does not begin in another session); an import whose transaction
 began is not cancelled. The body (up to 41 MiB) is read into one array of its declared size after a heap check. Decompression is
 streamed with a running cap of 256 MiB (a GZip bomb of 256 MiB of zeros in a 300 KiB file is refused within a
-second). The MAC pass allocates nothing per block, and blocks of data under 1 KiB (except the last) are refused,
+second), and only one GZip member is read: the JDK reads the next one from within itself, so many empty members
+would overflow the stack. The inner stream runs over every protected value of the document, so those in elements
+the reader skips advance it too; else every later password would be decrypted wrongly without notice. The MAC pass allocates nothing per block, and blocks of data under 1 KiB (except the last) are refused,
 so a file cannot make it run a million HMACs. The XML is never a tree: StAX with DTDs, external entities and
 entity replacement off, no resolver, and a DTD or an entity reference refuses the file, so neither a
 billion-laughs document nor an external entity is ever expanded or read; depth, element, entry, string and history
@@ -1420,7 +1422,11 @@ encoding refuse the file: in UTF-16 or ISO-2022-JP its byte checks would not see
 tag with its attributes at 64 KiB and a text between tags at 2 MiB; a value is kept only up to 64 Ki characters
 and an entry only up to 28 000 characters of values (twice what format 7 can store), beyond which its values are
 read past without a copy and the entry is left out; at most 96 MiB of values are copied per pass, and the heap
-check runs at every entry. Those files now cost about 2 MiB per pass (refused), and 250 MiB of XML in 4 000
+check runs at every entry and every 1 000 elements. The names of strings and the tags count towards the
+characters of an entry; a group's name is read up to 200 characters and its path made once (a path of long names,
+built again for every child, cost 1.3 GiB for a file of a few KiB); a time is checked by its form without an
+exception; an entry may name 1 000 attachments; and of the warnings 5 000 are kept, the others counted
+(`IMPORT_MORE_WARNINGS`). Those files now cost about 2 MiB per pass (refused), and 250 MiB of XML in 4 000
 entries of 64 000-character notes about 31 MiB. Protected values
 (passwords and fields KeePass protects in memory) reach the parser only as Base64 of inner-stream ciphertext:
 they are decoded into owned `byte[]`, XORed with the inner stream and decoded as UTF-8 by our own strict
@@ -1429,7 +1435,8 @@ inflate buffers, Bouncy Castle's copies of the keys and the binaries no attachme
 protects become a hidden field. References and placeholders (`{REF:…}`) are never
 resolved: imported text has no meaning in Hatchlock beyond itself. *Memory:* one pass over 2 000 entries with
 five older versions each (8 MiB of XML) allocates 15 MiB (`ImportMemoryTest`; about a third of it the import
-items and their checks), preview and import being two passes; attachments add the `HeapCheck` factor of 4.
+items and their checks), preview and import being two passes; the attachments of an import add the `HeapCheck`
+factor of 4, a preview reads past them.
 Tests: files written in the test by a writer of its own on the JCE and Bouncy Castle (every cipher × KDF ×
 compression × inner stream, all key-file forms, history, recycle bin, attachments, the three forms of one-time
 codes), vectors computed outside the JVM with Python's `hashlib` and OpenSSL 3 (`kdf ARGON2D`,

@@ -46,6 +46,11 @@ public final class KdbxImport {
         }
     }
 
+    static EntryImportResult parse(byte[] file, byte[] password, byte[] keyFile, long attachmentRoom,
+                                   ImportDuplicates skipped, ImportProgress progress) {
+        return parse(file, password, keyFile, attachmentRoom, skipped, progress, true);
+    }
+
     /**
      * Reads a KeePass database.
      *
@@ -55,6 +60,7 @@ public final class KdbxImport {
      * @param attachmentRoom bytes of attachments the vault can still take
      * @param skipped        the accounts whose duplicates the import skips, or null
      * @param progress       the phase, the estimate of the key derivation and the cancel flag
+     * @param keepAttachments false for a preview: the attachments are decided on and named, but read past, not kept
      * @return the items with their attachments; the caller closes the result
      * @throws WrongKeyException                      if the password or key file does not open it
      * @throws IllegalArgumentException               for a file that is damaged, unsupported or out of bounds
@@ -62,7 +68,7 @@ public final class KdbxImport {
      * @throws app.hatchlock.crypto.ForeignKdf.Cancelled if {@code progress} was cancelled; nothing is kept
      */
     static EntryImportResult parse(byte[] file, byte[] password, byte[] keyFile, long attachmentRoom,
-                                   ImportDuplicates skipped, ImportProgress progress) {
+                                   ImportDuplicates skipped, ImportProgress progress, boolean keepAttachments) {
         if (file.length > MAX_FILE_BYTES) {
             throw new InvalidInputException(Code.IMPORT_FILE_TOO_LARGE, "The file is larger than "
                     + (MAX_FILE_BYTES >> 20) + " MiB", java.util.Map.of("max", MAX_FILE_BYTES >> 20));
@@ -84,7 +90,7 @@ public final class KdbxImport {
         }
         try (kdbx) {
             progress.reading();
-            InputStream xml = kdbx.xml(attachmentRoom, progress);
+            InputStream xml = kdbx.xml(attachmentRoom, keepAttachments, progress);
             return KdbxXml.read(xml, kdbx, attachmentRoom, skipped, progress);
         }
     }

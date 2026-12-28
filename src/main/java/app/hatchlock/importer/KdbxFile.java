@@ -112,7 +112,7 @@ final class KdbxFile implements AutoCloseable {
     record Header(int minor, Cipher cipher, boolean gzip, byte[] seed, byte[] iv, Kdf kdf, int length) {
     }
 
-    /** One binary of the inner header (an attachment's content), or why it was not kept. */
+    /** One binary of the inner header (an attachment's content, null in a preview), or why it is left out. */
     record Binary(byte[] content, String leftOut, long size) {
     }
 
@@ -559,14 +559,15 @@ final class KdbxFile implements AutoCloseable {
      * Decrypts and inflates the payload and reads the inner header: the inner stream and the binaries. A binary larger
      * than an attachment may be, or beyond {@code attachmentRoom}, is read past and not kept.
      *
+     * @param keepBinaries false for a preview: every binary is read past, its size counted as if it were kept
      * @return the XML that follows; read it before {@link #close()}
      */
-    InputStream xml(long attachmentRoom, ImportProgress progress) {
+    InputStream xml(long attachmentRoom, boolean keepBinaries, ImportProgress progress) {
         payload = new Payload();
         InputStream plain = header.gzip() ? gzip(payload) : payload;
         stream = new Capped(plain);
         try {
-            innerHeader(attachmentRoom, progress);
+            innerHeader(attachmentRoom, keepBinaries, progress);
         } catch (IOException e) {
             throw invalid("payload", "The content of the KeePass database is malformed");
         }
@@ -596,7 +597,7 @@ final class KdbxFile implements AutoCloseable {
         Arrays.fill(scratch, (byte) 0);
     }
 
-    private void innerHeader(long attachmentRoom, ImportProgress progress) throws IOException {
+    private void innerHeader(long attachmentRoom, boolean keepBinaries, ImportProgress progress) throws IOException {
         byte[] fieldHead = new byte[5];
         int streamId = -1;
         byte[] streamKey = null;
@@ -642,6 +643,10 @@ final class KdbxFile implements AutoCloseable {
                         } else if (kept + size > attachmentRoom) {
                             skip(stream, size);
                             binaries.add(new Binary(null, "vaultFull", size));
+                        } else if (!keepBinaries) {
+                            skip(stream, size);
+                            binaries.add(new Binary(null, null, size));
+                            kept += size;
                         } else {
                             HeapCheck.require(size);
                             byte[] content = new byte[(int) size];

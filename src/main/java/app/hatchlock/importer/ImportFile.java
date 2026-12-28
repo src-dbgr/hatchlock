@@ -322,9 +322,20 @@ public final class ImportFile {
      */
     public static ImportPreview planKeePass(byte[] file, byte[] password, byte[] keyFile, List<Entry> existing,
                                             DuplicateMode mode, long attachmentRoom, ImportProgress progress) {
+        return planKeePass(file, password, keyFile, existing, mode, attachmentRoom, progress, true);
+    }
+
+    /**
+     * {@link #planKeePass(byte[], byte[], byte[], List, DuplicateMode, long, ImportProgress)}; without
+     * {@code keepAttachments} (a preview) the attachments are decided on and named, but no item keeps them.
+     */
+    public static ImportPreview planKeePass(byte[] file, byte[] password, byte[] keyFile, List<Entry> existing,
+                                            DuplicateMode mode, long attachmentRoom, ImportProgress progress,
+                                            boolean keepAttachments) {
         ImportDuplicates skipped = mode == DuplicateMode.SKIP
                 ? ImportDuplicates.of(existing.stream().map(Entry::draft).toList()) : null;
-        EntryImportResult result = KdbxImport.parse(file, password, keyFile, attachmentRoom, skipped, progress);
+        EntryImportResult result = KdbxImport.parse(file, password, keyFile, attachmentRoom, skipped, progress,
+                keepAttachments);
         try {
             return EntryImportPlan.of(result, existing, mode);
         } catch (RuntimeException | Error e) {

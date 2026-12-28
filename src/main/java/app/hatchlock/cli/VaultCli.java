@@ -1935,7 +1935,7 @@ public final class VaultCli {
             app.hatchlock.importer.ImportProgress progress = new app.hatchlock.importer.ImportProgress();
             Thread ticker = keePassProgress(progress);
             try (ImportPreview plan = ImportFile.planKeePass(file, password, keyFile, vault.entries(), mode,
-                    vault.attachmentRoom(), progress)) {
+                    vault.attachmentRoom(), progress, !args.flag("--dry-run"))) {
                 ticker.interrupt();
                 Arrays.fill(password, (byte) 0);
                 previewAndImport(args, mode, plan, true);

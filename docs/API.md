@@ -1265,7 +1265,7 @@ KDBX_WRONG_KEY`: a wrong password or key file, a database that needs a YubiKey o
 then every block HMAC over the whole file before anything is decrypted (block index in the MAC, blocks up to 8 MiB,
 the final empty block and nothing after it: altered, truncated, reordered or extended files → `400 KDBX_INVALID`
 `damaged`); then decryption (AES-256-CBC, ChaCha20, Twofish-CBC; the padding is checked only after every MAC
-matched), GZip with a running cap of 256 MiB on the inflated bytes, the inner header (ChaCha20 or Salsa20 inner
+matched), GZip (one member) with a running cap of 256 MiB on the inflated bytes, the inner header (ChaCha20 or Salsa20 inner
 stream; at most 1 000 binaries, each kept only up to 1 MiB and within the vault's room) and the XML. The XML is
 read with the JDK's StAX parser: DTDs and external entities off, no entity replacement, no resolver; a document
 type or an entity reference refuses the file (`KDBX_INVALID` `dtd`), nothing is expanded, no file is read. Only UTF-8
@@ -1273,12 +1273,13 @@ is read (KeePass writes nothing else): NUL, ESC, the bytes of a UTF-16 byte orde
 another encoding refuse the file. Before the parser, a guard on the bytes refuses comments, CDATA sections and processing instructions (KeePass writes none;
 the XML declaration at the start is allowed) and caps a tag with its attributes at 64 KiB and a text between tags
 at 2 MiB (`limit` `tag`, `text`), so no single token can make the parser's buffers grow. Depth at
-most 64 elements, 2 000 000 elements, 50 000 entries (`IMPORT_TOO_MANY_ITEMS`), 1 000 strings and 1 000 older
-versions per entry, 16 attributes per element. A value over 64 Ki characters, or values of one entry beyond
-28 000 characters (twice what an entry can store), make the entry too large: it is left out with
+most 64 elements, 2 000 000 elements, 50 000 entries (`IMPORT_TOO_MANY_ITEMS`), 1 000 strings, 1 000 older
+versions and 1 000 attachments per entry, 16 attributes per element. A value over 64 Ki characters, or values of one entry beyond
+28 000 characters (twice what an entry can store; the names of its strings and its tags count), make the entry too large: it is left out with
 `ITEM_BREAKS_RULE` and its values are read past without being copied (a protected one still advances the inner
-stream); at most 96 MiB of values are copied in one pass (`limit` `values`), and the heap check runs at every
-entry. Blocks of data are at least 1 KiB, except the last (KeePass writes 1 MiB). A previous password longer than
+stream, as does every protected value in an element that is not read); at most 96 MiB of values are copied in one pass (`limit` `values`), and the heap check runs at every
+entry and every 1 000 elements. At most 60 tags of an entry are looked at (20 are kept), and 5 000 warnings are
+listed, then `IMPORT_MORE_WARNINGS` with the number of the others. Blocks of data are at least 1 KiB, except the last (KeePass writes 1 MiB). A previous password longer than
 4 096 characters is not kept.
 
 Key: `SHA-256(SHA-256(password) ‖ key-file key)`, either part left out when it is empty (as KeePassXC does; a
@@ -1306,7 +1307,8 @@ kept as literal text and named (`ITEM_PLACEHOLDER`). Passkeys (`KPEX_PASSKEY_*`)
 Named in `notImported` and not kept: colours, override URLs, auto-type settings, icons, the quality-check
 setting, CustomData (plugin and KeePassXC-Browser settings), older versions, creation and change times. KeePass
 UUIDs, group notes and icons, `Meta` (except the recycle bin) and `DeletedObjects` are not read. Protected values
-are decrypted only into arrays of the server that are wiped; preview and import each read the file again.
+are decrypted only into arrays of the server that are wiped; preview and import each read the file again. A
+preview decides on every attachment and names what is left out, but keeps none.
 
 #### `POST /api/import/encrypted?mode=preview` and `?mode=import` – encrypted export
 (`POST /api/import/age` is the same.) Imports a file written by `POST /api/export/json-age`,

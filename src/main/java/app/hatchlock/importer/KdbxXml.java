@@ -417,7 +417,7 @@ final class KdbxXml {
                 items.add(imported);
                 values.addAll(reader.lost);
             } catch (IllegalArgumentException e) {
-                attachmentBytes -= imported.attachmentBytes();
+                reader.releaseRoom();
                 imported.close();
                 breaksRule(imported.draft().site(), e);
                 skippedItems.add(BitwardenJson.BREAKS_RULE);
@@ -1039,6 +1039,9 @@ final class KdbxXml {
         private final String path;
         private What skippedAs;
         private final List<ImportItem.Attachment> attachments = new ArrayList<>();
+        /** attachments the entry takes and their bytes (in a preview they are only counted) */
+        private int taken;
+        private long takenBytes;
         private final Set<String> attachmentNames = new HashSet<>();
 
         EntryReader(Reader file, Draft draft, int index, String path) {
@@ -1069,10 +1072,16 @@ final class KdbxXml {
                 if (result == null) {
                     for (ImportItem.Attachment attachment : attachments) {
                         Arrays.fill(attachment.content(), (byte) 0);
-                        file.attachmentBytes -= attachment.content().length;
                     }
+                    releaseRoom();
                 }
             }
+        }
+
+        /** The entry is left out: the room its attachments took is free again. */
+        void releaseRoom() {
+            file.attachmentBytes -= takenBytes;
+            takenBytes = 0;
         }
 
         private String string(String key) {
@@ -1490,7 +1499,7 @@ final class KdbxXml {
                 return;
             }
             KdbxFile.Binary binary = binaries.get(at);
-            if (attachments.size() == ImportItem.MAX_ATTACHMENTS) {
+            if (taken == ImportItem.MAX_ATTACHMENTS) {
                 leftOut("beyond", "an attachment beyond the " + ImportItem.MAX_ATTACHMENTS + " an entry may have not"
                         + " imported", OnePasswordJson.ATTACHMENT_BEYOND);
                 return;
@@ -1499,16 +1508,21 @@ final class KdbxXml {
                 leftOut("tooLarge", "an attachment larger than 1 MiB not imported", OnePasswordJson.ATTACHMENT_TOO_LARGE);
                 return;
             }
-            if (binary.content() == null || file.attachmentBytes + binary.size() > file.attachmentRoom) {
+            if (binary.leftOut() != null || file.attachmentBytes + binary.size() > file.attachmentRoom) {
                 leftOut("vaultFull", "an attachment beyond the 32 MiB a vault may hold not imported",
                         OnePasswordJson.ATTACHMENT_VAULT_FULL);
                 return;
+            }
+            taken++;
+            takenBytes += binary.size();
+            file.attachmentBytes += binary.size();
+            if (binary.content() == null) {
+                return; // a preview: counted, nothing kept
             }
             HeapCheck.require(binary.size());
             String unique = uniqueName(ImportItem.attachmentName(name.isBlank() ? "attachment" : name.strip()));
             byte[] content = binary.content().clone();
             attachments.add(new ImportItem.Attachment(unique, content));
-            file.attachmentBytes += content.length;
         }
 
         private void leftOut(String problem, String what, What summary) {
