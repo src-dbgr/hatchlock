@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, setSessionToken } from "./api/client";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { api, ApiError, forgetProof, isFatal, setSessionToken } from "./api/client";
 import type { StateInfo } from "./api/types";
 import { AlertIcon, PowerIcon } from "./components/Icons";
 import { ToastRegion, useToasts } from "./components/Toasts";
@@ -8,6 +8,7 @@ import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
 import { useI18n } from "./i18n";
 import { awayNotice, lockedMessage } from "./lib/format";
 import { RepromptCancelled } from "./lib/reprompt";
+import { forgetToken, goneReason, leaveAfterStop, RETRY_DELAY_MS, type GoneReason } from "./lib/stopped";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
@@ -16,8 +17,14 @@ import { TooNew } from "./screens/TooNew";
 import { Unlock } from "./screens/Unlock";
 import { Vault } from "./screens/Vault";
 
-/** Why this tab cannot go on: its session is invalid, the app is shutting down, or it is not running. */
-type FatalReason = "session" | "shutdown" | "network";
+/**
+ * Why this tab cannot go on: its session is invalid, the app is shutting down, it is not running,
+ * or something else answers at its address (no page proof, lib/instanceProof).
+ */
+type FatalReason = "session" | GoneReason;
+
+/** After these the tab leaves its address for about:blank (lib/stopped): the app ended, or someone else answers there. */
+const LEAVES: readonly FatalReason[] = ["shutdown", "unverified"];
 
 type Screen =
   | { kind: "loading" }
@@ -28,6 +35,8 @@ type Screen =
   | { kind: "locked"; notice: string | null }
   | { kind: "tooNew" }
   | { kind: "vault" }
+  /** The user locked, the server has not confirmed it yet; `failed` after a try that did not work. */
+  | { kind: "locking"; failed: boolean }
   | { kind: "recover"; interrupted: boolean };
 
 /** Reads the token (hash → sessionStorage, hash stripped) and hands it to the API client. */
@@ -64,6 +73,37 @@ export function App() {
   infoRef.current = info;
   // handleError re-reads the state for the restricted recover flow; refresh itself is defined below
   const refreshRef = useRef<(notice?: string | null) => Promise<void>>(async () => undefined);
+  /** Set while a request without an answer is being checked (one retry, lib/stopped). */
+  const checkingRef = useRef(false);
+  /** Counts the sessions of this document (a second start hands over a new token): a retry of an older one is void. */
+  const sessionRef = useRef(0);
+  /** The lock that is not confirmed yet: nothing may show the entries again meanwhile (see lock). */
+  const lockingRef = useRef<{ readonly notice: string | null } | null>(null);
+  /** Set once the app is gone (or unmounted): nothing here asks it again. */
+  const stoppedRef = useRef(false);
+
+  // An unmounted app asks nothing again either: its late retry must not end a later session.
+  useEffect(() => {
+    stoppedRef.current = false;
+    return () => {
+      stoppedRef.current = true;
+    };
+  }, []);
+
+  /**
+   * The app is gone (or going): forget the token, so that a program that may take the address
+   * later never receives it, and show the static message. No further retry, no reload.
+   */
+  const stopped = useCallback(
+    (reason: FatalReason) => {
+      stoppedRef.current = true;
+      void clipboard.flush();
+      forgetToken(TOKEN_KEY);
+      setSessionToken(null);
+      setScreen({ kind: "fatal", reason });
+    },
+    [clipboard],
+  );
 
   const handleError = useCallback(
     (err: unknown) => {
@@ -72,6 +112,7 @@ export function App() {
         notify(t("common.somethingWentWrong"), "error");
         return;
       }
+      if (stoppedRef.current && isFatal(err)) return; // the tab already shows why it stopped
       switch (err.kind) {
         case "locked":
           if (err.reason === "RECOVERING") {
@@ -79,22 +120,41 @@ export function App() {
             return;
           }
           void clipboard.flush();
-          setScreen({ kind: "locked", notice: lockedMessage(infoRef.current?.idleLockSeconds ?? 0) });
+          setScreen({
+            kind: "locked",
+            // the user's own lock got through, only its answer did not come first
+            notice: lockingRef.current !== null ? lockingRef.current.notice : lockedMessage(infoRef.current?.idleLockSeconds ?? 0),
+          });
           return;
         case "session":
           setScreen({ kind: "fatal", reason: "session" });
           return;
         case "shutdown":
-          setScreen({ kind: "fatal", reason: "shutdown" });
+          stopped("shutdown");
           return;
-        case "network":
-          setScreen({ kind: "fatal", reason: "network" });
+        case "unverified":
+          // the server did not prove that it knows the token: it is not the app, and was sent nothing
+          stopped("unverified");
           return;
+        case "network": {
+          // no answer at all: one retry after a few seconds before the tab gives up (lib/stopped)
+          if (stoppedRef.current || checkingRef.current) return;
+          checkingRef.current = true;
+          const session = sessionRef.current;
+          void goneReason(api.goneReason).then((gone) => {
+            if (sessionRef.current !== session) return;
+            checkingRef.current = false;
+            if (stoppedRef.current) return; // found out meanwhile: the tab already shows why
+            if (gone !== null) stopped(gone);
+            else notify(t("app.network.interrupted"), "error");
+          });
+          return;
+        }
         default:
           notify(err.message, "error");
       }
     },
-    [clipboard, notify, t],
+    [clipboard, notify, stopped, t],
   );
 
   const refresh = useCallback(
@@ -102,6 +162,7 @@ export function App() {
       try {
         const next = await api.state();
         setInfo(next);
+        if (lockingRef.current !== null && next.state === "UNLOCKED") return; // asked before the lock got through
         setScreen(screenFor(next, notice));
       } catch (err) {
         handleError(err);
@@ -122,6 +183,9 @@ export function App() {
     const onHashChange = () => {
       if (tokenFromHash(window.location.hash) === null) return;
       if (adoptToken() === null) return;
+      stoppedRef.current = false; // a new session for this document
+      sessionRef.current++;
+      checkingRef.current = false;
       setScreen((s) => (s.kind === "noToken" || s.kind === "fatal" || s.kind === "closed" ? { kind: "loading" } : s));
       void refresh();
     };
@@ -136,11 +200,22 @@ export function App() {
   // server at once, so the lock screen shows instead of the entry list (DESIGN.md, section
   // 10); an unlocked vault's state brings what browsers asked for meanwhile. Asking for the
   // state does not count as activity on the server.
+  //
+  // The same moments are the heartbeat of the page proof (lib/instanceProof): on every screen with a
+  // session the tab asks the app to prove itself again, so that a tab left open while the app stopped
+  // learns it before the user types anything into it.
   const screenRef = useRef(screen);
   screenRef.current = screen;
   useEffect(() => {
     const check = () => {
-      if (document.visibilityState === "hidden" || screenRef.current.kind !== "vault") return;
+      if (document.visibilityState === "hidden" || stoppedRef.current) return;
+      const kind = screenRef.current.kind;
+      if (kind === "noToken" || kind === "fatal" || kind === "closed" || kind === "loading") return;
+      forgetProof();
+      if (kind !== "vault") {
+        api.verifyInstance().catch((err: unknown) => handleError(err));
+        return;
+      }
       api.state().then(
         (next) => {
           if (screenRef.current.kind !== "vault") return;
@@ -168,19 +243,48 @@ export function App() {
   // Leaving the page (unmount): do not leave a copied password behind.
   useEffect(() => () => void clipboard.flush(), [clipboard]);
 
+  // A lock is pending only as long as its screen shows: whatever replaces it (the lock screen after another
+  // answer, a message that the app is gone) ends it, so it can never hide or end a later unlock. In the
+  // commit itself: a later effect of the screen before could end a lock that has just begun.
+  useLayoutEffect(() => {
+    if (screen.kind !== "locking") lockingRef.current = null;
+  }, [screen]);
+
+  /**
+   * Hides the entries at once, whatever the server answers, then asks for the lock until it is confirmed
+   * (an earlier answer may have been lost, or the rate limit is used up by another program), the app is
+   * gone or this tab ends.
+   */
   const lock = useCallback(
     async (reason: "manual" | "idle") => {
-      await clipboard.flush();
+      if (lockingRef.current !== null) return;
+      const mine = { notice: reason === "idle" ? lockedMessage(infoRef.current?.idleLockSeconds ?? 0) : null };
+      lockingRef.current = mine;
+      const pending = () => lockingRef.current === mine && !stoppedRef.current;
+      const failed = () => setScreen((s) => (s.kind === "locking" ? { kind: "locking", failed: true } : s));
+      setScreen({ kind: "locking", failed: false });
+      void clipboard.flush();
+      const slow = setTimeout(() => pending() && failed(), RETRY_DELAY_MS); // no answer at all yet
       try {
-        await api.lock();
-      } catch (err) {
-        if (!(err instanceof ApiError && err.kind === "locked")) {
-          handleError(err);
-          return;
+        while (pending()) {
+          try {
+            await api.lock(pending);
+            break;
+          } catch (err) {
+            if (!pending()) return;
+            if (err instanceof ApiError && err.kind === "locked") break;
+            if (isFatal(err)) {
+              handleError(err); // no answer: it finds out whether the app is gone
+              if (!(err instanceof ApiError && err.kind === "network")) return;
+            }
+            failed();
+            await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+          }
         }
+        if (pending()) setScreen({ kind: "locked", notice: mine.notice });
+      } finally {
+        clearTimeout(slow);
       }
-      const notice = reason === "idle" ? lockedMessage(infoRef.current?.idleLockSeconds ?? 0) : null;
-      setScreen({ kind: "locked", notice });
     },
     [clipboard, handleError],
   );
@@ -190,20 +294,26 @@ export function App() {
     try {
       await api.quit();
     } catch (err) {
-      // The server may stop before the response arrives; anything else is a real error.
-      if (!(err instanceof ApiError && err.kind === "network")) {
+      // The server may stop before the response arrives. Anything else is a real error, also no answer
+      // to the page proof before it: then the request was never sent (handleError finds out the rest).
+      if (!(err instanceof ApiError && err.kind === "network" && err.sent)) {
         handleError(err);
         return;
       }
     }
-    try {
-      window.sessionStorage.removeItem(TOKEN_KEY);
-    } catch {
-      // ignore
-    }
+    stoppedRef.current = true;
+    forgetToken(TOKEN_KEY);
     setSessionToken(null);
     setScreen({ kind: "closed" });
   }, [clipboard, handleError]);
+
+  // After Quit, a shutdown or a failed proof: the message for a few seconds, then about:blank, so a
+  // reload never reaches the port again.
+  const leaves = screen.kind === "closed" || (screen.kind === "fatal" && LEAVES.includes(screen.reason));
+  useEffect(() => {
+    if (!leaves) return;
+    return leaveAfterStop(window.location);
+  }, [leaves]);
 
   const refreshInfo = useCallback(async () => {
     try {
@@ -255,13 +365,26 @@ export function App() {
         );
       case "loading":
         return <LoadingScreen />;
+      case "locking":
+        return (
+          <MessageScreen title={t("app.locking.title")}>
+            <p className="muted" role="status">
+              {screen.failed ? t("app.locking.failed") : null}
+            </p>
+            {screen.failed ? (
+              <button type="button" className="button" onClick={() => void quit()}>
+                <PowerIcon /> {t("app.quit.button")}
+              </button>
+            ) : null}
+          </MessageScreen>
+        );
       default:
         break;
     }
     if (services === null) return <LoadingScreen />;
     return (
       <AppContext.Provider value={services}>
-        {screen.kind === "create" ? <CreateVault onCreated={() => void refresh()} /> : null}
+        {screen.kind === "create" ? <CreateVault key={info?.vault.name} onCreated={() => void refresh()} /> : null}
         {screen.kind === "locked" ? (
           <Unlock
             notice={screen.notice}

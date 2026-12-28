@@ -192,4 +192,23 @@ class MainTest {
             assertTrue(Main.exclusiveBindRefusal(os, null).isEmpty(), String.valueOf(os));
         }
     }
+
+    /** Only the browser app started by the app's own launcher (from the desktop) shows a refusal in the browser. */
+    @Test
+    void onlyTheAppLauncherShowsTheRefusalInTheBrowser() {
+        Arguments app = Arguments.parse(new String[0]);
+        assertTrue(Main.showsRefusalPage(app, "/Applications/Hatchlock.app/Contents/MacOS/Hatchlock"));
+        assertTrue(Main.showsRefusalPage(app, "C:\\Program Files\\Hatchlock\\Hatchlock.exe"));
+        assertTrue(Main.showsRefusalPage(app, "/opt/hatchlock/bin/Hatchlock"));
+        assertTrue(Main.showsRefusalPage(Arguments.parse(new String[]{"--vault", "work"}), "/opt/hatchlock/bin/Hatchlock"));
+
+        assertFalse(Main.showsRefusalPage(app, null), "the jar or a relaunch: standard error is seen");
+        assertFalse(Main.showsRefusalPage(app, "/Applications/Hatchlock.app/Contents/MacOS/hatch"), "hatch in a terminal");
+        assertFalse(Main.showsRefusalPage(app, "C:\\Program Files\\Hatchlock\\hatch.exe"));
+        assertFalse(Main.showsRefusalPage(app, "/opt/hatchlock/bin/hatchlock-bridge"));
+        assertFalse(Main.showsRefusalPage(app, ""));
+        assertFalse(Main.showsRefusalPage(Arguments.parse(new String[]{"--no-browser"}), "/opt/hatchlock/bin/Hatchlock"));
+        assertFalse(Main.showsRefusalPage(Arguments.parse(new String[]{"list"}), "/opt/hatchlock/bin/Hatchlock"),
+                "a command, even through the app's launcher");
+    }
 }

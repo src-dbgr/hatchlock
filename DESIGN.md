@@ -240,17 +240,22 @@ button of the web app) share one implementation, `PassphraseGenerator`:
 ### 6.2 Strength estimate and policy
 
 Passphrases that people choose themselves have no exact strength. The web
-app estimates it with zxcvbn-ts (dictionaries of common passwords, words and
-names, keyboard patterns, dates, l33t), **only in the browser**:
+app estimates it with zxcvbn-ts (dictionaries of common passwords, English and
+German words and names, keyboard patterns, dates, l33t), **only in the browser**;
+the server adds a lookup in a downloaded leak list (below):
 
 * The passphrase is already a JavaScript string there (section 10), so the
   estimate adds no copy that could be avoided. A server-side check would need
   the passphrase as a `String` (every strength library works on strings),
   against section 7; no Java strength library is used.
-* zxcvbn is loaded with a dynamic import by the screens that ask for a new
-  master passphrase and by the export dialog (export passphrase, 9.10), not
-  with the main bundle. Nothing is looked up online
-  (no breach lists): nothing leaves the computer.
+* zxcvbn is part of the page's one script (section 10, "One script"); it is
+  set up only by the screens that ask for a new master passphrase and by the
+  export dialog (export passphrase, 9.10): its core, the common dictionaries
+  and the English and German ones (`@zxcvbn-ts/language-en`,
+  `@zxcvbn-ts/language-de`, of each only the dictionary; the hints come from
+  the app's own catalog), about 2.6 MB (1.3 MB gzip). The German words count
+  whatever the UI language: a German word is as easy to guess under an English
+  UI. Nothing is looked up online: nothing leaves the computer.
 * **Only zxcvbn's guess estimate is used, not its 0–4 score.** zxcvbn's score
   bands are made for logins on websites (score 4 from 10^10 guesses). Here the
   attack that matters is offline: someone with a copy of the vault file
@@ -294,13 +299,40 @@ names, keyboard patterns, dates, l33t), **only in the browser**:
   for 6 words, Very strong; 5 words, 64.6 bits ≈ 10^19, too). Once edited it
   is estimated like any other. The value that was checked is the value that
   is sent; the fields are locked meanwhile.
-* **If zxcvbn cannot be loaded** (a damaged installation), the meter says
+* **If zxcvbn cannot be set up**, the meter says
   "Strength could not be estimated" and the web app accepts any passphrase
   that meets the minimum length: the same rule the server enforces anyway.
   Refusing would lock the user out of creating a vault for no security gain.
-* **The server only enforces the minimum length** (`MasterPassphrase`,
-  12 characters) for every client, the command line included. The command
-  line shows no estimate; `hatch init` and `hatch master` point to
+* **Leaked passphrases, offline.** zxcvbn knows only its dictionaries; a
+  passphrase from a leak can look strong to it. With a downloaded copy of
+  Have I Been Pwned's Pwned Passwords (the file of the password report,
+  9.16) the server refuses a new master or export passphrase found there,
+  however long it is ("Too weak: found N times in leaked passwords",
+  `PASSPHRASE_BREACHED`). The web app sends the path that *Check passwords*
+  remembers with the request that sets the passphrase (`X-Breach-File`,
+  docs/API.md "Leak check of a new passphrase"): creating the vault, the
+  recover flow, a change of the master, a re-key and an encrypted export. The
+  passphrase is sent with that request anyway, so the check adds no request
+  and no copy: `health/PassphraseLeaks` looks up the UTF-8 bytes of the
+  `Secret` the key derivation gets (NFC for a master, as typed for an export)
+  with `BreachList`, which wipes its SHA-1. The passphrase fields say whether
+  the file will be used ("Checked against your Pwned Passwords file …" or
+  "Not checked: no Pwned Passwords file is set"). A remembered file that
+  cannot be used (moved, deleted, another format) does not block: the
+  request goes on and the app says that the check was skipped and why. A
+  change that keeps the master (only the key file changes) is not checked.
+  A network path (`\\host\share\…`, `//host/…`) is never opened, here or
+  for the password report (`BreachList.localPath`): it would contact that
+  host, on Windows with the user's credentials, and an unreachable share can
+  hang the request.
+  On the command line `--breached <file>` does the same for `hatch init`,
+  `recover`, `master`, `rekey` and `export`; there a file that cannot be used
+  is an error before any passphrase is asked for, since it was just typed.
+  No online lookup, not even the k-anonymity range API (9.16).
+* **The server enforces only the minimum length** (`MasterPassphrase`,
+  12 characters) for every client, the command line included, and with a
+  leak file the lookup above; it does not rate strength. The command line
+  shows no estimate; `hatch init` and `hatch master` point to
   `hatch passphrase` instead.
 * With a key file (section 9.3) the vault file alone gives no offline oracle
   (section 9.8), so a weaker passphrase is less of a risk; the create screen
@@ -390,7 +422,7 @@ garbage collector.** What remains is listed at the end of this section.
   * The hardened process does not trust its command line: before it reads any
     input it reads the options in effect (`HotSpotDiagnosticMXBean`, module
     `jdk.management`) and checks (`JvmOptions`) every `-XX` flag and `-D`
-    property of `FLAGS`, no heap dump (`HeapDumpOnOutOfMemoryError`,
+    property of `FLAGS` (but `java.net.preferIPv4Stack`, below), no heap dump (`HeapDumpOnOutOfMemoryError`,
     `HeapDumpBefore/AfterFullGC`), no `OnError`/`OnOutOfMemoryError` command,
     none of the options that load code or open the JVM among all its input
     arguments (those of the variables included): agents (`-javaagent`,
@@ -421,6 +453,28 @@ garbage collector.** What remains is listed at the end of this section.
     `_JAVA_OPTIONS`, so the same check of the options in effect decides: a
     weakened JVM refuses to start, a variable that leaves the hardening intact
     (say a `-D` option) gets one note on standard error.
+  * Started from the desktop (macOS Finder or Dock, the Windows launcher,
+    which has no console, a Linux desktop entry), nobody sees standard error,
+    and the app would silently not appear. So when the browser app (no
+    command, no `--no-browser`) is refused and the JVM was started by the
+    app's own launcher (`jpackage.app-path` ends in `Hatchlock`, not `hatch`
+    or the relay), it also opens a page in the default browser
+    (`web.WeakenedJvmPage`) the way the app opens its own address
+    (`BrowserLauncher.showPage`: an owner-only temporary file, opened with
+    `open`, `rundll32 url.dll,FileProtocolHandler` or `xdg-open` with the
+    file's path as the one argument, deleted once the browser has read it).
+    The page has no script and a Content Security Policy of
+    `default-src 'none'`; it names the weakened settings and the variables
+    that are set (from the fixed lists of `JvmOptions`, reduced to plain
+    characters and escaped), never a value, and says where desktop apps get
+    such variables on that system (`launchctl setenv` on macOS, the user and
+    system environment variables on Windows, `~/.profile`, `environment.d`
+    or `/etc/environment` on Linux). The weakened process does nothing else:
+    no vault, no input, no server. A native dialog (`osascript`, PowerShell
+    or `msg`, `zenity`/`kdialog`) was not taken: three tools with their own
+    quoting, missing on many systems (`msg` on Windows Home, `zenity` and
+    `kdialog` on many Linux desktops), while a browser is what the app needs
+    anyway.
   * The relay of the browser bridge (`hatchlock-bridge`, 9.19) is a jpackage
     launcher as well, started by the browser with the browser's environment.
     It runs the same check against its own flags (`Relay.JVM_FLAGS`: no
@@ -779,14 +833,16 @@ run applies its own DACL again instead of refusing the folder.
 The file holds `key=value` lines:
 
 ```
-proto=1
+proto=2
 port=53124
 token=<43 base64url characters>
+hosts=127.0.0.1,::1
 folder=<base64url of the UTF-8 bytes of the vault folder's real path>
 ```
 
-`proto` names the hand-off protocol (`1`: the app listens on `127.0.0.1` only,
-the challenge below). It is written owner-only (`600`; on Windows a protected
+`proto` names the hand-off protocol (`2`: the app is on `http://localhost` and
+answers challenge v2 on every address of `hosts`, below). `hosts` is
+`127.0.0.1,::1`, or `127.0.0.1` only on Linux without any IPv6 stack (section 10). It is written owner-only (`600`; on Windows a protected
 owner-only DACL), atomically, and deleted when the app stops (compared and
 deleted while the lock is still held, so it never deletes a newer instance's
 file). Temporary files a crash left while writing it are deleted at the next
@@ -840,27 +896,53 @@ app and exit; closing the tab never locks the user out. The token
 in the file gives no more than the address the browser was opened with, and
 only the user can read it.
 
-**Starters for the next protocol.** A starter also knows
-`proto=2`, which instances write once the app moves to `http://localhost`
-(docs/concepts/unlock-and-recovery.md, section 6); instances of this version
-still write `proto=1`. A `proto=2` file adds `hosts=127.0.0.1,::1` (or
-`hosts=127.0.0.1`, only on Linux without an IPv6 loopback); any other `hosts`
-value, or none, makes the file invalid. The starter sends **challenge v2** to
-every address listed, `http://127.0.0.1:P` and `http://[::1]:P`: the answer
-must be `HMAC-SHA-256(key = token, message = nonce || 0x00 || A)`, where `A` is
-the fixed text of the address dialled, `127.0.0.1:P` or `[::1]:P` (`P` in
-decimal), so a program squatting one address cannot relay the nonce to the
-instance on the other and pass the answer off as its own. Both answers must
-name the same vault. Then `localhost` must resolve, through the system
-resolver, to `127.0.0.1` and `::1` only; only then is
-`http://localhost:P/#token=…` opened. A `hosts=127.0.0.1` file is accepted only
-if `[::1]:0` cannot be bound and `/proc/net/if_inet6` is absent (Linux);
-otherwise someone else could take `[::1]:P`, and the start says to restart
-Hatchlock. Any failed check opens nothing ("Another program is listening on
-this app's address, or Hatchlock is overloaded", or "localhost is not set up
-as expected"). The construction is frozen by known-answer vectors
-(`challenge-v2-vectors.txt`, pinned by its hash in `ChallengeV2VectorsTest`)
-that the instances of the localhost release must pass unchanged.
+**Hand-off to `proto=2`.** A `proto=2` file needs `hosts=127.0.0.1,::1` or
+`hosts=127.0.0.1`; any other `hosts` value, or none, makes the file invalid.
+The starter sends **challenge v2** to every address listed,
+`http://127.0.0.1:P` and `http://[::1]:P`: the answer must be
+`HMAC-SHA-256(key = token, message = nonce || 0x00 || A)`, where `A` is the
+fixed text of the address dialled, `127.0.0.1:P` or `[::1]:P` (`P` in
+decimal). The server takes `A` from the listener that accepted the connection,
+fixed when the listener is created, never from the `Host` header, and answers
+the challenge only when `Host` is exactly that same literal. So a program
+squatting one address cannot relay the nonce to the instance on the other and
+pass the answer off as its own. Both answers must name the same vault. Then
+`localhost` must resolve, through the system resolver, to `127.0.0.1` and
+`::1` only; only then is `http://localhost:P/#token=…` opened. A
+`hosts=127.0.0.1` file is accepted only if `[::1]:0` cannot be bound and
+`/proc/net/if_inet6` is absent (Linux); otherwise someone else could take
+`[::1]:P`, and the start says to restart Hatchlock. Any failed check opens
+nothing ("Another program is listening on this app's address, or Hatchlock is
+overloaded", or "localhost is not set up as expected"). The construction is
+frozen by known-answer vectors (`challenge-v2-vectors.txt`, pinned by its hash
+in `ChallengeV2VectorsTest`).
+
+Between the last verified challenge and the browser loading the page there is
+a short window (the starter exits, the system opens the redirect file, the
+browser connects). If the instance quits within it and another program binds
+its port at once (one of the two addresses is enough: the browser tries the
+other one when the first refuses), the browser loads that program's page,
+which can read the token from the address. The token is worthless by then (it
+ends with the instance), but the page could ask for the master passphrase in
+a tab that looks like Hatchlock's. This is accepted: it needs the instance to
+quit at exactly that moment, and the user has just started Hatchlock and gets
+a page that did not come from it; nothing narrows the window further without
+the browser itself checking the server.
+
+**Older instances (`proto=1`).** Versions before the move to `localhost`
+listen on `127.0.0.1` only and answer `HMAC-SHA-256(token, nonce)`. A starter
+challenges such an instance on `127.0.0.1:P` and, on success, opens its own
+page `http://127.0.0.1:P/#token=…` as before; it says that an older Hatchlock
+is running and that quitting it is needed to use this version. A failed check
+(a wrong or missing proof, no answer) is the same alarm as under `proto=2`:
+the instance's lock is held, so something else answers on its port. Starters of
+those versions do not know `proto=2` and report "A newer Hatchlock is running".
+
+Every explanation of a refused start or hand-off is printed and also opened as
+a local page (a start from the Dock or the Start menu has no terminal), through
+the same kind of private file as the app's address: static text of the app
+with a link to the README's *Troubleshooting*, no token, port or vault name
+(`ExplanationPage`).
 
 If two starts race and the other one wins the instance lock, the
 loser stops its own server again and hands off to the winner. Two starts for
@@ -870,13 +952,24 @@ it; only if none appears (a `hatch` command holds the vault) does it say so.
 
 Requests without the session token are cheap: a rejected one gets a constant
 `403` with `Connection: close`, its body is never read. Requests without the
-token pass a token bucket (64 at once, 16 per second): one bucket for rejected
-requests, another for static files and the instance challenge, so a flood of
-wrong tokens never blocks a page reload or a second start. Beyond its bucket a
+token pass a token bucket: one for rejected requests and one for static files
+and the instance challenge (64 at once, 16 per second each), and one for the
+page proof (64 at once, 32 per second). Method and nonce of a page proof are
+checked before its bucket: a request without a well-formed nonce is charged to
+the bucket of the rejected ones. That is all another website can cause: the
+nonce header needs a CORS preflight, which is refused. So a flood of wrong
+tokens never blocks a page reload, a second start or an open tab, and a website
+never blocks an open tab. Beyond its bucket a
 request gets a bodiless `429` with `Connection: close` and no work. (It must
 be answered: an exchange closed without an answer closes its connection behind
-the JDK server's back, which then counts it against its 32 connections for
-good.) Requests with the token are never limited.
+the JDK server's back, which then counts it against its connection limit for
+good.) Requests with the token are never limited themselves, but the tab asks
+for a page proof before them, so a local process that floods the page proof
+with well-formed nonces keeps the tab from sending anything, Lock and Quit
+included, for as long as it goes on. The tab repeats a limited proof request
+three times within two seconds and then says that nothing was sent; the
+auto-lock does not depend on the tab. That is availability only, like the
+memory flood below.
 
 The rate limit protects the user's own requests, not the memory. Under the
 Epsilon GC every connection allocates memory for good, about 60 KiB in the
@@ -965,9 +1058,12 @@ the Epsilon GC.
   never vaults and edits in them are stranded. The vault list of the web app
   (*Manage vaults*) and `hatch vaults` name every other `.db` file of the folder
   (not hidden ones, not in subfolders) under "Possible sync conflict copies",
-  with the vault whose name it starts with, and point to `hatch vaults
-  restore`. Only names are read: nothing is opened (a cloud placeholder is not
-  downloaded), changed or deleted. Limits: a copy whose name happens to be a
+  with the vault whose name it starts with. Listing reads names only: nothing is
+  opened (a cloud placeholder is not downloaded), changed or deleted. *Merge into
+  <vault>* (web app, the open and unlocked vault; `POST /api/vault/merge` takes only
+  a file of that list, by name) and `hatch vaults merge <file> <vault>` bring a
+  copy's changes back (9.21); `hatch vaults restore` takes one in as a vault of
+  its own. Limits: a copy whose name happens to be a
   valid vault name (OneDrive's `vault-laptop.db` from a computer named in lower
   case) is listed as a vault of its own, not as a copy; on a case-insensitive
   file system a file renamed by hand to `Vault.db` is listed as a copy, and
@@ -1745,9 +1841,10 @@ refers to, every attachment header and chunk of its attachments, the keyring key
 remaining token needs, and in its place a **tombstone**, a sealed record under the same id (aad
 `tombstone/<id>`) with the time of the purge, the entry's last `rev` + 1 and an empty `ext`.
 Nothing else of the entry remains, and an entry and a tombstone with the same id never exist
-together (checked on unlock). Tombstones tell the planned sync that an entry was deleted on
-purpose, so they are never removed in format 7 (about 150 bytes each); the sync decides later
-when they can go. `VaultService.delete` (`hatch rm`, `DELETE /api/entries/{id}`) is such a purge
+together (checked on unlock). Its `ext` holds the entry's `ext.sync` with one more edit of this
+device (9.21), so that a merge knows which versions the purge had seen. Tombstones tell a merge
+that an entry was deleted on purpose, so they are never removed in format 7 (about 150 bytes
+each). `VaultService.delete` (`hatch rm`, `DELETE /api/entries/{id}`) is such a purge
 at once (*delete for good*). An **interactive** unlock of a writable vault purges every entry
 trashed more than 30 days before (wall clock; a clock set forward purges early, only what the
 user deleted), all in one transaction; a non-interactive unlock never writes, and a read-only
@@ -2229,8 +2326,9 @@ itself at start (`CoreDumps`, 7.2), a failure as one line on standard error. Ste
    flag undone or code loaded (typically by `_JAVA_OPTIONS` or `JAVA_TOOL_OPTIONS` in the browser's
    environment) ends it with one line on standard error, naming the settings and the variables set but
    no value, and exit code 4, nothing sent. The extension sees a host that exited before any answer
-   (`HOST_EXITED`) and shows "The connection to Hatchlock stopped." with its general advice to set up
-   the browsers again; the cause is in the browser's log of native hosts.
+   (`HOST_EXITED`) and shows "The connection to Hatchlock stopped." with a list of likely causes,
+   Java option variables in the browser's environment among them; the exact cause is in the browser's
+   log of native hosts.
 1. The canonical caller `O` from the browser's arguments (`chrome-extension://<id>/`, Firefox's
    manifest path and add-on id); any other form ends it with exit code 2.
 2. Started from an installation, the installation check below on itself; if it fails, a line on
@@ -2536,27 +2634,167 @@ site has the new password the previous ones are no longer needed. It is irrevers
 and no passkey or device slots (concept 8; the others are pointed to the web app), `hatch rotation [done <entry> |
 forget]` for the list.
 
+### 9.21 Version vectors and the merge of a conflict copy
+
+Concept docs/concepts/folder-sync.md (phase 1), rules docs/sync-1.md. Sync through a folder
+(snapshots per device, phase 2) is not built; what is built is what it rests on, and the manual
+merge of a conflict copy that a sync service left next to a vault in a synced folder.
+
+* **Device id.** Each vault has an id for this computer: 8 random hex digits in the local file
+  `sync/<sha256>.json` beside the lock files (9.4; `<sha256>` as for the lock file), never in
+  the vault or its folder, with the highest counter given out under it for every entry (the entry
+  id hashed). It is created at the first write and holds no secret. Losing it costs a new id, never
+  data. A counter must never stand for two contents, or a merge would drop an edit: at the first
+  write after an unlock the vault must hold exactly the recorded counters, otherwise (a sync service
+  put another computer's file in its place, a restore, a damaged local file) this computer takes a
+  new id. Counters are recorded on disk before the transaction that uses them commits
+  (`DeviceCounters`, `DeviceIdentity`; concept 3.3). An instance without a lock (a vault in `backups/`, a read-only folder)
+  has none and writes as a version without sync.
+* **`ext.sync` on every edit.** Every write that changes an entry's content (a new `rev`) sets
+  the entry's `ext.sync` (F7 §12.3): its version vector with one more edit of this device, its
+  bases, and `rev`. Edits of a version without sync since (a `rev` above `ext.sync.rev`) are
+  counted to this device first. A new entry has none: its vector is empty, which is what a merge
+  makes of it. `ext.sync` is not content (`rev` and `updated` stay) and not in the byte count of
+  F7 §9.9. A purge writes it into the tombstone (9.14).
+* **The merge.** `SqliteVault.mergeCopy` (CLI and web app) copies the file into a private
+  temporary file in the local folder `sync/tmp` (`VACUUM INTO` through a read-only connection with
+  `trusted_schema = OFF`; the source is never changed; a file left there by a killed merge of the
+  same vault is removed first), refuses one above 128 MiB before SQLite reads it, refuses one of another format, with a hot journal or in WAL mode
+  (as `hatch vaults restore`), and verifies the copy as an unlock verifies a vault (F7 §18.2),
+  with this vault's record key: a copy under another key (re-keyed since, another vault) is
+  refused. Every attachment the vault does not hold is read and checked against its digest
+  (F7 §14.4), since the manifest covers chunks by id only. The merge itself is section 5 of
+  docs/sync-1.md with two inputs, the materialised vault and the copy (`LocalMerge`): versions
+  that one side's vector dominates are replaced; concurrent versions are both kept, the later
+  `updated` as the entry and the other as a **conflict copy** under a derived id (its secrets and
+  attachments under derived ids too); tombstones delete what they had seen and leave a
+  concurrently changed version as a copy. The vault's sync id (`sync.vault`, made at the first
+  merge) is used for derived ids, also if the copy names another one. Slots are never taken
+  from the copy (the differences are reported); settings merge by docs/sync-1.md 9.2 and the
+  outcome names any that changed. No sequence number is recorded.
+* **All or nothing.** Only what differs is written, in one transaction (`BEGIN IMMEDIATE`, the
+  manifest compared). Before the commit the vault as the write would leave it is read back and
+  verified as an unlock verifies it. Any refusal (damage, another key, a secret id with other
+  content, 32 MiB of attachments in the union, a full keyring) writes nothing and is reported as
+  `MERGE_REFUSED` with its `problem`. A second merge of the same copy finds nothing to write.
+  Secrets are opened into byte arrays that are wiped after the merge (7).
+* **Memory.** Before it reads the records, before it checks the copy's attachments and before it
+  seals anything, the merge asks `HeapCheck` (7.2) for what the step allocates, computed from the
+  number and length of the records (`MergeMemoryTest`: 502 MiB for 2 × 2 000 entries that all
+  differ, about 6 bytes per byte of new attachments). Too little is refused as `MEMORY_LOW`.
+* **Conflict review** (concept 9.2). A conflict copy carries `ext.sync.copy` (the entry it was
+  split from, and why). The web app marks it ("Second version"), shows a banner and a filter
+  *Conflicts*, says when both versions were changed and whether the other one is in the list, in the
+  trash or gone, and offers *Keep this version* (the entry becomes the copy's content, `rev` + 1,
+  an edit like any other for its vector, the copy's secrets sealed anew for it and its attachments moved,
+  the entry's own attachments kept, the re-prompt flag set if either version has it; the copy is then
+  purged) and *Delete this version* (the copy is purged; the question says what is left). A copy
+  that is read-only for this version offers neither.
+
 ## 10. Local web app
 
-The frontend is a static React app inside the jar. The browser talks only to
-the Java backend on `127.0.0.1`. docs/API.md specifies the API.
+The frontend is a static React app inside the jar. The browser opens it at
+`http://localhost:<port>` and talks only to the Java backend there. docs/API.md
+specifies the API.
 
 | Threat | Measure |
 |---|---|
 | Other web pages calling the API (CSRF) | 256-bit session token in an `Authorization` header (never a cookie), constant-time comparison |
-| DNS rebinding | `Host` must be exactly `127.0.0.1:<port>` |
+| DNS rebinding | `Host` must be exactly `localhost:<port>` (no case folding, no trailing dot; `127.0.0.1:<port>`, `[::1]:<port>` and `evil.localhost:<port>` are refused); only the instance challenge is answered on the IP literal of its own listener, and never with an `Origin` |
 | Cross-origin reads | `Origin` must be our own; no CORS headers; `OPTIONS` refused |
 | Script injection | strict CSP (`default-src 'none'`, `script-src 'self'`), no inline scripts |
 | Clickjacking | `frame-ancestors 'none'`, `X-Frame-Options: DENY` |
-| Other users on the machine | loopback only, random port; the token never appears in the process list (the browser opens a private `600` redirect file that is deleted again) |
+| Other users on the machine | loopback only, random port; the token never appears in the process list (the browser opens a private `600` redirect file that is deleted again). Both loopback addresses are held on the same port (below), so nobody else can receive what the browser sends to `localhost` |
 | Another process binding the same port (Windows) | the JDK binds with `SO_EXCLUSIVEADDRUSE` by default; the system property `sun.net.useExclusiveBind` turns it off. The app's JVM gets `-Dsun.net.useExclusiveBind=true` on its command line (`HardenedJvm.FLAGS`: the hardened restart and the packaged launchers, `hatch` included), which wins over `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`; `_JAVA_OPTIONS` is applied after the command line and wins over it. So, as a second line, the browser app does not start on Windows when the JDK would read the property as off (any value but empty or `true`, case ignored), before the vault is opened. The `hatch` commands bind no port and are not affected; other systems ignore the property |
 | Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
 | Forgotten open session | auto-lock after 5 minutes without requests, measured on the wall clock as well, and lock on wake from sleep (below); the tab asks for the state when it becomes visible again; Lock and Quit buttons |
 | Java option variables (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`) undoing a hardening flag or loading an agent | the relaunch removes them from the app's environment; the app checks the JVM options in effect, not its command line, and refuses to start if a flag was undone, an agent loaded or a heap dump enabled (7.2) |
 | Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server. Moving an attachment (upload, download, 9.15) is refused before anything is read if the used heap plus four times its size would pass 80 % (`vault/HeapCheck`, concept entry-model-2 7.4); request bodies are limited to 64 KiB (`Http.MAX_BODY_BYTES`), except the imports (5 MiB; 16 MiB for a ZIP archive; 64 MiB + 128 KiB for this app's complete export with attachments; the plain import after a heap check for four times the declared length, the encrypted one streamed into a private temporary file) and the upload of an attachment (1 MiB + 4 KiB) |
-| Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
-| A local process flooding the server | requests without the token pass a token bucket (64 at once, 16 per second), so they never block the user's own requests. It cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |
+| Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections per listener, 64 in all; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
+| A local process flooding the server | requests without the token pass token buckets (9.4: rejected ones, static files and the page proof each have their own), so wrong tokens never block the user's own requests; well-formed page proof requests can use up the page proof's bucket (32 per second) and so hold up an open tab while the flood lasts. The buckets cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |
 | Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 24 MiB: the largest accepted body, 16 MiB, and 8 MiB more) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |
+
+**`localhost`, on both loopback addresses.** WebAuthn needs a domain as RP ID,
+and an IP address is none, so the app is served at `http://localhost:<port>`
+(a secure context; the port is not part of the RP ID). The RP ID is
+`localhost`, not `hatchlock.localhost`: Safari sends `*.localhost` through a
+configured proxy but not `localhost`, WebAuthn allows plain `http` only for
+`localhost`, and on Windows Java cannot check reliably how `*.localhost`
+resolves. A browser may resolve `localhost` to `::1` first, so if the app held
+only `127.0.0.1:P`, any local process could take `[::1]:P` and receive the
+first page load (whose script reads the token from the fragment) and every API
+request. The app therefore holds both (`LoopbackListeners`):
+
+* **Decided before binding.** The JDK reports "address in use" and "address
+  not available" alike, so a bind error is never read as "no IPv6". On macOS and
+  Windows `::1` is always there and both addresses are taken. Only on Linux a
+  probe at start (a bind of `[::1]:0`) decides: if it fails and
+  `/proc/net/if_inet6` is absent (no IPv6 stack, `ipv6.disable=1`), the app
+  holds `127.0.0.1` only (`hosts=127.0.0.1`); if it fails with an IPv6 stack
+  present (`::1` switched off on `lo`, which could come back while the app
+  runs), web mode does not start ("IPv6 loopback missing"). With
+  `java.net.preferIPv4Stack=true` no probe can be trusted, so web mode does not
+  start either ("IPv4-only Java setting"). The app's command line pins it to
+  `false` (`HardenedJvm.FLAGS`), which wins over `JAVA_TOOL_OPTIONS` and
+  `JDK_JAVA_OPTIONS`; only `_JAVA_OPTIONS` comes later. It is not among the
+  settings whose weakening refuses every start: only the browser app needs
+  it, and the `hatch` commands keep working.
+* **Both, or no start.** Bind `127.0.0.1:0`, the system picks `P`, bind
+  `[::1]:P`. Any failure of the second bind closes the first and tries a new
+  port; after 10 attempts web mode does not start ("Could not find a free
+  address"). There is never an IPv4-only start in this branch. A local process
+  that takes `[::1]:Q` for every port can so keep the browser app from
+  starting: availability only.
+* Never a wildcard address. Exclusive binds on Windows come from the JDK's
+  default (above). The two JDK servers share the handler, the guard, the token,
+  the rate limits, the 4 worker threads and the memory budget.
+* **Resolution check.** Before any `localhost` address is opened (at start, by
+  a second start, from the browser extension's "open the app"), the system
+  resolver must return `127.0.0.1` and `::1` only; anything else (such as the
+  `fe80::1%lo0 localhost` line of older macOS hosts files) refuses with "localhost
+  is not set up as expected". This is a safety net for misconfiguration:
+  browsers that resolve `localhost` themselves are safe either way, and the
+  hosts file is the user's and the administrator's.
+* **The tab after the app is gone.** Once Hatchlock has quit, another program
+  may take its address; one of the two is enough then, since a browser that is
+  refused at one tries the other. A tab that is still open would send it its next
+  request, with the token and perhaps the master passphrase, and a reload would
+  load *its* page under the same origin. So the tab has the server prove that it
+  is the app before it sends anything (**page proof**, `GET /api/proof`): it
+  sends a fresh random nonce, the server answers `HMAC-SHA-256(key = token,
+  message = "hatchlock page proof" || 0x00 || nonce || 0x00 || origin)`, and the
+  tab checks it with WebCrypto and the token it holds; a program without the
+  token cannot answer, and the token is never sent for it. Every request with a
+  body (all secrets), and every other request but a `GET`, gets a fresh proof;
+  a `GET` may rely on one verified less than a second earlier; and the tab asks again whenever it
+  becomes visible, is restored or gets the focus, on every screen, so a tab left
+  open notices before anything is typed into it. A wrong or missing proof, or an
+  error status other than `429` and `503` instead of one, sends
+  nothing: the tab forgets its token, says that Hatchlock has stopped and that
+  something else answers at its address, and after a few seconds leaves for
+  `about:blank` (`location.replace`), as it does after Quit and after a `503`
+  of a shutting-down app. No text, reason or value of an answer without a valid
+  proof is ever used or shown. A request that gets no answer at all, or no proof
+  within ten seconds (counted while the computer is awake), is retried once
+  after five seconds (transient failures such as a network change after wake,
+  or a local flood that fills the connections, exist); only if the retry gets
+  no answer either does the tab forget its token (`sessionStorage`) and show a
+  static "Hatchlock has stopped" message, with no unlock form, no further retry
+  and no automatic reload. A manual reload of a tab left on that screen loads
+  whatever answers at the address then; that page is not Hatchlock's, but it
+  runs under the same origin and could ask for the master passphrase.
+* **One script.** The page proof covers the tab's requests, not what the browser
+  loads by itself: a script fetched later, such as a chunk loaded on demand,
+  would come from whatever answers at the address by then and run in the open
+  tab, with its token and everything typed. So the frontend is a single script
+  that the page names, with nothing loaded on demand: the German catalog and
+  zxcvbn with its dictionaries are part of it and only run when they are needed
+  (about 3.4 MB over loopback; the first render does not wait for zxcvbn to run).
+  The build has no code splitting (`web/vite.config.ts`), and a test builds the
+  app and fails on a second script, a remaining `import()`, a worker or a
+  preload (`web/src/test/bundle.test.ts`). After the start the browser fetches
+  at most an icon from the address, which cannot run script; the one stylesheet
+  comes with the page and refers to nothing at the address.
 
 **Lock on wake.** The monotonic clock (`System.nanoTime()`) does not advance
 while the computer sleeps on macOS and Linux, so an idle lock measured on it
@@ -2595,8 +2833,8 @@ suggested master passphrase leaves the same way as a password (`POST`, raw
 headers.
 
 The strength meter for a new master passphrase (section 6.2) runs zxcvbn-ts
-in the page; it and its dictionaries are separate chunks, loaded only by the
-create screen, "Change master passphrase" and the export dialog.
+in the page; it and its dictionaries are part of the page's script and are set
+up only by the create screen, "Change master passphrase" and the export dialog.
 
 **What the web UI costs.** The browser is not under our control. The typed
 master passphrase and every password that is shown or copied become
