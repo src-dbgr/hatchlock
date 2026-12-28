@@ -7,7 +7,9 @@ import {
   isReadOnlyRefusal,
   kindForStatus,
   needsMasterForImport,
+  PROOF_BUSY_RETRIES_MS,
   PROOF_REUSE_MS,
+  PROOF_TIMEOUT_SECONDS,
   setSessionToken,
   skippedValues,
   UNLOCK_FAILURE_MESSAGES,
@@ -505,6 +507,171 @@ describe("page proof before the token or a secret", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  const honest = async (nonce: string) =>
+    jsonResponse(200, { proof: await pageProof("tok_123", nonce, globalThis.location?.origin ?? "") });
+
+  it("a clock set back does not make an old proof fresh again", async () => {
+    vi.useFakeTimers();
+    try {
+      const { proofs } = server(honest);
+      const start = Date.now();
+      await api.state();
+      vi.advanceTimersByTime(60_000);
+      vi.setSystemTime(start + 10);
+      await api.state();
+      expect(proofs).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("time asleep counts for the reuse, also where the monotonic clock stops", async () => {
+    vi.useFakeTimers();
+    try {
+      const { proofs } = server(honest);
+      await api.state();
+      vi.setSystemTime(Date.now() + 3_600_000);
+      await api.state();
+      expect(proofs).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an error status instead of a proof is no proof: the token is forgotten, nothing of the answer is used", async () => {
+    for (const status of [400, 401, 403, 404, 405, 409, 413, 415, 421, 423, 500, 502]) {
+      setSessionToken("tok_123");
+      const { sent, proofs } = server(() => jsonResponse(status, { error: "Call 555 0100", reason: "WRONG_MASTER", group: 3 }));
+      const err = (await api.unlock("pw", null).catch((e: unknown) => e)) as ApiError;
+      expect(err).toMatchObject({ kind: "unverified", status: 421, reason: null, data: {}, sent: false });
+      expect(`${err.message} ${err.serverMessage}`).not.toContain("555");
+      expect(unlockFailure(err)).toBeNull();
+      await expect(api.state()).rejects.toMatchObject({ kind: "unverified" });
+      expect(proofs).toHaveLength(1);
+      expect(sent).toEqual([]);
+    }
+  });
+
+  it("503 to the proof is a shutdown in the app's own words", async () => {
+    const { sent } = server(() => jsonResponse(503, { error: "Call 555 0100", reason: "WRONG_MASTER", group: 3 }));
+    const err = (await api.state().catch((e: unknown) => e)) as ApiError;
+    expect(err).toMatchObject({ kind: "shutdown", reason: null, data: {}, sent: false, message: "The app is shutting down. Start it again." });
+    expect(err.serverMessage).not.toContain("555");
+    expect(sent).toEqual([]);
+  });
+
+  it("429 to the proof: a few more attempts with a fresh nonce, then the app's own words", async () => {
+    vi.useFakeTimers();
+    try {
+      let busy = 2;
+      const once = server((nonce) => (busy-- > 0 ? new Response(null, { status: 429 }) : honest(nonce)));
+      const unlocking = api.unlock("pw", null);
+      await vi.advanceTimersByTimeAsync(5000);
+      await unlocking;
+      expect(once.sent).toHaveLength(1);
+      expect(new Set(once.proofs).size).toBe(3);
+
+      const always = server(() => jsonResponse(429, { error: "Call 555 0100", reason: "WRONG_MASTER" }));
+      const refused = api.unlock("pw", null).catch((e: unknown) => e) as Promise<ApiError>;
+      await vi.advanceTimersByTimeAsync(5000);
+      const err = await refused;
+      expect(err).toMatchObject({ kind: "other", status: 429, reason: null, data: {}, sent: false });
+      expect(err.message).toBe("Too many requests right now; nothing was sent. Try again in a moment.");
+      expect(err.serverMessage).not.toContain("555");
+      expect(always.proofs).toHaveLength(1 + PROOF_BUSY_RETRIES_MS.length);
+      expect(always.sent).toEqual([]);
+      expect(PROOF_BUSY_RETRIES_MS.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(2000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** A proof request that is never answered, until it is aborted. */
+  const silent = (signal: AbortSignal | null | undefined) =>
+    new Promise<Response>((_, reject) => signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+
+  it("gives up on a proof that never comes, like on no answer", async () => {
+    vi.useFakeTimers();
+    try {
+      const hanging = [
+        (init: RequestInit) => silent(init.signal),
+        // the head arrives, the body does not
+        async (init: RequestInit) =>
+          new Response(new ReadableStream({ start: (c) => init.signal?.addEventListener("abort", () => c.error(new DOMException("aborted", "AbortError"))) }), { status: 200 }),
+      ];
+      for (const answer of hanging) {
+        const fetched = vi.fn((_url: string, init: RequestInit = {}) => answer(init));
+        vi.stubGlobal("fetch", fetched);
+        let outcome: unknown = null;
+        void api.unlock("pw", null).catch((e: unknown) => (outcome = e));
+        await vi.advanceTimersByTimeAsync((PROOF_TIMEOUT_SECONDS - 1) * 1000);
+        expect(outcome).toBeNull();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(outcome).toMatchObject({ kind: "network", sent: false });
+        expect(fetched).toHaveBeenCalledTimes(1);
+      }
+      expect(PROOF_TIMEOUT_SECONDS).toBeGreaterThanOrEqual(5);
+      expect(PROOF_TIMEOUT_SECONDS).toBeLessThanOrEqual(10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("time asleep does not count for the time limit", async () => {
+    vi.useFakeTimers();
+    try {
+      let reply: () => void = () => undefined;
+      const { sent } = server((nonce) => new Promise((resolve) => (reply = () => void honest(nonce).then(resolve))));
+      const state = api.state();
+      await vi.advanceTimersByTimeAsync(1000);
+      vi.setSystemTime(Date.now() + 8 * 3_600_000); // the computer slept; after it woke, one late tick runs
+      await vi.advanceTimersByTimeAsync(1000);
+      reply();
+      await state;
+      expect(sent).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a token replaced while its proof was under way is no alarm, and the new one stays", async () => {
+    let first = true;
+    const { sent } = server((nonce) => {
+      if (first) setSessionToken("tok_456"); // a second start handed a new token to this tab
+      first = false;
+      return pageProof("tok_456", nonce, globalThis.location?.origin ?? "").then((proof) => jsonResponse(200, { proof }));
+    });
+    await expect(api.state()).rejects.toMatchObject({ kind: "network", sent: false });
+    expect(sent).toEqual([]);
+    await api.state();
+    expect(sent.map((s) => s.authorization)).toEqual(["Bearer tok_456"]);
+  });
+
+  it("tells a request that went out without an answer from one that never did", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        if (url === PROOF_PATH) return honest(new Headers(init.headers).get(PROOF_NONCE_HEADER) ?? "");
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+    await expect(api.quit()).rejects.toMatchObject({ kind: "network", sent: true });
+  });
+
+  it("says why the app is gone on the retry, or null while it answers", async () => {
+    server(honest);
+    expect(await api.goneReason()).toBeNull();
+    server(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    forgetProof();
+    expect(await api.goneReason()).toBe("network");
+    server(() => jsonResponse(503, {}));
+    expect(await api.goneReason()).toBe("shutdown");
+    server(squatter);
+    expect(await api.goneReason()).toBe("unverified");
   });
 
   it("without a token nothing is sent at all", async () => {

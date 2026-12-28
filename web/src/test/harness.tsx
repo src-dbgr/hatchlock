@@ -30,7 +30,7 @@ export function installMock(options: MockOptions = {}) {
   /** Overrides for single requests: return a Response to answer instead of the mock. */
   const overrides: ((method: string, url: string) => Response | null)[] = [];
   /** Answers the page proof instead of the mock (null: the mock answers). */
-  const proof: { answer: ((nonce: string) => Response | Promise<Response>) | null } = { answer: null };
+  const proof: { answer: ((nonce: string, signal: AbortSignal | null) => Response | Promise<Response>) | null } = { answer: null };
   const fetchStub = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input);
     const method = init.method ?? "GET";
@@ -38,7 +38,7 @@ export function installMock(options: MockOptions = {}) {
       const nonce = new Headers(init.headers).get(PROOF_NONCE_HEADER) ?? "";
       proofs.push(nonce);
       if (server.quit) throw new TypeError("Failed to fetch");
-      if (proof.answer !== null) return proof.answer(nonce);
+      if (proof.answer !== null) return proof.answer(nonce, init.signal ?? null);
       const res = await server.handle({
         method,
         url,

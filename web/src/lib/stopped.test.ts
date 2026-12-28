@@ -1,36 +1,42 @@
 import { describe, expect, it, vi } from "vitest";
-import { forgetToken, isGone, LEAVE_AFTER_STOP_MS, leaveAfterStop, RETRY_DELAY_MS } from "./stopped";
+import { forgetToken, goneReason, LEAVE_AFTER_STOP_MS, leaveAfterStop, RETRY_DELAY_MS } from "./stopped";
 
-describe("isGone (retry before wipe)", () => {
+describe("goneReason (retry before wipe)", () => {
   it("waits a few seconds and asks once more before it gives up", async () => {
     const calls: string[] = [];
-    const gone = await isGone(
+    const gone = await goneReason(
       async () => {
         calls.push("ask");
-        return false;
+        return "network";
       },
       async (ms) => {
         calls.push(`wait ${ms}`);
       },
     );
-    expect(gone).toBe(true);
+    expect(gone).toBe("network");
     expect(calls).toEqual([`wait ${RETRY_DELAY_MS}`, "ask"]);
     expect(RETRY_DELAY_MS).toBeGreaterThanOrEqual(5000); // a wake's network change, a connection flood
   });
 
   it("a transient failure is not the end: an answer on the retry keeps the tab", async () => {
-    const answers = vi.fn(async () => true);
-    expect(await isGone(answers, async () => undefined)).toBe(false);
-    expect(answers).toHaveBeenCalledTimes(1);
+    const ask = vi.fn(async () => null);
+    expect(await goneReason(ask, async () => undefined)).toBeNull();
+    expect(ask).toHaveBeenCalledTimes(1);
   });
 
   it("a retry that throws counts as no answer", async () => {
     expect(
-      await isGone(
+      await goneReason(
         () => Promise.reject(new TypeError("Failed to fetch")),
         async () => undefined,
       ),
-    ).toBe(true);
+    ).toBe("network");
+  });
+
+  it("passes on what the retry found out", async () => {
+    for (const reason of ["unverified", "shutdown"] as const) {
+      expect(await goneReason(async () => reason, async () => undefined)).toBe(reason);
+    }
   });
 });
 

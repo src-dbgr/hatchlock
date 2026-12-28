@@ -8,7 +8,7 @@ import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
 import { useI18n } from "./i18n";
 import { awayNotice, lockedMessage } from "./lib/format";
 import { RepromptCancelled } from "./lib/reprompt";
-import { forgetToken, isGone, leaveAfterStop } from "./lib/stopped";
+import { forgetToken, goneReason, leaveAfterStop, type GoneReason } from "./lib/stopped";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
@@ -21,7 +21,7 @@ import { Vault } from "./screens/Vault";
  * Why this tab cannot go on: its session is invalid, the app is shutting down, it is not running,
  * or something else answers at its address (no page proof, lib/instanceProof).
  */
-type FatalReason = "session" | "shutdown" | "network" | "unverified";
+type FatalReason = "session" | GoneReason;
 
 /** After these the tab leaves its address for about:blank (lib/stopped): the app ended, or someone else answers there. */
 const LEAVES: readonly FatalReason[] = ["shutdown", "unverified"];
@@ -73,8 +73,18 @@ export function App() {
   const refreshRef = useRef<(notice?: string | null) => Promise<void>>(async () => undefined);
   /** Set while a request without an answer is being checked (one retry, lib/stopped). */
   const checkingRef = useRef(false);
-  /** Set once the app is gone: nothing here asks it again. */
+  /** Counts the sessions of this document (a second start hands over a new token): a retry of an older one is void. */
+  const sessionRef = useRef(0);
+  /** Set once the app is gone (or unmounted): nothing here asks it again. */
   const stoppedRef = useRef(false);
+
+  // An unmounted app asks nothing again either: its late retry must not end a later session.
+  useEffect(() => {
+    stoppedRef.current = false;
+    return () => {
+      stoppedRef.current = true;
+    };
+  }, []);
 
   /**
    * The app is gone (or going): forget the token, so that a program that may take the address
@@ -118,19 +128,20 @@ export function App() {
           // the server did not prove that it knows the token: it is not the app, and was sent nothing
           stopped("unverified");
           return;
-        case "network":
+        case "network": {
           // no answer at all: one retry after a few seconds before the tab gives up (lib/stopped)
           if (stoppedRef.current || checkingRef.current) return;
           checkingRef.current = true;
-          void isGone(api.answers).then((gone) => {
+          const session = sessionRef.current;
+          void goneReason(api.goneReason).then((gone) => {
+            if (sessionRef.current !== session) return;
             checkingRef.current = false;
-            if (gone) {
-              stopped("network");
-            } else if (!stoppedRef.current) {
-              notify(t("app.network.interrupted"), "error");
-            }
+            if (stoppedRef.current) return; // found out meanwhile: the tab already shows why
+            if (gone !== null) stopped(gone);
+            else notify(t("app.network.interrupted"), "error");
           });
           return;
+        }
         default:
           notify(err.message, "error");
       }
@@ -164,6 +175,8 @@ export function App() {
       if (tokenFromHash(window.location.hash) === null) return;
       if (adoptToken() === null) return;
       stoppedRef.current = false; // a new session for this document
+      sessionRef.current++;
+      checkingRef.current = false;
       setScreen((s) => (s.kind === "noToken" || s.kind === "fatal" || s.kind === "closed" ? { kind: "loading" } : s));
       void refresh();
     };
@@ -243,8 +256,9 @@ export function App() {
     try {
       await api.quit();
     } catch (err) {
-      // The server may stop before the response arrives; anything else is a real error.
-      if (!(err instanceof ApiError && err.kind === "network")) {
+      // The server may stop before the response arrives. Anything else is a real error, also no answer
+      // to the page proof before it: then the request was never sent (handleError finds out the rest).
+      if (!(err instanceof ApiError && err.kind === "network" && err.sent)) {
         handleError(err);
         return;
       }

@@ -17,24 +17,28 @@ export const RETRY_DELAY_MS = 5000;
 /** How long the message stays after the app stopped (Quit, shutdown, failed proof) before the tab goes to about:blank. */
 export const LEAVE_AFTER_STOP_MS = 4000;
 
+/** Why the app is gone: no answer, something else answers without a page proof, or it is shutting down. */
+export type GoneReason = "network" | "unverified" | "shutdown";
+
 /**
- * Decides after a request that got no answer at all whether the app is gone: waits a few
+ * Decides after a request that got no answer at all whether the app is gone, and why: waits a few
  * seconds and asks once more (transient failures exist: Chrome's ERR_NETWORK_CHANGED after a
- * Wi-Fi change or a wake, a local flood that fills the server's connections or rate limit). Only
- * if that also gets no answer is the app treated as gone. Any answer, even an error status,
- * means it is still there.
+ * Wi-Fi change or a wake, a local flood that fills the server's connections or rate limit). The
+ * app is gone if that gets no answer either, or shows that something else answers or that the app is
+ * shutting down; any other answer of the app, even an error status, means it is still there.
  *
- * @param answers resolves to true if the app answered, false if the request got no answer
+ * @param ask asks once more (api.goneReason); a rejection counts as no answer
+ * @return null if the app is still there
  */
-export async function isGone(
-  answers: () => Promise<boolean>,
+export async function goneReason(
+  ask: () => Promise<GoneReason | null>,
   wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-): Promise<boolean> {
+): Promise<GoneReason | null> {
   await wait(RETRY_DELAY_MS);
   try {
-    return !(await answers());
+    return await ask();
   } catch {
-    return true;
+    return "network";
   }
 }
 

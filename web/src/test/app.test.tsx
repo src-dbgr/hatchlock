@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { pageProof } from "../lib/instanceProof";
@@ -260,4 +260,78 @@ describe("a program that took the app's address", () => {
     await screen.findByRole("heading", { name: "Hatchlock has stopped" });
     expect(mock.calls).toHaveLength(calls);
   });
+
+  it("is recognised on the retry too, and the tab leaves its address", async () => {
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    const calls = mock.calls.length;
+    const answers = [() => Promise.reject(new TypeError("Failed to fetch")), squatter]; // the app stopped, then its address was taken
+    mock.proof.answer = (nonce) => answers.shift()!(nonce);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await screen.findByText(/Something else now answers at this tab's address/, {}, { timeout: RETRY_DELAY_MS + 3000 });
+    expect(mock.calls).toHaveLength(calls);
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+  }, RETRY_DELAY_MS + 8000);
+
+  it("found while a retry is waiting, stays the message shown", async () => {
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    mock.proof.answer = () => Promise.reject(new TypeError("Failed to fetch"));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100)); // the retry is waiting now
+    mock.proof.answer = squatter;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await screen.findByText(/Something else now answers at this tab's address/);
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS + 500));
+    expect(screen.getByText(/Something else now answers at this tab's address/)).toBeTruthy();
+  }, RETRY_DELAY_MS + 8000);
+
+  it("cannot make the tab say that the vault is locked, nor show its own text", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    mock.proof.answer = () => new Response(JSON.stringify({ error: "Call 555 0100" }), { status: 423, headers: { "Content-Type": "application/json" } });
+    await user.click(screen.getByRole("button", { name: /^Lock/ }));
+    await screen.findByText(/Something else now answers at this tab's address/);
+    expect(document.body.textContent).not.toContain("555");
+    expect(mock.callsTo("POST", "/api/lock")).toEqual([]);
+  });
+});
+
+describe("quit without an answer", () => {
+  it("says that the app was closed only if the request went out", async () => {
+    const mock = installMock({ initial: "locked" });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Unlock/ });
+    mock.overrides.push((method, url) => {
+      if (method === "POST" && url === "/api/quit") throw new TypeError("Failed to fetch"); // stopped before it answered
+      return null;
+    });
+    await user.click(screen.getByRole("button", { name: /Quit the app/ }));
+    await user.click(within(await screen.findByRole("dialog", { name: "Quit the app?" })).getByRole("button", { name: "Quit" }));
+    await screen.findByRole("heading", { name: "The app has been closed" });
+  });
+
+  it("does not when the app gave no proof before it", async () => {
+    const mock = installMock({ initial: "locked" });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Unlock/ });
+    mock.server.quit = true;
+    await user.click(screen.getByRole("button", { name: /Quit the app/ }));
+    await user.click(within(await screen.findByRole("dialog", { name: "Quit the app?" })).getByRole("button", { name: "Quit" }));
+    await screen.findByRole("heading", { name: "Hatchlock has stopped" }, { timeout: RETRY_DELAY_MS + 3000 });
+    expect(screen.queryByText(/The app has been closed/)).toBeNull();
+    expect(mock.callsTo("POST", "/api/quit")).toEqual([]);
+  }, RETRY_DELAY_MS + 8000);
 });
