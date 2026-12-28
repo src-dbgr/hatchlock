@@ -40,8 +40,8 @@ describe("the built app", () => {
     const html = files.find((f) => f.fileName === "index.html");
     if (html?.type !== "asset") throw new Error("no index.html");
     const page = String(html.source);
-    expect(page.match(/<script\b[^>]*>/g)).toHaveLength(1);
-    expect(page.match(/<link\b[^>]*rel="?(?:stylesheet|preload|modulepreload|prefetch)[^>]*>/g)).toHaveLength(1);
+    expect(page.match(/<script\b[^>]*>/gi)).toHaveLength(1);
+    expect(page.match(/<link\b[^>]*rel="?(?:stylesheet|preload|modulepreload|prefetch)[^>]*>/gi)).toHaveLength(1);
   });
 
   it("the stylesheet loads nothing from the address", () => {
