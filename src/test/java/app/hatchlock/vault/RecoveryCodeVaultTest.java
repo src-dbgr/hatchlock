@@ -283,6 +283,10 @@ class RecoveryCodeVaultTest {
             assertTrue(vault.requiresKeyFile());
             try (RecoveryCodeOffer offer = vault.startRecovery(code.toCharArray())) {
                 assertTrue(vault.requiresKeyFile(), "the flow asks for the key file or for its explicit removal");
+                try (KeyFile wrong = KeyFile.generate(new SecureRandom())) {
+                    assertThrows(WrongKeyFileException.class, () -> vault.finishRecovery(next, wrong, confirm(offer)));
+                }
+                assertEquals(VaultService.State.RECOVERING, vault.state(), "nothing was written; the flow goes on");
                 vault.finishRecovery(next, keyFile, confirm(offer));
                 code = new String(offer.text());
             }

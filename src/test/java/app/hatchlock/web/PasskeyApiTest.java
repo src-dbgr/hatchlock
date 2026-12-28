@@ -253,4 +253,95 @@ class PasskeyApiTest {
         assertEquals("UNLOCKED", state.get("state").asText());
         assertEquals(false, state.get("slots").get("master").asBoolean());
     }
+
+    private JsonNode offer(String name) throws Exception {
+        return ok(post("/api/slots/passkey/options", M, NONE, utf8(MASTER), utf8(name)), 200);
+    }
+
+    private HttpResponse<String> commit(TestAuthenticator key, JsonNode offer) throws Exception {
+        byte[][] made = assertion(key, unbase64(offer.get("challenge")), unbase64(offer.get("prfSalt")), UP | UV);
+        return post("/api/slots/passkey", made[0], made[1], NONE);
+    }
+
+    private void unlockWithMaster() throws Exception {
+        byte[] body = new byte[2 + MASTER.length()];
+        System.arraycopy(utf8(MASTER), 0, body, 2, MASTER.length());
+        assertEquals(204, send("POST", "/api/unlock", body).statusCode());
+    }
+
+    @Test
+    void aSupersededOfferNeverWritesASlot() throws Exception {
+        JsonNode first = offer("first tab");
+        JsonNode second = offer("second tab");
+        refused(commit(laptop, first), 409, "PASSKEY_EXPIRED");
+        assertEquals(0, state().get("slots").get("passkeys").asInt());
+        // the current offer is still good, and what it writes opens the vault
+        ok(commit(laptop, second), 201);
+        assertEquals("second tab", ok(post("/api/slots/passkey/test", answer(laptop)), 200).get("label").asText());
+    }
+
+    @Test
+    void anOfferOfAnEarlierUnlockNeverWritesASlot() throws Exception {
+        JsonNode before = offer("before the lock");
+        assertEquals(204, send("POST", "/api/lock", null).statusCode());
+        unlockWithMaster();
+        offer("after the lock");
+        refused(commit(laptop, before), 409, "PASSKEY_EXPIRED");
+        assertEquals(0, state().get("slots").get("passkeys").asInt());
+    }
+
+    @Test
+    void anOfferOfAnotherVaultNeverWritesASlot() throws Exception {
+        JsonNode foreign = offer("of the first vault");
+        HttpRequest.Builder other = HttpRequest.newBuilder(URI.create(base + "/api/vaults")).header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/json");
+        assertEquals(204, client.send(other.POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"other\"}")).build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+        HttpResponse<String> code = send("POST", "/api/slots/recovery/new", null);
+        byte[][] groups = groups(code);
+        assertEquals(204, post("/api/vault", NONE, utf8(MASTER), groups[0], groups[1]).statusCode());
+        offer("of the other vault");
+        refused(commit(laptop, foreign), 409, "PASSKEY_EXPIRED");
+        assertEquals(0, state().get("slots").get("passkeys").asInt());
+    }
+
+    @Test
+    void theKeyFileGivenAtStartMustBeTheVaultsToo() throws Exception {
+        add(laptop, "");
+        String key = send("POST", "/api/keyfile/new", null).body();
+        assertEquals(204, send("PUT", "/api/vault/master", SecretFrameTest.frame(M, NONE, utf8(MASTER), new byte[] {1}, utf8(key),
+                utf8(MASTER))).statusCode());
+        server.close();
+        Path wrong = dir.resolve("wrong.key");
+        try (app.hatchlock.crypto.KeyFile other = app.hatchlock.crypto.KeyFile.generate(new SecureRandom())) {
+            other.write(wrong);
+        }
+        server = WebServer.start(vaults, new SecureRandom(), 600, "/web-test", wrong, () -> false, System::nanoTime,
+                System::currentTimeMillis);
+        base = "http://localhost:" + server.port();
+        token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
+        assertEquals(204, post("/api/unlock/passkey", answer(laptop)).statusCode());
+        byte[][] confirm = answer(laptop);
+        refused(send("PUT", "/api/vault/master", SecretFrameTest.frame(P, confirm[0], confirm[1], new byte[] {2}, NONE,
+                utf8(NEW_MASTER))), 401, "WRONG_KEY_FILE");
+        confirm = answer(laptop);
+        refused(post("/api/vault/rekey/new", P, confirm[0], confirm[1], new byte[] {2}, NONE, utf8(NEW_MASTER), new byte[] {1}),
+                401, "WRONG_KEY_FILE");
+        confirm = answer(laptop);
+        assertEquals(204, send("PUT", "/api/vault/master", SecretFrameTest.frame(P, confirm[0], confirm[1], new byte[] {1},
+                utf8(key), utf8(NEW_MASTER))).statusCode());
+    }
+
+    @Test
+    void cancellingDropsTheOfferOfThatChallenge() throws Exception {
+        JsonNode offer = offer("given up");
+        for (String challenge : new String[] {"not base64!", "AAAA", offer.get("challenge").asText()}) {
+            assertEquals(204, client.send(HttpRequest.newBuilder(URI.create(base + "/api/slots/passkey/cancel"))
+                    .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"challenge\":\"" + challenge + "\"}")).build(),
+                    HttpResponse.BodyHandlers.ofString()).statusCode());
+        }
+        refused(commit(laptop, offer), 400, "PASSKEY_CHECK_FAILED");
+        assertEquals(0, state().get("slots").get("passkeys").asInt());
+    }
 }

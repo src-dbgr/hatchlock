@@ -1035,6 +1035,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         switch (Objects.requireNonNull(reEntry, "reEntry")) {
             case ReEntry.Master master -> entry = master;
             case ReEntry.Passkey passkey -> {
+                requireOwnKeyFile(newKeyFile);
                 verifyPasskey(passkey);
                 writeMaster(newMaster, newKeyFile);
                 return;
@@ -1086,8 +1087,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /**
      * A new master slot after a re-entry with a passkey: the current master (if there is one) was not typed, so
      * nothing of its slot can be used again, and none is needed (a forgotten master, concept 1, goal 2).
+     *
+     * @throws SameMasterException if nothing would change: the new master opens the current slot, and the key file
+     *                             stays the same (one Argon2id run)
      */
     private void writeMaster(Secret newMaster, KeyFile newKeyFile) {
+        boolean hasKeyFile = masterParamsOf(slots).map(SlotParams.Master::hasKeyFile).orElse(false);
+        if (hasKeyFile == (newKeyFile != null)) { // requireOwnKeyFile: then it is the same one
+            requireOtherMaster(newMaster, newKeyFile, SameMasterException::new);
+        }
         byte[] salt = randomBytes(Token.SALT_LENGTH);
         try (Secret kek = kdf.deriveKey(newMaster, salt, metadata.kdf())) {
             Slot replacement = newMasterSlot(kek, salt, metadata.kdf(), newKeyFile, dataKey, recordKey);
@@ -1095,6 +1103,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             slotsOf(SlotKind.MASTER).forEach(change::removeSlot);
             change.addSlot(replacement, new SlotMeta("", Instant.now(), null));
             change.commit();
+        }
+    }
+
+    /**
+     * For a new master slot whose request did not bring the current key file (a re-entry with a passkey, the recover
+     * flow): on a vault with a key file, the one named must be the vault's own. Otherwise a wrong file chosen by
+     * mistake would become the one the vault needs from then on. Removing it (null) stays possible.
+     */
+    private void requireOwnKeyFile(KeyFile newKeyFile) throws WrongKeyFileException {
+        Optional<SlotParams.Master> params = masterParamsOf(slots);
+        if (newKeyFile != null && params.isPresent() && params.get().hasKeyFile()) {
+            requireMatchingKeyFile(params.get(), newKeyFile);
         }
     }
 
@@ -1370,11 +1390,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation) {
+    public synchronized void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation)
+            throws WrongKeyFileException {
         if (state() != State.RECOVERING) {
             throw new RefusedException(Code.NOT_RECOVERING, "The vault is not being recovered");
         }
         Objects.requireNonNull(newMaster, "newMaster");
+        requireOwnKeyFile(newKeyFile);
         RecoveryCode code = confirmedCode(confirmation, Purpose.RECOVER); // typed groups only; before any Argon2id run
         byte[] salt = randomBytes(Token.SALT_LENGTH);
         try (Secret kek = kdf.deriveKey(newMaster, salt, metadata.kdf())) {
@@ -1459,11 +1481,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized SlotInfo commitPasskey(ReEntry.Passkey created, List<String> transports) {
+    public synchronized SlotInfo commitPasskey(byte[] prfSalt, ReEntry.Passkey created, List<String> transports) {
         requireUnlocked();
         requireWritable();
         Objects.requireNonNull(created, "created");
-        if (pendingPrfSalt == null) {
+        if (pendingPrfSalt == null || !Arrays.equals(pendingPrfSalt, prfSalt)) {
+            // the output belongs to the salt it was made for: a slot with another one would open nothing
             throw new RefusedException(Code.PASSKEY_EXPIRED, "This passkey setup is no longer valid (the vault was locked"
                     + " or another setup was started). Nothing was changed; add the passkey again.");
         }
@@ -1484,6 +1507,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         change.commit();
         discardPendingPasskey();
         return SlotInfo.of(slot, meta);
+    }
+
+    @Override
+    public synchronized void cancelPasskey(byte[] prfSalt) {
+        if (pendingPrfSalt != null && Arrays.equals(pendingPrfSalt, prfSalt)) {
+            discardPendingPasskey();
+        }
     }
 
     private void discardPendingPasskey() {
@@ -1603,14 +1633,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * is found out by trying it on the master slot (one Argon2id run). Unknown, and let through, only if the slot
      * needs a key file that is not the new slot's.
      */
-    private void requireOtherMaster(Secret newMaster, KeyFile newKeyFile) {
+    private void requireOtherMaster(Secret newMaster, KeyFile newKeyFile,
+                                    java.util.function.Supplier<SameMasterException> refusal) {
         for (Slot slot : slotsOf(SlotKind.MASTER)) {
             SlotParams.Master params = masterParams(slot);
             if (params.hasKeyFile() && (newKeyFile == null || !MessageDigest.isEqual(newKeyFile.id(), params.keyFileId()))) {
                 continue;
             }
             try (Secret opened = openMasterSlot(newMaster, newKeyFile, slot, params)) {
-                throw sameMasterInRekey();
+                throw refusal.get();
             } catch (WrongMasterException e) {
                 // a new one
             }
@@ -1676,9 +1707,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                                                      boolean removeOtherSlots)
             throws WrongMasterException, WrongKeyFileException {
         rekeyPreflight(reEntry, newMaster, removeOtherSlots);
+        if (reEntry instanceof ReEntry.Passkey) {
+            requireOwnKeyFile(newKeyFile); // the re-key itself is bound to the same key file
+        }
         confirm(reEntry);
         if (reEntry instanceof ReEntry.Passkey) {
-            requireOtherMaster(newMaster, newKeyFile); // the re-key itself is bound to the same new master
+            requireOtherMaster(newMaster, newKeyFile, SqliteVault::sameMasterInRekey); // the re-key itself is bound to the same new master
         }
         RecoveryCodeOffer offer = offer(Purpose.REKEY, nextRecoverySequence(slots));
         pendingRekeyNonce = randomBytes(32);

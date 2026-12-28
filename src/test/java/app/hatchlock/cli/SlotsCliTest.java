@@ -104,7 +104,7 @@ class SlotsCliTest {
              Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
             String code = TestVaults.create(vault, master);
             byte[] salt = vault.offerPasskey(new ReEntry.Master(master, null), "Laptop").prfSalt();
-            vault.commitPasskey(laptop.answer(salt), List.of("internal"));
+            vault.commitPasskey(salt, laptop.answer(salt), List.of("internal"));
             if (removeMaster) {
                 vault.removeMaster(laptop.answer(salt));
             }

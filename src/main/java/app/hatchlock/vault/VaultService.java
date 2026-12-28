@@ -161,8 +161,10 @@ public interface VaultService {
      * same: no password changes. The caller confirms the new master (entered twice, minimum length).
      *
      * @throws RecoveryConfirmationException if the groups do not match the new code; nothing was written
+     * @throws WrongKeyFileException         if the vault has a key file and {@code newKeyFile} is another one
      */
-    default void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation) {
+    default void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation)
+            throws WrongKeyFileException {
         throw new app.hatchlock.message.RefusedException(app.hatchlock.message.Code.NOT_RECOVERING,
                 "The vault is not being recovered");
     }
@@ -224,12 +226,17 @@ public interface VaultService {
      * Writes the slot of the offered passkey: the data key wrapped under the key of its PRF output, which came
      * from an assertion with the offered salt (never from the creation, concept 7.2).
      *
+     * @param prfSalt    the salt the output was made for: that of the current offer, else nothing is written
      * @param transports the WebAuthn transports the browser named, kept in the encrypted meta record
-     * @throws app.hatchlock.message.RefusedException {@code PASSKEY_EXPIRED} without an offer, {@code PASSKEY_EXISTS}
+     * @throws app.hatchlock.message.RefusedException {@code PASSKEY_EXPIRED} if it is not the current offer, {@code PASSKEY_EXISTS}
      *                                                if the vault has a slot of this credential
      */
-    default SlotInfo commitPasskey(ReEntry.Passkey created, List<String> transports) {
+    default SlotInfo commitPasskey(byte[] prfSalt, ReEntry.Passkey created, List<String> transports) {
         throw new UnsupportedOperationException("This vault has no passkeys");
+    }
+
+    /** Drops the offer with this PRF salt, if it is the current one: the user gave up adding the passkey. */
+    default void cancelPasskey(byte[] prfSalt) {
     }
 
     /**
@@ -283,7 +290,8 @@ public interface VaultService {
      *                                  and the key file stays the same; checked before any Argon2id run
      * @throws WrongMasterException     if the re-entry does not open the master slot
      * @throws KeyFileRequiredException if the vault needs a key file and the re-entry has none
-     * @throws WrongKeyFileException    if the re-entry's key file does not belong to this vault
+     * @throws WrongKeyFileException    if the re-entry's key file does not belong to this vault; or if the re-entry is
+     *                                  a passkey, the vault has a key file and the new one is another (remove it first)
      * @throws NoMasterException        if the re-entry is a master and the vault has no master slot
      * @throws VaultReadOnlyException   if the vault is read-only
      */

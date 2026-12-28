@@ -84,7 +84,7 @@ class PasskeySlotsTest {
 
     private SlotInfo add(TestAuthenticator key, String label) throws Exception {
         PasskeyOffer offer = vault.offerPasskey(master(MASTER), label);
-        return vault.commitPasskey(key.answer(offer.prfSalt()), List.of("internal"));
+        return vault.commitPasskey(offer.prfSalt(), key.answer(offer.prfSalt()), List.of("internal"));
     }
 
     private void unlockWith(TestAuthenticator key) {
@@ -152,25 +152,26 @@ class PasskeySlotsTest {
     @Test
     void addingNeedsAReEntryAndAnOfferOfThisUnlock() throws Exception {
         assertThrows(WrongMasterException.class, () -> vault.offerPasskey(master("not the master"), "x"));
-        refused(Code.PASSKEY_EXPIRED, () -> vault.commitPasskey(laptop.answer(new byte[32]), List.of()));
+        refused(Code.PASSKEY_EXPIRED, () -> vault.commitPasskey(new byte[32], laptop.answer(new byte[32]), List.of()));
 
         PasskeyOffer first = vault.offerPasskey(master(MASTER), "x");
         PasskeyOffer second = vault.offerPasskey(master(MASTER), "x");
         assertEquals(16, first.userId().length);
         assertFalse(Arrays.equals(first.userId(), second.userId()));
         assertFalse(Arrays.equals(first.prfSalt(), second.prfSalt()));
+        refused(Code.PASSKEY_EXPIRED, () -> vault.commitPasskey(first.prfSalt(), laptop.answer(first.prfSalt()), List.of()));
         vault.lockVault();
-        assertThrows(IllegalStateException.class, () -> vault.commitPasskey(laptop.answer(second.prfSalt()), List.of()));
+        assertThrows(IllegalStateException.class, () -> vault.commitPasskey(second.prfSalt(), laptop.answer(second.prfSalt()), List.of()));
         try (Secret master = secret(MASTER)) {
             vault.unlockVault(master);
         }
-        refused(Code.PASSKEY_EXPIRED, () -> vault.commitPasskey(laptop.answer(second.prfSalt()), List.of()));
+        refused(Code.PASSKEY_EXPIRED, () -> vault.commitPasskey(second.prfSalt(), laptop.answer(second.prfSalt()), List.of()));
         assertEquals(0, vault.slots().passkeys());
 
         add(laptop, "x");
         PasskeyOffer again = vault.offerPasskey(master(MASTER), "x");
         assertArrayEquals(laptop.credentialId, again.existing().getFirst());
-        refused(Code.PASSKEY_EXISTS, () -> vault.commitPasskey(laptop.answer(again.prfSalt()), List.of()));
+        refused(Code.PASSKEY_EXISTS, () -> vault.commitPasskey(again.prfSalt(), laptop.answer(again.prfSalt()), List.of()));
         assertEquals(1, vault.slots().passkeys());
     }
 
@@ -206,7 +207,7 @@ class PasskeySlotsTest {
             assertEquals(2, vault.recoveryCode().orElseThrow().sequence());
         }
         PasskeyOffer offer = vault.offerPasskey(answer(laptop), "key");
-        vault.commitPasskey(yubikey.answer(offer.prfSalt()), List.of("usb", "nfc"));
+        vault.commitPasskey(offer.prfSalt(), yubikey.answer(offer.prfSalt()), List.of("usb", "nfc"));
         assertEquals(2, vault.slots().passkeys());
         assertEquals("key", vault.testPasskey(answer(yubikey)).label());
     }
@@ -360,5 +361,56 @@ class PasskeySlotsTest {
         assertThrows(IllegalStateException.class, () -> vault.offerPasskey(answer, ""));
         assertThrows(IllegalStateException.class, () -> vault.verifyReEntry(answer));
         assertEquals(VaultService.State.LOCKED, vault.state());
+    }
+
+    @Test
+    void aWrongKeyFileIsNeverBoundToTheNewMaster() throws Exception {
+        add(laptop, "");
+        try (KeyFile own = KeyFile.generate(new SecureRandom()); KeyFile other = KeyFile.generate(new SecureRandom());
+             Secret master = secret(MASTER); Secret next = secret(NEW_MASTER)) {
+            vault.setMaster(master(MASTER), master, own);
+            long generation = vault.generationForTest();
+            int runs = kdf.calls();
+            assertThrows(WrongKeyFileException.class, () -> vault.setMaster(answer(laptop), next, other));
+            assertThrows(WrongKeyFileException.class, () -> vault.offerRekey(answer(laptop), next, other, true));
+            assertEquals(runs, kdf.calls(), "before any Argon2id run");
+            assertEquals(generation, vault.generationForTest());
+
+            vault.setMaster(answer(laptop), next, own); // kept
+            reopen();
+            vault.unlockVault(next, own);
+            vault.setMaster(answer(laptop), next, null); // removed
+            assertFalse(vault.requiresKeyFile());
+            vault.setMaster(answer(laptop), next, other); // turned on again, with any key file
+            assertTrue(vault.requiresKeyFile());
+            try (RecoveryCodeOffer offer = vault.offerRekey(answer(laptop), master, null, true)) {
+                vault.rekey(answer(laptop), master, null, true, TestVaults.confirm(offer)); // removed by the re-key
+            }
+            assertFalse(vault.requiresKeyFile());
+        }
+    }
+
+    @Test
+    void aPasskeyDoesNotSetTheCurrentMasterAgain() throws Exception {
+        add(laptop, "");
+        long generation = vault.generationForTest();
+        try (Secret same = secret(MASTER); KeyFile keyFile = KeyFile.generate(new SecureRandom())) {
+            assertThrows(SameMasterException.class, () -> vault.setMaster(answer(laptop), same, null));
+            assertEquals(generation, vault.generationForTest());
+            vault.setMaster(answer(laptop), same, keyFile); // the key file changes
+            assertThrows(SameMasterException.class, () -> vault.setMaster(answer(laptop), same, keyFile));
+            vault.setMaster(answer(laptop), same, null);
+        }
+    }
+
+    @Test
+    void cancellingDropsOnlyTheOfferNamed() throws Exception {
+        PasskeyOffer first = vault.offerPasskey(master(MASTER), "");
+        PasskeyOffer second = vault.offerPasskey(master(MASTER), "");
+        vault.cancelPasskey(first.prfSalt());
+        vault.commitPasskey(second.prfSalt(), laptop.answer(second.prfSalt()), List.of());
+        PasskeyOffer third = vault.offerPasskey(master(MASTER), "");
+        vault.cancelPasskey(third.prfSalt());
+        refused(Code.PASSKEY_EXPIRED, () -> vault.commitPasskey(third.prfSalt(), yubikey.answer(third.prfSalt()), List.of()));
     }
 }

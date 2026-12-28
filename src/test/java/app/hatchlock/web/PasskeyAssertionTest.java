@@ -18,6 +18,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -30,12 +31,12 @@ class PasskeyAssertionTest {
     private final PasskeyChallenges challenges = new PasskeyChallenges(new SecureRandom(), clock::get);
 
     private byte[] challenge() {
-        return challenges.issue(PasskeyChallenges.Purpose.ASSERT);
+        return challenges.issue();
     }
 
     private void check(byte[] authenticatorData, byte[] clientData) {
         PasskeyAssertion.check(authenticatorData, clientData, ORIGIN,
-                answered -> challenges.use(answered, PasskeyChallenges.Purpose.ASSERT));
+                challenges::use);
     }
 
     private void refused(String what, byte[] authenticatorData, byte[] clientData) {
@@ -137,9 +138,11 @@ class PasskeyAssertionTest {
         clock.incrementAndGet();
         refused("challenge", good(), TestAuthenticator.clientData("webauthn.get", old, ORIGIN));
 
-        byte[] setup = challenges.issue(PasskeyChallenges.Purpose.ENROL);
+        byte[] setup = challenges.issueFor(new byte[] {7});
         refused("challenge", good(), TestAuthenticator.clientData("webauthn.get", setup, ORIGIN));
-        assertFalse(challenges.use(setup, PasskeyChallenges.Purpose.ENROL), "used up by the attempt");
+        assertNull(challenges.useOffer(setup), "used up by the attempt");
+        assertNull(challenges.useOffer(challenge()), "an unlock adds nothing");
+        assertArrayEquals(new byte[] {7}, challenges.useOffer(challenges.issueFor(new byte[] {7})));
     }
 
     @Test
@@ -149,8 +152,8 @@ class PasskeyAssertionTest {
         for (int i = 1; i < PasskeyChallenges.MAX_OPEN; i++) {
             challenge();
         }
-        assertFalse(challenges.use(first, PasskeyChallenges.Purpose.ASSERT));
-        assertTrue(challenges.use(second, PasskeyChallenges.Purpose.ASSERT));
+        assertFalse(challenges.use(first));
+        assertTrue(challenges.use(second));
     }
 
     @Test
@@ -187,7 +190,7 @@ class PasskeyAssertionTest {
     }
 
     private ReEntry.Passkey read(SecretFrame frame) {
-        return PasskeyAssertion.read(frame, 0, ORIGIN, c -> challenges.use(c, PasskeyChallenges.Purpose.ASSERT));
+        return PasskeyAssertion.read(frame, 0, ORIGIN, challenges::use);
     }
 
     private static SecretFrame assertion(byte[] id, byte[] authenticatorData, byte[] clientData, byte[] prf) {

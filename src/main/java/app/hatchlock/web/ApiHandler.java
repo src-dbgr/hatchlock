@@ -819,6 +819,7 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/passkey/options" -> passkeyOptions(exchange);
             case "POST /api/slots/passkey/options" -> offerPasskey(exchange);
             case "POST /api/slots/passkey" -> commitPasskey(exchange);
+            case "POST /api/slots/passkey/cancel" -> cancelPasskey(exchange);
             case "POST /api/slots/passkey/test" -> testPasskey(exchange);
             case "POST /api/unlock/passkey" -> unlockWithPasskey(exchange);
             case "POST /api/recover/start" -> startRecovery(exchange);
@@ -1163,7 +1164,7 @@ final class ApiHandler implements HttpHandler {
      * Choice {@value #NO_MASTER} with (2) and (3) empty leaves the vault without a master, after a passkey passed a
      * test in this flow (POST /api/slots/passkey/test).
      */
-    private void finishRecovery(HttpExchange exchange) throws IOException {
+    private void finishRecovery(HttpExchange exchange) throws IOException, WrongKeyFileException {
         VaultService.State current = vault.state();
         if (current != VaultService.State.RECOVERING) {
             throw current == VaultService.State.UNLOCKED
@@ -1203,7 +1204,7 @@ final class ApiHandler implements HttpHandler {
         if (credentials.isEmpty()) {
             throw new RefusedException(Code.NO_PASSKEY, "This vault has no passkey"); // never an open question to the browser
         }
-        Http.sendJson(exchange, 200, new PasskeyOptionsDto(base64(challenges.issue(PasskeyChallenges.Purpose.ASSERT)),
+        Http.sendJson(exchange, 200, new PasskeyOptionsDto(base64(challenges.issue()),
                 PasskeyAssertion.RP_ID, credentials));
     }
 
@@ -1214,7 +1215,7 @@ final class ApiHandler implements HttpHandler {
             throw new NotUnlockedException(current);
         }
         try (SecretFrame frame = readFrame(exchange, PasskeyAssertion.FIELDS);
-             ReEntryFields passkey = readPasskey(frame, 0, PasskeyChallenges.Purpose.ASSERT)) {
+             ReEntryFields passkey = readPasskey(frame, 0, challenges::use)) {
             vault.unlockWithPasskey(passkey.passkey());
         }
         Http.sendNoContent(exchange);
@@ -1231,7 +1232,7 @@ final class ApiHandler implements HttpHandler {
              ReEntryFields reEntry = readReEntry(frame, 0)) {
             offer = vault.offerPasskey(reEntry.reEntry(), new String(frame.chars(ReEntryFields.FIELDS)));
         }
-        Http.sendJson(exchange, 200, new NewPasskeyOptionsDto(base64(challenges.issue(PasskeyChallenges.Purpose.ENROL)),
+        Http.sendJson(exchange, 200, new NewPasskeyOptionsDto(base64(challenges.issueFor(offer.prfSalt())),
                 PasskeyAssertion.RP_ID, base64(offer.userId()), base64(offer.prfSalt()),
                 offer.existing().stream().map(ApiHandler::base64).toList()));
     }
@@ -1243,11 +1244,31 @@ final class ApiHandler implements HttpHandler {
     private void commitPasskey(HttpExchange exchange) throws IOException {
         requireUnlocked();
         app.hatchlock.vault.SlotInfo added;
+        byte[][] prfSalt = new byte[1][]; // of the offer whose challenge was answered: the vault writes only its current one
         try (SecretFrame frame = readFrame(exchange, PasskeyAssertion.FIELDS + 1);
-             ReEntryFields passkey = readPasskey(frame, 0, PasskeyChallenges.Purpose.ENROL)) {
-            added = vault.commitPasskey(passkey.passkey(), transports(frame.field(PasskeyAssertion.FIELDS)));
+             ReEntryFields passkey = readPasskey(frame, 0, answered -> (prfSalt[0] = challenges.useOffer(answered)) != null)) {
+            added = vault.commitPasskey(prfSalt[0], passkey.passkey(), transports(frame.field(PasskeyAssertion.FIELDS)));
         }
         Http.sendJson(exchange, 201, SlotDto.of(added));
+    }
+
+    record CancelPasskeyRequest(String challenge) {
+    }
+
+    /** The user gave up adding the passkey: the offer with this challenge is gone; another one stays. */
+    private void cancelPasskey(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        String challenge = Http.readJson(exchange, CancelPasskeyRequest.class).challenge();
+        byte[] prfSalt = null;
+        try {
+            prfSalt = challenges.useOffer(java.util.Base64.getUrlDecoder().decode(challenge == null ? "" : challenge));
+        } catch (IllegalArgumentException e) {
+            // no challenge of ours
+        }
+        if (prfSalt != null) {
+            vault.cancelPasskey(prfSalt);
+        }
+        Http.sendNoContent(exchange);
     }
 
     /** The form of every WebAuthn transport name ("usb", "smart-card", ...). */
@@ -1269,7 +1290,7 @@ final class ApiHandler implements HttpHandler {
         }
         app.hatchlock.vault.SlotInfo tested;
         try (SecretFrame frame = readFrame(exchange, PasskeyAssertion.FIELDS);
-             ReEntryFields passkey = readPasskey(frame, 0, PasskeyChallenges.Purpose.ASSERT)) {
+             ReEntryFields passkey = readPasskey(frame, 0, challenges::use)) {
             tested = vault.testPasskey(passkey.passkey());
         }
         Http.sendJson(exchange, 200, SlotDto.of(tested));
@@ -2783,7 +2804,7 @@ final class ApiHandler implements HttpHandler {
     private ReEntryFields readReEntry(SecretFrame frame, int index) {
         byte[] kind = frame.field(index);
         if (kind.length == 1 && kind[0] == ReEntryFields.PASSKEY) {
-            return readPasskey(frame, index + 1, PasskeyChallenges.Purpose.ASSERT);
+            return readPasskey(frame, index + 1, challenges::use);
         }
         if (kind.length != 1 || kind[0] != ReEntryFields.MASTER) {
             throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
@@ -2801,8 +2822,8 @@ final class ApiHandler implements HttpHandler {
     }
 
     /** A passkey assertion, checked ({@link PasskeyAssertion}); its challenge is used up. */
-    private ReEntryFields readPasskey(SecretFrame frame, int index, PasskeyChallenges.Purpose purpose) {
-        return new ReEntryFields(PasskeyAssertion.read(frame, index, origin, answered -> challenges.use(answered, purpose)));
+    private ReEntryFields readPasskey(SecretFrame frame, int index, java.util.function.Predicate<byte[]> challenge) {
+        return new ReEntryFields(PasskeyAssertion.read(frame, index, origin, challenge));
     }
 
     /** A re-entry read from a frame; closing it wipes its secrets. */

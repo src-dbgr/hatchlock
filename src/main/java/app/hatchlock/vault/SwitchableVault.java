@@ -284,7 +284,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation) {
+    public synchronized void finishRecovery(Secret newMaster, KeyFile newKeyFile, RecoveryConfirmation confirmation)
+            throws WrongKeyFileException {
         current.finishRecovery(newMaster, newKeyFile, confirmation);
     }
 
@@ -356,8 +357,13 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized SlotInfo commitPasskey(ReEntry.Passkey created, List<String> transports) {
-        return current.commitPasskey(created, transports);
+    public synchronized SlotInfo commitPasskey(byte[] prfSalt, ReEntry.Passkey created, List<String> transports) {
+        return current.commitPasskey(prfSalt, created, transports);
+    }
+
+    @Override
+    public synchronized void cancelPasskey(byte[] prfSalt) {
+        current.cancelPasskey(prfSalt);
     }
 
     @Override
