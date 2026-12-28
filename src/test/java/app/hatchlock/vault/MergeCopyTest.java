@@ -736,6 +736,88 @@ class MergeCopyTest {
         assertEquals(before, NewerFormats.sha256(live), "the vault is byte for byte as it was");
     }
 
+    /** Pages of the file are garbage, its header is not: SQLite fails while it reads the copy. */
+    @Test
+    void aCopyThatSqliteCannotReadIsRefusedAsDamaged() throws Exception {
+        Path live = newVault(v -> {
+            for (int i = 0; i < 40; i++) {
+                v.add(draft("site" + i + ".example", ""), PasswordPolicy.DEFAULT);
+            }
+        });
+        Path copy = copyOf(live);
+        byte[] bytes = Files.readAllBytes(copy);
+        for (int i = 4096; i < bytes.length; i++) {
+            bytes[i] = (byte) 0xA5;
+        }
+        Files.write(copy, bytes);
+        assertRefused(live, copy, "damaged");
+    }
+
+    @Test
+    void aCopyAbove128MiBIsRefusedBeforeItIsRead() throws Exception {
+        Path live = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        Path copy = copyOf(live);
+        try (var file = new java.io.RandomAccessFile(copy.toFile(), "rw")) {
+            file.setLength(134_217_728L + 1); // sparse
+        }
+        assertRefused(live, copy, "too-large");
+    }
+
+    @Test
+    void aMergeWithoutEnoughFreeMemoryIsRefused() throws Exception {
+        Path live = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        Path copy = copyOf(live);
+        with(copy, v -> {
+            v.attach(idOf(v, "a.example"), "a.bin", new byte[1_000_000]);
+            v.attach(idOf(v, "a.example"), "b.bin", new byte[1_000_000]);
+        });
+        String before = NewerFormats.sha256(live);
+        long max = 1L << 30;
+        try (SqliteVault vault = openUnlocked(live)) {
+            for (long free : new long[] {1_000_000, 5_500_000}) { // too little for the records, then for the attachment
+                HeapCheck.setForTest(() -> max / 5 * 4 - free, () -> max);
+                assertThrows(HeapCheck.Refused.class, () -> vault.mergeCopy(copy), free + " bytes");
+            }
+            HeapCheck.resetForTest();
+            assertEquals(before, NewerFormats.sha256(live));
+            assertTrue(vault.mergeCopy(copy).changed());
+        } finally {
+            HeapCheck.resetForTest();
+        }
+    }
+
+    /** A merge that was killed left its temporary copy: the next merge of this vault removes it, and nothing else. */
+    @Test
+    void theTemporaryCopyOfAKilledMergeIsRemovedByTheNextOne() throws Exception {
+        Path live = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        Path copy = copyOf(live);
+        Path config = configOf(live);
+        String vault = config.getFileName().toString().replace(".json", "");
+        Path folder = Files.createDirectories(config.resolveSibling("tmp"));
+        String leftover = ".merge-" + vault + "-" + UUID.randomUUID() + ".tmp";
+        String other = ".merge-" + "0".repeat(64) + "-" + UUID.randomUUID() + ".tmp"; // another vault's, maybe running
+        Path target = Files.writeString(dir.resolve("target"), "not to be touched");
+        List<Path> gone = List.of(folder.resolve(leftover), folder.resolve(leftover + "-journal"));
+        Path link = folder.resolve(".merge-" + vault + "-" + UUID.randomUUID() + ".tmp");
+        List<Path> kept = List.of(folder.resolve(other), folder.resolve("notes-" + vault + ".tmp"), link);
+        for (Path file : gone) {
+            Files.writeString(file, "x");
+        }
+        Files.writeString(kept.get(0), "x");
+        Files.writeString(kept.get(1), "x");
+        Files.createSymbolicLink(link, target);
+        try {
+            with(live, v -> v.mergeCopy(copy));
+            gone.forEach(file -> assertFalse(Files.exists(file), file.toString()));
+            kept.forEach(file -> assertTrue(Files.exists(file), file.toString()));
+            assertEquals("not to be touched", Files.readString(target));
+        } finally {
+            for (Path file : kept) {
+                Files.deleteIfExists(file);
+            }
+        }
+    }
+
     @Test
     void aCopyWithADamagedChunkIsRefused() throws Exception {
         Path live = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));

@@ -4647,7 +4647,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      *
      * @throws RefusedException         {@link Code#MERGE_REFUSED} with a {@code reason}: {@code other-key} (made
      *                                  under another key: re-keyed since, or another vault), {@code damaged}, or a
-     *                                  limit of the merged vault (docs/sync-1.md 5.4); nothing was written
+     *                                  limit of the merged vault (docs/sync-1.md 5.4) or of the file ({@code too-large}, above
+     *                                  128 MiB); nothing was written
+     * @throws HeapCheck.Refused        if the app has too little memory for the merge right now; nothing was written
      * @throws IllegalArgumentException if the file is no vault file this version reads, or the vault itself
      * @throws VaultTooNewException     if the file has a newer format
      */
@@ -4664,13 +4666,23 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             throw new VaultStorageException("Cannot read " + from + ": " + e.getMessage(), e);
         }
         VaultDirectory.requireReadableSource(from, "merge it");
+        try {
+            if (Files.size(from) > MAX_MERGE_FILE) {
+                throw mergeRefused("too-large", null);
+            }
+        } catch (java.io.IOException e) {
+            throw new VaultStorageException("Cannot read " + from + ": " + e.getMessage(), e);
+        }
         Path temporary = mergeTemporary();
         try {
-            new VaultRepository(from).backupTo(temporary);
             VaultRepository copy = new VaultRepository(temporary, true);
             try {
+                new VaultRepository(from).backupTo(temporary);
                 copy.requireIntact();
-            } catch (VaultCorruptedException e) {
+            } catch (VaultStorageException e) {
+                if (VaultRepository.isStorageFailure(e)) {
+                    throw e;
+                }
                 throw mergeRefused("damaged", e);
             }
             return mergeFrom(copy);
@@ -4803,7 +4815,56 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         } catch (java.io.IOException e) {
             throw new VaultStorageException("Cannot create the folder " + folder + ": " + e.getMessage(), e);
         }
-        return folder.resolve(".merge-" + UUID.randomUUID() + ".tmp");
+        if (fileLock == null) {
+            return folder.resolve(".merge-" + UUID.randomUUID() + ".tmp");
+        }
+        String config = fileLock.syncConfig().getFileName().toString();
+        String prefix = ".merge-" + config.substring(0, config.length() - ".json".length()) + "-";
+        deleteLeftovers(folder, prefix);
+        return folder.resolve(prefix + UUID.randomUUID() + ".tmp");
+    }
+
+    /**
+     * Removes the temporary copies of merges of <em>this</em> vault that were killed. This instance holds the lock of the
+     * vault and merges one copy at a time, so a file with the vault's prefix is in use by nobody; the files of other
+     * vaults, whose merges may be running, have another prefix. Only regular files, never a link or what it points to.
+     */
+    private static void deleteLeftovers(Path folder, String prefix) {
+        java.util.regex.Pattern name = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(prefix)
+                + "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.tmp(-journal)?");
+        try (java.util.stream.Stream<Path> files = Files.list(folder)) {
+            files.filter(file -> name.matcher(file.getFileName().toString()).matches()
+                    && Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)).forEach(SqliteVault::deleteQuietly);
+        } catch (java.io.IOException | java.io.UncheckedIOException | SecurityException ignored) {
+            // the next merge tries again
+        }
+    }
+
+    /** A copy above the size of the largest snapshot (docs/sync-1.md 15) is not read. */
+    private static final long MAX_MERGE_FILE = 134_217_728;
+
+    /**
+     * What a merge that changes nothing allocates besides attachments, at most (Epsilon never frees it; measured by
+     * MergeMemoryTest): the records of the vault and of the copy are read, opened, parsed and compared, and the result
+     * verified; {@code bytes} is the length of the {@code records} of both.
+     */
+    static long mergeRecordCost(long records, long bytes) {
+        return (4L << 20) + 24L * 1024 * records + 60 * bytes;
+    }
+
+    /** What writing the entries a merge changes or adds costs on top; {@code bytes} is the length of their JSON. */
+    static long mergeWriteCost(long entries, long bytes) {
+        return 56L * 1024 * entries + 12 * bytes;
+    }
+
+    /** Reading an attachment to check it: its records and its content. */
+    static final int MERGE_CHECK_COST = 3;
+    /** Taking an attachment over: its records, its content and its records sealed anew. */
+    static final int MERGE_WRITE_COST = 4;
+
+    /** Refuses the merge if it would allocate more than the heap has room for ({@link HeapCheck}). */
+    private static void requireHeap(long allocation) {
+        HeapCheck.require(allocation / HeapCheck.COST_FACTOR + 1);
     }
 
     private static void deleteQuietly(Path file) {
@@ -4821,6 +4882,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             case "damaged", "damaged-state" -> "The copy is damaged or does not belong to this vault. Nothing was changed.";
             case "attachment-limit" -> "Together, the vault and the copy hold more than 32 MiB of attachments. Delete"
                     + " attachments in the vault or in the copy first. Nothing was changed.";
+            case "too-large" -> "The copy is larger than 128 MiB, more than Hatchlock merges. Nothing was changed.";
             case "keyring-full", "keyring-conflict" -> "The keys of the tokens imported into the vault and the copy do"
                     + " not fit together. Nothing was changed.";
             default -> "The merged vault would break a limit of the format (" + reason + "). Nothing was changed.";
@@ -4838,6 +4900,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (!Arrays.equals(copyMeta.tokenSalt(), metadata.tokenSalt()) || !copyMeta.kdf().equals(metadata.kdf())) {
             throw mergeRefused("other-key", null);
         }
+        VaultRepository.Records own = repository.records();
+        VaultRepository.Records theirs = copy.records();
+        requireHeap(mergeRecordCost(own.count() + theirs.count(), own.bytes() + theirs.bytes()));
         Loaded copied;
         try {
             Snapshot rows = copy.loadSnapshot7(record -> Manifest.counts7(openRecord(recordKey, Manifest.AAD, record,
@@ -4846,6 +4911,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         } catch (VaultCorruptedException e) {
             throw mergeRefused("damaged", e);
         }
+        requireHeap(MERGE_CHECK_COST * copied.attachmentHeaders().entrySet().stream()
+                .filter(header -> !attachmentRecords.containsKey(header.getKey()))
+                .mapToLong(header -> header.getValue().size()).sum());
         // F7 §14.4 for every attachment the vault does not hold (concept 3.6 step 7): the manifest covers chunks
         // by id only, so a changed chunk would pass it
         for (Map.Entry<String, AttachmentHeader> header : copied.attachmentHeaders().entrySet()) {
@@ -4966,15 +5034,23 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     removed++;
                 }
             }
+            Map<String, byte[]> differing = new java.util.TreeMap<>();
+            long differingBytes = 0;
             for (Map.Entry<String, JsonValue.Obj> e : result.entries().entrySet()) {
                 JsonValue.Obj before = live.entries().get(e.getKey());
-                if (before != null && Arrays.equals(before.canonical(), e.getValue().canonical())) {
-                    continue;
+                byte[] json = e.getValue().canonical();
+                if (before == null || !Arrays.equals(before.canonical(), json)) {
+                    differing.put(e.getKey(), json);
+                    differingBytes += json.length;
                 }
-                change.putMergedEntry(UUID.fromString(e.getKey()), e.getValue().canonical(), before != null);
+            }
+            requireHeap(mergeWriteCost(differing.size(), differingBytes));
+            for (Map.Entry<String, byte[]> d : differing.entrySet()) {
+                JsonValue.Obj before = live.entries().get(d.getKey());
+                change.putMergedEntry(UUID.fromString(d.getKey()), d.getValue(), before != null);
                 if (before == null) {
-                    added += copyIds.contains(e.getKey()) ? 0 : 1;
-                } else if (!LocalMerge.contentHash(before).equals(LocalMerge.contentHash(e.getValue()))) {
+                    added += copyIds.contains(d.getKey()) ? 0 : 1;
+                } else if (!LocalMerge.contentHash(before).equals(LocalMerge.contentHash(result.entries().get(d.getKey())))) {
                     updated++;
                 }
             }
@@ -5007,6 +5083,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     change.deleteSecret(UUID.fromString(id));
                 }
             }
+            long taken = 0;
+            for (Map.Entry<String, app.hatchlock.sync.SyncModel.AttachmentOut> a : result.attachments().entrySet()) {
+                taken += attachmentOwners.containsKey(a.getKey()) ? 0
+                        : AttachmentHeader.parse(a.getValue().header().canonical()).size();
+            }
+            requireHeap(MERGE_WRITE_COST * taken);
             for (Map.Entry<String, app.hatchlock.sync.SyncModel.AttachmentOut> a : result.attachments().entrySet()) {
                 String owner = attachmentOwners.get(a.getKey());
                 if (owner != null) {
