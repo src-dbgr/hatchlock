@@ -73,9 +73,11 @@ public final class BrowserLauncher {
         try {
             redirect = writer.write();
             redirect.toFile().deleteOnExit(); // also when the app is quit within the grace period
-            Process process = new ProcessBuilder(command(redirect)).redirectErrorStream(true).start();
-            process.getInputStream().transferTo(java.io.OutputStream.nullOutputStream());
-            boolean started = process.waitFor(10, TimeUnit.SECONDS) && process.exitValue() == 0;
+            // its output is discarded, not read: a browser that inherits it would keep the read open past the time limit
+            Process process = new ProcessBuilder(command(redirect)).redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            // still running: xdg-open without a desktop environment stays until the browser it started ends
+            boolean started = !process.waitFor(10, TimeUnit.SECONDS) || process.exitValue() == 0;
             if (started && wait) {
                 Thread.sleep(HAND_OFF_WAIT_MILLIS); // the browser needs a moment to read it
                 Files.deleteIfExists(redirect);
