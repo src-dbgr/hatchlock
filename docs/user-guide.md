@@ -159,11 +159,12 @@ symbols). The app shows the resulting strength and warns below 128 bits.
 | **Change password** | For saved entries: type in a new existing password. |
 | **Edit / Delete** | Changes title, username, websites (the first is the main one), notes, tags, favourite, expiry date and re-prompt. *Delete* moves the entry to the trash (*Undo* in the message); *Trash* restores it or deletes it for good, and an unlock deletes it 30 days later. |
 | **Fields** | Your own text, hidden, date and one-time code (TOTP) fields: add, change, reorder, remove. Hidden values show only on *Show* (hidden again after 10 s) or *Copy*; a card shows only the last four digits of its number. A one-time code shows while the entry is open, with the seconds left; add one by pasting its key or `otpauth://` address, or, in browsers that can read QR codes themselves (no library, nothing leaves the page), from a screenshot of the QR code. |
-| **Attachments** | Small files on an entry (at most 1 MiB each, 10 per entry), kept encrypted in the vault; downloaded as a file, never opened in the page. |
+| **Attachments** | Small files on an entry (at most 1 MiB each, 10 per entry), kept encrypted in the vault; downloaded as a file, never opened in the page. A backup of the vault file and the encrypted complete export (also of selected entries) carry them; the unencrypted export does not. |
 | **Tags, favourites, expiry** | Filter the list by a tag (instead of folders), by favourites (always listed first) or by what has expired or expires within 30 days. |
+| **Sort by** | Next to the search: by name (A–Z, Z–A, in the language of the page: "Ärzte" with the A, "Bank 2" before "Bank 10"), by creation or by last change (newest or oldest first). Favourites stay first; the order applies within the favourites and within the rest, to the search results and to the selection for the export. *Expiring* keeps the earliest expiry first (the order only breaks ties). The choice is kept in this browser (it is no secret). There is no "last used" on purpose: it would write the vault on every copy. |
 | **Check passwords** | The password report, computed on this computer: weak, shared and year-old passwords (and leaked ones, see below). *Possible duplicates* lists logins with the same username for the same site, by name or web address, as an import from several password managers leaves them; *Move to trash* removes one after a confirmation (restorable from the trash). |
-| **Import / Export** | Import a CSV export of another password manager (logins), an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries (not those in the trash) with their passwords and fields, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. *Export selected…* writes only the entries you tick (see *Share some logins with someone* below). A damaged value never stops an export: it is left out and named. |
-| **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. |
+| **Import / Export** | Import a CSV export of another password manager (logins), an encrypted Hatchlock export (`.age`) or an `spm1:` token. *Export…* downloads all entries (not those in the trash) with their passwords and fields, encrypted with a passphrase (recommended) or as plain CSV; it asks for the master passphrase again. *Export selected…* writes only the entries you tick (see *Share some logins with someone* below). A damaged value never stops an export: it is left out and named. So is the value of a field of a newer Hatchlock version, which only that version can interpret (back up the vault file to keep it). |
+| **Security** | Change the master passphrase; add, replace or remove the key file; create a new recovery code (each asks for the master passphrase). Shows whether the vault has a recovery code and when it was created. No password changes. *Devices* lists the devices that unlock the vault with Touch ID or Face ID and removes one (see below). *Something leaked?* re-keys the vault (see below). |
 | **Browsers** | The browser profiles paired with this computer for the Hatchlock browser extension (for all vaults, with their last use; *Remove*), *No browser access* for the open vault, and *Browser activity*. When a browser asks to pair, the code to type into the extension shows at the top of the vault; so do the passwords and codes sent to browsers until you mark them as *Seen*, and requests that need you: *Allow once* beyond 20 secrets per unlock or 60 per browser and day, and the master passphrase for an entry with re-prompt. *May save logins* per browser (off by default) lets the extension save a login or generate a password for the website it shows, on your click; the first time a browser asks, the app asks you (*Allow saving logins*). Every save appears under *Browser activity*; beyond 10 saves per unlock or 30 per browser and day, each needs *Allow once*. *Set up browsers* registers the browser connection for the browsers of your user account (see *Setting up browsers* below). The extension itself is not released yet. |
 | **Vault ▾** | Switch vaults or create a new one. *Manage vaults…* renames, backs up or deletes (moves to the trash) a vault. |
 | **Lock / Quit** | Lock wipes all keys from memory. Quit also stops the app. |
@@ -174,6 +175,59 @@ choose one yourself, use *Language* at the bottom of any screen, also on the loc
 is kept in this browser, and *Browser language* follows the browser again. What the app reports
 (errors, import warnings, the hints on a new passphrase) follows the language too; the status texts of
 the browser connection's setup are still in English. The command line (`hatch`) stays in English.
+
+## Devices with Touch ID or Face ID
+
+A native Hatchlock app on a Mac or an iPhone can add its device to the vault, so that it opens there with
+Touch ID or Face ID. The browser app lists these devices under *Security → Devices* (`hatch slots` on the
+command line): the name the device was given, Mac or iPhone, the date it was added, the first digits of its id
+(the native app shows the same digits), and how the device guards its key. *Device password* means that anyone
+who knows that Mac's login password and has the Mac can open the vault; *protection unknown* means the app
+cannot tell, so assume the weaker one. This app never adds a device and never opens the vault with one.
+
+**A device is lost, stolen or no longer used:** *Remove* next to it (or `hatch slots remove <id>`), and type
+your master passphrase. From then on that device no longer opens the vault file, nor any copy made later.
+**Copies of the vault made before still open with that device**, and a lost iPhone usually holds one. If the
+device may be in someone else's hands (someone who can pass its Touch ID or Face ID, or knows its password),
+re-key the vault as well (next section); the app offers it right after the removal. If the device was erased,
+removing it is enough.
+
+## Something leaked? Re-key the vault
+
+Changing the master passphrase or the recovery code protects the vault file from then on, but not
+copies of the file made before: a copy opens with the secrets of its time and gives the vault's data
+key, which opens the current file too. If a copy of the vault file may be in other hands together
+with a secret that opens it (cloud sync, backups, a lost laptop, a master passphrase someone saw), or
+malware ran while the vault was unlocked, **re-key** it: *Security → Something leaked?* in the browser
+app, or `hatch rekey` in a terminal.
+
+1. **What became known?** If only your master passphrase or recovery code was seen and no copy of
+   the file can have left this computer, the app sends you to *Change master passphrase* or *New
+   recovery code* instead: that is enough, and no password changes.
+2. **Re-key.** If the vault folder is in a cloud drive (iCloud, Dropbox, OneDrive …), pause its syncing first and
+   resume it afterwards; the cloud's version history keeps copies from before in any case. Type the current master passphrase and a **new** one (the old one may be known too);
+   the key file stays unless you remove it. The app shows a new recovery code; write it down and type
+   two of its groups. Then, in one step, the vault gets a new data key, the new master passphrase and
+   the new recovery code, and every record is sealed anew. If anything goes wrong, even a crash or a
+   power cut half-way, nothing changes: the old master passphrase still opens the vault as before.
+   **Every password stays the same** for now, so nothing breaks. Passkeys and devices that opened the
+   vault are removed (add them again later); this version cannot keep them.
+3. **Make a new backup** (*Make a backup now*). Your backups from before still open with the old
+   master passphrase and recovery code and give everything they held; the app lists the backups it
+   knows and offers to move them to the trash folder. Delete old copies wherever else you keep them.
+4. **Work through the rotation list.** Every entry that was in the vault is on it; a banner shows how
+   many are open. For each login: *Rotate* (a new password in the vault; the old one stays under
+   *Previous passwords*), change the password on the website, then *Changed at the site*. Notes,
+   cards and other entries: change their secrets (security answers, other recovery codes, one-time
+   code keys) at their source, then check them off. *No longer used* deletes an entry for good. Until
+   every site has a new password, whoever has an old copy can still log in there.
+5. **Forget the old passwords.** When the list is empty, *Forget passwords from before the re-key*
+   removes the previous passwords of those entries for good (it asks for the master passphrase again). The vault file then holds nothing
+   derived from the former key, unless an entry still uses a password from before.
+
+On the command line: `hatch rekey`, then `hatch rotation` (the open entries), `hatch rotate <entry>`,
+`hatch rotation done <entry>` and, at the end, `hatch rotation forget`. A vault with passkeys is
+re-keyed in the browser app.
 
 ## Optional: check for leaked passwords, offline
 
@@ -216,8 +270,8 @@ stick. **You decide** whether to use one:
 (\*) This holds for the vault file from the moment it is protected. Copies and
 backups made *before* you added the key file still open with the master
 passphrase alone, and the key inside them also opens the current vault. If
-such a copy may be in the wrong hands, create a new vault with a key file and
-move your entries there.
+such a copy may be in the wrong hands, re-key the vault (see *Something leaked?*
+below) and turn the key file on.
 
 Turn it on when you create the vault, or later under **Security** in the
 browser app (`hatch keyfile on <file>` on the command line). Adding, replacing or
@@ -271,6 +325,25 @@ Nothing is saved without your click, only for the website the tab shows, new log
 pages, and never into a login with re-prompt or a read-only vault. Every save shows in the app. A
 browser replaces a login's password at most once a day, and never so that the oldest of its 5
 previous passwords is dropped, unless you click *Allow once* in the app.
+
+**Choosing a login in the app.** When a page has no login in the popup (the site moved to another
+domain, the login was saved for an app, a new sign-in page), *Search in Hatchlock* brings the app to
+the front with a picker that shows the page's address. Search your logins there, choose one and click
+*Use this login*; only that login goes to that browser, for that page, for one fill within five
+minutes (open the popup on the page again). *Cancel* sends nothing. The picker shows the websites the
+login is saved for. *Add this website to the entry* is off; turn it on only if the page really belongs to
+the login: the login is then found on this page by itself, like any saved website. If the page is not one
+of the login's saved websites, Hatchlock warns you and asks for a second confirmation before adding it, and
+every added website shows as a notice. A page that imitates a saved site gets no picker, only its warning.
+After you cancel a picker or let it close, the browser waits a minute (longer each time) before it can open
+another.
+
+**Password check in the popup.** Beside a login, the popup shows what *Check passwords* finds about its
+password: *Weak password*, *Used elsewhere*, *Over a year old* and, after you checked against a Pwned
+Passwords file in this unlock, *Found in a leak*. *Open in Hatchlock* opens the app's *Check passwords* at
+that login, so you can change the password there (if another dialog is open, a notice tells you instead). The
+browser gets these labels only, never the password or anything derived from it beyond them; none for a login
+with re-prompt, and none for a password the extension saved or generated until you run *Check passwords*.
 
 ## Several vaults
 
@@ -326,8 +399,8 @@ hatch export favs.json.age --favorites           # every favourite (combine with
 
 **What the file holds:** the same as the complete export, for these entries only: every kind, all fields
 (hidden values and one-time code keys included), websites, notes, tags, favourite, re-prompt, expiry and
-previous passwords. Not in it: attachments (they are only in a vault backup), entries in the trash, and
-anything about your other entries. Entries with re-prompt are included; the master passphrase you type for
+previous passwords, and the attachments of these entries (each checked by its SHA-512 when it is imported). Not
+in it: entries in the trash, and anything about your other entries. Entries with re-prompt are included; the master passphrase you type for
 the export confirms them.
 
 **Always encrypted.** A selection has no unencrypted variant (no `--plain`): such a file is made to be
@@ -339,8 +412,9 @@ it another way than the file: in person or by phone, not in the same message.
 file and the passphrase. They import it with *Import / Export → Import from a file…* or
 `hatch import shared.json.age`, which asks for the passphrase and shows the entries before importing.
 They get exactly the shared entries, with saved passwords (a generated password cannot be derived in
-another vault, so it arrives as a saved one). Without Hatchlock, the official `age` tool decrypts the
-file (`age -d`), and Bitwarden imports the JSON inside.
+another vault, so it arrives as a saved one), and the attachments, as far as their vault has room (32 MiB in
+all, at most 10 per entry; what does not fit is named in the preview). Without Hatchlock, the official `age`
+tool decrypts the file (`age -d`), and Bitwarden imports the JSON inside (without the attachments).
 
 After sharing, the logins are known to someone else: change a password later only if you want to take
 access away again, and delete the file when it has arrived. A selection is not a backup of your vault

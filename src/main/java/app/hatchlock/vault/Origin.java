@@ -64,6 +64,15 @@ public record Origin(String scheme, String host, int port) {
         return scheme.equals(WebUrl.HTTPS);
     }
 
+    /**
+     * The site of the host: its registrable domain (Public Suffix List, both sections), or the host itself for an IP
+     * address, {@code localhost} or a public suffix.
+     */
+    public String site() {
+        String domain = PublicSuffixList.get().registrableDomain(host);
+        return domain == null ? host : domain;
+    }
+
     /** Whether the port is the scheme's default (443 or 80). */
     boolean defaultPort() {
         return port == WebUrl.defaultPort(scheme);

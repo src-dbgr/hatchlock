@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0  # full history for a better relevancy of SonarCloud analysis
       - name: Install Java, Maven and Node from mise.toml
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
       - name: Cache Maven repository
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -47,6 +47,22 @@ jobs:
         # the Java side (Format7VectorsTest) runs in the build step; this is the second implementation
         if: runner.os == 'Linux'
         run: python3 -I src/test/resources/vectors/check_format7_vectors.py
+      - name: Recompute the recovery share vectors independently (Python)
+        # the Java side (RecoverySharesVectorsTest) runs in the build step; this is the second implementation
+        if: runner.os == 'Linux'
+        run: python3 -I src/test/resources/vectors/check_recovery_shares_vectors.py
+      - name: Recompute the sync merge vectors independently (Python)
+        # the Java side (SyncMergeVectorsTest) runs in the build step; this is the second implementation of docs/sync-1.md
+        if: runner.os == 'Linux'
+        run: python3 -I src/test/resources/vectors/check_sync_vectors.py
+      - name: Recompute the Argon2id, token, age, re-key, bridge and device-slot crypto vectors independently (Python)
+        # the Java side (CryptoVectorsTest, RekeyVectorsTest) runs in the build step; this one needs the cryptography
+        # package (pinned with hashes in requirements.txt, wheels only), installed into a throwaway virtual environment
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/vectors-venv"
+          "$RUNNER_TEMP/vectors-venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r src/test/resources/vectors/requirements.txt
+          "$RUNNER_TEMP/vectors-venv/bin/python" -I src/test/resources/vectors/check_crypto_vectors.py
       - name: Package the app image and start it
         # the same jpackage step as a release (module check against jdeps included), so a
         # packaging problem shows up here and not only when a release tag is pushed
@@ -54,12 +70,28 @@ jobs:
         run: |
           java packaging/Package.java --no-build --image-only
           case "${RUNNER_OS}" in
-            macOS)   hatch="target/jpackage/image/Hatchlock.app/Contents/MacOS/hatch" ;;
-            Windows) hatch="target/jpackage/image/Hatchlock/hatch.exe" ;;
-            *)       hatch="target/jpackage/image/Hatchlock/bin/hatch" ;;
+            macOS)   bin="target/jpackage/image/Hatchlock.app/Contents/MacOS"; exe="" ;;
+            Windows) bin="target/jpackage/image/Hatchlock"; exe=".exe" ;;
+            *)       bin="target/jpackage/image/Hatchlock/bin"; exe="" ;;
           esac
+          hatch="$bin/hatch$exe"
+          bridge="$bin/hatchlock-bridge$exe"
           "$hatch" --version
           "$hatch" --help > /dev/null
+          # --version and --help return before the JVM check; these run through it (HardenedJvm.verify,
+          # JvmOptions) in the packaged image: the exit code alone decides
+          expect() {
+            want="$1"; shift
+            set +e; "$@" < /dev/null > /dev/null; got=$?; set -e
+            if [ "$got" != "$want" ]; then echo "::error::$* ended with $got, expected $want"; exit 1; fi
+            echo "ok ($got): $*"
+          }
+          expect 0 "$hatch" passphrase
+          expect 2 "$bridge" chrome-extension://not-a-caller   # passes the check, then refuses the caller
+          export _JAVA_OPTIONS=-XX:-DisableAttachMechanism
+          expect 1 "$hatch" passphrase                         # a flag undone: the app does not start
+          expect 4 "$bridge" chrome-extension://not-a-caller   # nor does the relay
+          unset _JAVA_OPTIONS
 #      - name: Analyze
 #        if: runner.os == 'Linux'
 #        env:

@@ -108,6 +108,22 @@ public final class ImportItem implements AutoCloseable {
     }
 
     /**
+     * This full item with {@code more} attachments after its own: a new item that takes over everything this one owns
+     * (its password, previous passwords, secret values and attachments) and the content of {@code more}. Afterwards
+     * only the new item is closed, never this one. It is not checked yet ({@link #check()}).
+     *
+     * @throws IllegalStateException for a login item of the CSV import (it has no attachments)
+     */
+    public ImportItem withAttachments(List<Attachment> more) {
+        if (content == null) {
+            throw new IllegalStateException("A login item of the CSV import has no attachments");
+        }
+        List<Attachment> all = new ArrayList<>(attachments);
+        all.addAll(more);
+        return new ImportItem(content, password, token, history, fields, all, line);
+    }
+
+    /**
      * A file to attach to the imported entry. The item owns {@code content}.
      *
      * @param name a name that passes the writer rules of 14.2 ({@link #attachmentName} makes one)

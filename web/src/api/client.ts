@@ -1,6 +1,7 @@
 import { t } from "../i18n";
 import { noticeText, serverText, type MessageData, type ServerNotice } from "./serverMessages";
 import type {
+  SlotInfo,
   Attachment,
   BrowserHostsReport,
   BrowsersInfo,
@@ -29,6 +30,9 @@ import type {
   PolicyStrength,
   ReEntry,
   RecoveryOffer,
+  RekeyOutcome,
+  RotationList,
+  ForgetOutcome,
   StateInfo,
   VaultList,
 } from "./types";
@@ -418,6 +422,45 @@ export const api = {
     await sendSecret("PUT", "/api/vault/master", buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master]));
   },
 
+  /**
+   * The first step of a re-key (POST /api/vault/rekey/new): checks the re-entry, the new master slot spec and the
+   * consent to remove passkey and device slots, and answers the new recovery code. Writes nothing.
+   */
+  offerRekey: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string, removeOtherSlots: boolean): Promise<RecoveryOffer> =>
+    recoveryOffer(
+      await sendSecret("POST", "/api/vault/rekey/new",
+        buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0)])),
+    ),
+
+  /** The re-key (POST /api/vault/rekey): the fields of offerRekey and the two groups of the offered code. */
+  rekey: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string, removeOtherSlots: boolean, groups: [string, string]): Promise<RekeyOutcome> =>
+    json<RekeyOutcome>(
+      await sendSecret("POST", "/api/vault/rekey",
+        buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0), groups[0], groups[1]])),
+    ),
+
+  /** Every key slot of the unlocked vault: master, passkeys, recovery code, devices (GET /api/slots). */
+  slots: async (): Promise<SlotInfo[]> => json<SlotInfo[]>(await request("GET", "/api/slots")),
+
+  /** Removes a device slot (POST /api/slots/remove) with a re-entry; answers the slot removed. */
+  removeDeviceSlot: async (reEntry: ReEntry, id: string): Promise<SlotInfo> =>
+    json<SlotInfo>(await sendSecret("POST", "/api/slots/remove", buildSecretFrame([...reEntryFields(reEntry), id]))),
+
+  /** The open rotation list of the last re-key; 409 NO_ROTATION without one. */
+  rotation: async (): Promise<RotationList> => json<RotationList>(await request("GET", "/api/rotation")),
+
+  /** Checks an entry off the rotation list ("Changed at the site"). */
+  rotationDone: async (id: string): Promise<void> => {
+    await request("POST", `/api/rotation/${encodeURIComponent(id)}/done`);
+  },
+
+  /**
+   * The forget step: removes the previous passwords from before the re-key and closes the list. It removes passwords
+   * for good, so it brings a re-entry, like an export.
+   */
+  forgetBeforeRekey: async (reEntry: ReEntry): Promise<ForgetOutcome> =>
+    json<ForgetOutcome>(await sendSecret("POST", "/api/rotation/forget", buildSecretFrame(reEntryFields(reEntry)))),
+
   /** Keep-alive: counts as activity for the server's idle lock. */
   ping: async (): Promise<void> => {
     await request("POST", "/api/ping");
@@ -710,6 +753,11 @@ export const api = {
     (await json<{ write: boolean }>(await request("PUT", `/api/browsers/pairings/${encodeURIComponent(id)}/write`, { kind: "json", value: { enabled } })))
       .write,
 
+  /** "May fill identities" of one pairing. */
+  setPairingIdentities: async (id: string, enabled: boolean): Promise<boolean> =>
+    (await json<{ identities: boolean }>(await request("PUT", `/api/browsers/pairings/${encodeURIComponent(id)}/identities`, { kind: "json", value: { enabled } })))
+      .identities,
+
   removePairing: async (id: string): Promise<void> => {
     await request("DELETE", `/api/browsers/pairings/${encodeURIComponent(id)}`);
   },
@@ -747,6 +795,28 @@ export const api = {
   /** Removes the pairing of the browser that made this request. */
   removePairingOfRequest: async (id: string): Promise<void> => {
     await request("POST", `/api/browsers/confirmations/${encodeURIComponent(id)}/remove-pairing`);
+  },
+
+  /**
+   * "Search in Hatchlock": the login the user chose for the browser's page, and whether its website is added; 409
+   * TOO_EARLY if the picker was shown less than a second ago, 404 if it is gone (cancelled, expired, ended).
+   */
+  choosePick: async (id: string, entry: string, addWebsite: boolean, otherSite: boolean): Promise<void> => {
+    await request("POST", `/api/browsers/picks/${encodeURIComponent(id)}/choose`, { kind: "json", value: { entry, addWebsite, otherSite } });
+  },
+
+  /** The sites of a login's saved websites, and whether the picker's page is one of them (400 VALUE_REQUIRED "otherSite" otherwise when adding). */
+  pickSites: async (id: string, entry: string): Promise<{ sites: string[]; related: boolean }> =>
+    json<{ sites: string[]; related: boolean }>(await request("POST", `/api/browsers/picks/${encodeURIComponent(id)}/sites`, { kind: "json", value: { entry } })),
+
+  /** Closes the picker without a choice: the browser gets nothing. */
+  cancelPick: async (id: string): Promise<void> => {
+    await request("POST", `/api/browsers/picks/${encodeURIComponent(id)}/cancel`);
+  },
+
+  /** The password check a browser asked for is shown: other tabs do not open it again (404 once it is gone). */
+  healthFocusShown: async (id: string): Promise<void> => {
+    await request("POST", `/api/browsers/health/${encodeURIComponent(id)}/shown`);
   },
 
   /** A re-entry in the app for an entry with re-prompt: a grant for one fill in that browser on that site. */

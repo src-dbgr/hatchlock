@@ -410,6 +410,12 @@ span.tag {
   padding: 6px 10px;
 }
 
+/* the entry a browser asked about ("Open in Hatchlock"): a bar beside it, not color alone (aria-current) */
+.health-item[aria-current="true"] {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
 .health-item + .health-item {
   border-top: 1px solid var(--border);
 }

@@ -8,6 +8,9 @@ import org.bouncycastle.crypto.modes.ChaCha20Poly1305;
 import org.bouncycastle.crypto.params.KeyParameter;
 import org.bouncycastle.crypto.params.ParametersWithIV;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.List;
@@ -179,26 +182,9 @@ public final class AgeFile {
      */
     public static byte[] decrypt(byte[] file, Secret passphrase, int maxPlaintext) throws AgeException {
         AgeHeader header = AgeHeader.parse(file);
-        AgeHeader.Stanza stanza = scryptStanza(header);
-        byte[] salt = AgeHeader.decodeCanonical(stanza.arguments().get(1));
-        if (salt.length != SALT_LENGTH) {
-            throw AgeException.damaged("the scrypt salt is not 16 bytes long");
-        }
-        int logN = workFactor(stanza.arguments().get(2));
-        if (stanza.body().length != FILE_KEY_LENGTH + AgeStream.TAG) { // before decrypting: partitioning oracles
-            throw AgeException.damaged("the wrapped file key has the wrong length");
-        }
-        long plaintextLength = AgeStream.plaintextLength(file.length - header.end());
-        if (plaintextLength > maxPlaintext) {
-            throw new AgeException(AgeException.Reason.AGE_TOO_LARGE, "The encrypted file is larger than "
-                    + (maxPlaintext >> 20) + " MiB.");
-        }
-        byte[] fileKey = unwrap(passphrase, salt, logN, stanza.body());
+        byte[] fileKey = fileKey(header, file.length - header.end(), passphrase, maxPlaintext);
         try {
-            if (!header.macMatches(fileKey)) {
-                throw AgeException.damaged("the header MAC does not match");
-            }
-            Output output = new Output(Math.max(0, (int) plaintextLength));
+            Output output = new Output(Math.max(0, (int) AgeStream.plaintextLength(file.length - header.end())));
             try {
                 AgeStream.open(fileKey, file, header.end(), output);
                 return output.toByteArray();
@@ -208,6 +194,202 @@ public final class AgeFile {
         } finally {
             Arrays.fill(fileKey, (byte) 0);
         }
+    }
+
+    /**
+     * The checks of the header (one scrypt stanza, its salt, work factor and body), of the size, the unwrapping of the
+     * file key and the header MAC: the file key, which the caller wipes.
+     */
+    private static byte[] fileKey(AgeHeader header, long payloadLength, Secret passphrase, long maxPlaintext)
+            throws AgeException {
+        AgeHeader.Stanza stanza = scryptStanza(header);
+        byte[] salt = AgeHeader.decodeCanonical(stanza.arguments().get(1));
+        if (salt.length != SALT_LENGTH) {
+            throw AgeException.damaged("the scrypt salt is not 16 bytes long");
+        }
+        int logN = workFactor(stanza.arguments().get(2));
+        if (stanza.body().length != FILE_KEY_LENGTH + AgeStream.TAG) { // before decrypting: partitioning oracles
+            throw AgeException.damaged("the wrapped file key has the wrong length");
+        }
+        long plaintextLength = AgeStream.plaintextLength(payloadLength);
+        if (plaintextLength > maxPlaintext) {
+            throw new AgeException(AgeException.Reason.AGE_TOO_LARGE, "The encrypted file is larger than "
+                    + (maxPlaintext >> 20) + " MiB.");
+        }
+        byte[] fileKey = unwrap(passphrase, salt, logN, stanza.body());
+        if (!header.macMatches(fileKey)) {
+            Arrays.fill(fileKey, (byte) 0);
+            throw AgeException.damaged("the header MAC does not match");
+        }
+        return fileKey;
+    }
+
+    // ------------------------------------------------------------------ streaming
+
+    /**
+     * Encrypts a content of known length as a stream: the header is made first (one scrypt run), so the length of
+     * the file is known before a byte of content exists ({@link #fileLength}); {@link #open} then writes the header
+     * and seals the content chunk by chunk into the sink. Memory: one chunk of plaintext and one sealed chunk,
+     * reused, whatever the length. {@link #close()} wipes the file key.
+     */
+    public static final class Encryptor implements AutoCloseable {
+        private final byte[] fileKey;
+        private final byte[] nonce;
+        private final byte[] header;
+        private boolean opened;
+
+        private Encryptor(byte[] fileKey, byte[] nonce, byte[] header) {
+            this.fileKey = fileKey;
+            this.nonce = nonce;
+            this.header = header;
+        }
+
+        /** Length of the age file of a content of {@code plaintextLength} bytes. */
+        public long fileLength(long plaintextLength) {
+            return header.length + AgeStream.sealedLength(plaintextLength);
+        }
+
+        /**
+         * Writes the header to {@code sink} and returns the stream of the content; its {@code close()} seals the last
+         * chunk (and does not close {@code sink}). The content must be written once.
+         */
+        public Stream open(OutputStream sink) throws IOException {
+            if (opened) {
+                throw new IllegalStateException("An encryptor seals one file: a second stream would reuse its key and nonce");
+            }
+            opened = true;
+            sink.write(header);
+            return new Stream(new AgeStream.SealingStream(fileKey, nonce, sink));
+        }
+
+        @Override
+        public void close() {
+            Arrays.fill(fileKey, (byte) 0);
+        }
+    }
+
+    /**
+     * The content stream of an {@link Encryptor}: {@link #close()} seals the last chunk, {@link #abort()} ends it
+     * without (a content that failed half-way must never become a valid, shorter file).
+     */
+    public static final class Stream extends OutputStream {
+        private final AgeStream.SealingStream sealing;
+
+        private Stream(AgeStream.SealingStream sealing) {
+            this.sealing = sealing;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            sealing.write(b);
+        }
+
+        @Override
+        public void write(byte[] data, int offset, int count) throws IOException {
+            sealing.write(data, offset, count);
+        }
+
+        /** Seals the last chunk; the content is complete. */
+        @Override
+        public void close() throws IOException {
+            sealing.close();
+        }
+
+        /** Ends without sealing a last chunk and wipes the key and buffers; {@link #close()} after it does nothing. */
+        public void abort() {
+            sealing.abort();
+        }
+    }
+
+    /**
+     * {@link Encryptor} for a passphrase (scrypt work factor 2^{@code logN}).
+     */
+    public static Encryptor encryptor(Secret passphrase, int logN, SecureRandom random) {
+        if (logN < MIN_LOG_N || logN > MAX_LOG_N) {
+            throw new IllegalArgumentException("Work factor 2^" + logN + " outside 2^" + MIN_LOG_N + " to 2^" + MAX_LOG_N);
+        }
+        byte[] fileKey = new byte[FILE_KEY_LENGTH];
+        byte[] salt = new byte[SALT_LENGTH];
+        byte[] nonce = new byte[AgeStream.NONCE_LENGTH];
+        random.nextBytes(fileKey);
+        random.nextBytes(salt);
+        random.nextBytes(nonce);
+        boolean done = false;
+        try {
+            byte[] body = wrap(passphrase, salt, logN, fileKey);
+            byte[] header = AgeHeader.write(
+                    List.of(new AgeHeader.Stanza(List.of(SCRYPT, AgeHeader.encode(salt), Integer.toString(logN)), body)),
+                    fileKey);
+            done = true;
+            return new Encryptor(fileKey, nonce, header);
+        } finally {
+            if (!done) {
+                Arrays.fill(fileKey, (byte) 0);
+            }
+        }
+    }
+
+    /**
+     * An age file on disk, opened with its passphrase once (one scrypt run) and then decrypted as often as needed by
+     * streaming ({@link #stream()}): never the whole content in memory. Every chunk is verified before its plaintext
+     * is handed out; truncation, a modified, missing or reordered chunk and trailing data end a stream with an
+     * {@link IOException} whose cause is the {@link AgeException}. A caller that must not act on a partial content
+     * reads a stream to its end before it acts (the import: nothing is written before both passes are through).
+     * {@link #close()} wipes the file key.
+     */
+    public static final class Decryptor implements AutoCloseable {
+        private final java.nio.file.Path file;
+        private final byte[] fileKey;
+        private final int headerEnd;
+        private final long fileLength;
+
+        private Decryptor(java.nio.file.Path file, byte[] fileKey, int headerEnd, long fileLength) {
+            this.file = file;
+            this.fileKey = fileKey;
+            this.headerEnd = headerEnd;
+            this.fileLength = fileLength;
+        }
+
+        /** Length of the content. */
+        public long plaintextLength() {
+            return AgeStream.plaintextLength(fileLength - headerEnd);
+        }
+
+        /** A new stream of the content, from its start; the caller closes it. */
+        public InputStream stream() throws IOException {
+            InputStream in = java.nio.file.Files.newInputStream(file);
+            try {
+                in.skipNBytes(headerEnd);
+                return new AgeStream.OpeningStream(fileKey, in, fileLength - headerEnd);
+            } catch (IOException | RuntimeException e) {
+                in.close();
+                throw e;
+            }
+        }
+
+        @Override
+        public void close() {
+            Arrays.fill(fileKey, (byte) 0);
+        }
+    }
+
+    /** Largest header read: one scrypt stanza needs a few hundred bytes. */
+    private static final int MAX_HEADER_BYTES = 16 * 1024;
+
+    /**
+     * Opens an age file on disk with its passphrase (as {@link #decrypt}: the header, the work factor, the size, the
+     * file key and the header MAC are checked now; the content when it is streamed).
+     */
+    public static Decryptor decryptor(java.nio.file.Path file, Secret passphrase, long maxPlaintext)
+            throws AgeException, IOException {
+        long length = java.nio.file.Files.size(file);
+        byte[] head;
+        try (InputStream in = java.nio.file.Files.newInputStream(file)) {
+            head = in.readNBytes((int) Math.min(length, MAX_HEADER_BYTES));
+        }
+        AgeHeader header = AgeHeader.parse(head);
+        byte[] fileKey = fileKey(header, length - header.end(), passphrase, maxPlaintext);
+        return new Decryptor(file, fileKey, header.end(), length);
     }
 
     /** The single scrypt stanza; an scrypt stanza next to any other stanza is refused, as the specification requires. */

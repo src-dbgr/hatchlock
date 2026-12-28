@@ -13,6 +13,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -162,6 +163,39 @@ class TagsCliTest {
         hatch("expires Visa off", MASTER);
         assertNull(details("Visa").expires());
         assertEquals(List.of("alpha.example"), sites(hatch("list --expiring", MASTER)));
+    }
+
+    @Test
+    void sortOrdersEachGroupFavouritesStillFirst() {
+        Locale before = Locale.getDefault();
+        Locale.setDefault(Locale.GERMAN);
+        try {
+            hatch("add Bank10 --user ann", MASTER);
+            hatch("add Bank2 --user ann", MASTER);
+            hatch("add Ärzte --user ann", MASTER);
+            hatch("add apotheke --user ann", MASTER);
+            List<String> byName = List.of("alpha.example", "apotheke", "Ärzte", "Bank2", "Bank10", "beta.example", "Visa");
+            assertEquals(byName, sites(hatch("list --sort name", MASTER)));
+            assertEquals(byName.reversed(), sites(hatch("list --sort -name", MASTER)));
+            assertEquals(List.of("alpha.example", "apotheke", "Bank10", "Bank2", "beta.example", "Visa", "Ärzte"),
+                    sites(hatch("list", MASTER)), "without --sort: character by character, as before");
+
+            hatch("favorite Visa on", MASTER);
+            assertEquals("Visa", sites(hatch("list --sort -name", MASTER)).getFirst(), "favourites first");
+            assertEquals("Visa", sites(hatch("list --sort -changed", MASTER)).getFirst());
+            assertEquals(List.of("Bank2", "Bank10"), sites(hatch("list bank --sort name", MASTER)), "the search too");
+
+            hatch("expires Bank10 2026-12-10", MASTER);
+            hatch("expires Bank2 2026-12-20", MASTER);
+            assertEquals(List.of("Bank10", "Bank2"), sites(hatch("list --expiring", MASTER)), "the earliest first");
+            assertEquals(List.of("Bank2", "Bank10"), sites(hatch("list --expiring --sort name", MASTER)), "--sort replaces it");
+
+            ScriptedTerminal wrong = hatch("list --sort used");
+            assertTrue(wrong.errors.getFirst().startsWith("Unknown order \"used\" for --sort: use name, -name, created"),
+                    wrong.errors.toString());
+        } finally {
+            Locale.setDefault(before);
+        }
     }
 
     @Test

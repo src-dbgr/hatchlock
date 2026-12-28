@@ -32,6 +32,11 @@ import app.hatchlock.vault.MasterRequiredException;
 import app.hatchlock.vault.NoKeyFileException;
 import app.hatchlock.vault.NoMasterException;
 import app.hatchlock.vault.ReEntry;
+import app.hatchlock.vault.ForgetOutcome;
+import app.hatchlock.vault.RekeyOutcome;
+import app.hatchlock.vault.RotationList;
+import app.hatchlock.vault.SlotInfo;
+import app.hatchlock.vault.SlotSummary;
 import app.hatchlock.vault.ReadOnly;
 import app.hatchlock.vault.SlotPolicyException;
 import app.hatchlock.vault.SameMasterException;
@@ -97,6 +102,7 @@ import java.util.function.Supplier;
  *   hatch init                       create the vault, with its recovery code
  *   hatch recover                    forgot the master: new master and new recovery code with the recovery code
  *   hatch recovery-code [new]        whether the vault has a recovery code; a new one that replaces it
+ *   hatch slots [remove &lt;id&gt;]        the ways to unlock the vault; remove a device (Touch ID, Face ID)
  *   hatch list [search]              list entries
  *   hatch get &lt;search&gt;               show a password (masked unless --show; --copy: clipboard)
  *   hatch notes &lt;search&gt;             show the notes of an entry
@@ -148,7 +154,7 @@ public final class VaultCli {
     /** Commands that write the vault; on a read-only vault they are refused before anything is asked. */
     private static final Set<String> WRITING = Set.of("init", "add", "rotate", "rm", "import", "set-password", "import-csv",
             "master", "keyfile", "recover", "recovery-code", "field", "new", "attach", "detach", "reprompt",
-            "tag", "favorite", "expires");
+            "tag", "favorite", "expires", "rekey", "rotation", "slots");
 
     /** What the recovery code is for and how to keep it (concept 5.4); shown before every new code. */
     static final List<String> RECOVERY_CODE_EXPLANATION = List.of(
@@ -299,6 +305,9 @@ public final class VaultCli {
                 case "export-csv" -> export(args, true);
                 case "master" -> changeMaster();
                 case "keyfile" -> keyFile(args);
+                case "rekey" -> rekey(args);
+                case "rotation" -> rotation(args);
+                case "slots" -> slots(args);
                 default -> throw new IllegalArgumentException("Unknown command \"" + args.command() + "\" - see --help");
             }
             return OK;
@@ -351,6 +360,12 @@ public final class VaultCli {
         }
         if (command.equals("recovery-code")) {
             return !args.positional().isEmpty() && args.positional().getFirst().equals("new");
+        }
+        if (command.equals("slots")) {
+            return !args.positional().isEmpty() && args.positional().getFirst().equals("remove");
+        }
+        if (command.equals("rotation")) {
+            return !args.positional().isEmpty() && Set.of("done", "forget").contains(args.positional().getFirst());
         }
         return !((command.equals("import-csv") || command.equals("import")) && args.flag("--dry-run"));
     }
@@ -621,6 +636,12 @@ public final class VaultCli {
         Optional<String> tag = args.value("--tag").map(t -> Normalizer.normalize(t.strip(), Normalizer.Form.NFC));
         boolean favorites = args.flag("--favorites");
         boolean expiring = args.flag("--expiring");
+        Optional<String> sortValue = args.value("--sort");
+        Optional<EntryOrder> sort = sortValue.flatMap(EntryOrder::parse);
+        if (sortValue.isPresent() && sort.isEmpty()) {
+            throw new UsageException("Unknown order \"" + Printable.of(sortValue.get()) + "\" for --sort: use "
+                    + EntryOrder.VALUES.replace("|", ", ") + " - see hatch list --help");
+        }
         unlock();
         LocalDate today = LocalDate.now(clock.withZone(ZoneId.systemDefault()));
         Map<UUID, EntryDetails> details = allDetails();
@@ -634,10 +655,14 @@ public final class VaultCli {
                     : "No entry matches \"" + search + "\"" + (filtered ? " with these filters." : "."));
             return;
         }
-        // expiring: the earliest first; otherwise favourites first, each group in the vault's order
-        Comparator<Entry> order = expiring
+        // --sort: favourites first, each group in that order; else expiring: the earliest first;
+        // otherwise favourites first, each group in the vault's order (by name, character by character)
+        Comparator<Entry> favoritesFirst = Comparator.comparing(e -> !isFavorite(details.get(e.id())));
+        Comparator<Entry> order = sort.isPresent()
+                ? favoritesFirst.thenComparing(sort.get().comparator(Locale.getDefault()))
+                : expiring
                 ? Comparator.comparing(e -> lastDay(details.get(e.id()).expires()))
-                : Comparator.comparing(e -> !isFavorite(details.get(e.id())));
+                : favoritesFirst;
         entries.sort(order);
         List<String> marks = entries.stream().map(e -> marks(details.get(e.id()), today)).toList();
         boolean anyMarks = marks.stream().anyMatch(m -> !m.isEmpty());
@@ -1748,7 +1773,25 @@ public final class VaultCli {
             throw new IllegalArgumentException("--user, --url and --notes are options of hatch import <site> <token>");
         }
         DuplicateMode mode = DuplicateMode.parse(args.value("--duplicates").orElse("skip"));
-        byte[] csv = readImportFile(Path.of(args.positional().getFirst()));
+        Path path = Path.of(args.positional().getFirst());
+        if (Files.isRegularFile(path) && ImportFile.isAgeFile(path)) {
+            // decrypted as a stream, twice (entries, then attachments): the file is never whole in memory
+            terminal.info("This is an encrypted export (age file).");
+            ImportFile.Opened opened;
+            try (Secret passphrase = AgeFile.passphrase(terminal.readSecret("Passphrase of the export:"))) {
+                terminal.info("Decrypting (scrypt) ...");
+                opened = ImportFile.open(path, passphrase);
+            }
+            try (opened) {
+                unlock();
+                try (ImportPreview plan = ImportFile.plan(opened, vault.entries(), mode, vault.attachmentRoom(),
+                        !args.flag("--dry-run"))) {
+                    previewAndImport(args, mode, plan, true);
+                }
+            }
+            return;
+        }
+        byte[] csv = readImportFile(path);
         ImportFile.Type type;
         try {
             type = ImportFile.typeOf(csv);
@@ -1792,20 +1835,39 @@ public final class VaultCli {
             unlock();
             try (ImportPreview plan = ImportFile.plan(csv, vault.entries(), mode, vault.attachmentRoom())) {
                 Arrays.fill(csv, (byte) 0);
-                previewAndImport(plan, args, mode, !encrypted);
+                previewAndImport(args, mode, plan, encrypted);
             }
         } finally {
             Arrays.fill(csv, (byte) 0);
         }
     }
 
+
     /**
-     * Shows the detected format, the counts and the warnings of a preview; {@code --dry-run} stops there, otherwise
-     * it asks and imports in one transaction.
-     *
-     * @param plainFile whether the file holds the passwords in plain text (a reminder to delete it follows)
+     * Writes the export through the encryptor: the last chunk is sealed only after the whole content is written;
+     * on any failure the stream is aborted, so no shorter but valid file can come of it (the caller deletes it).
      */
-    private void previewAndImport(ImportPreview plan, Arguments args, DuplicateMode mode, boolean plainFile) {
+    static void sealedExport(BitwardenJsonExport.Streamed export, AgeFile.Encryptor encryptor, java.io.OutputStream out,
+                             List<String> skipped) throws IOException {
+        AgeFile.Stream age = encryptor.open(out);
+        boolean written = false;
+        try {
+            export.writeTo(age, true, skipped);
+            written = true;
+        } finally {
+            if (!written) {
+                age.abort();
+            }
+        }
+        age.close();
+    }
+
+    /**
+     * Shows the preview of an import (format, counts, warnings) and imports after confirmation; {@code --dry-run} stops.
+     *
+     * @param encrypted whether the file was encrypted; otherwise a reminder to delete it follows
+     */
+    private void previewAndImport(Arguments args, DuplicateMode mode, ImportPreview plan, boolean encrypted) {
         terminal.info("Format: " + plan.format());
         boolean rows = plan instanceof app.hatchlock.importer.ImportPlan; // CSV: logins and rows
         terminal.info(plan.count() + (rows ? " login(s); " : " entr" + (plan.count() == 1 ? "y; " : "ies; "))
@@ -1818,8 +1880,10 @@ public final class VaultCli {
         plan.warnings().forEach(warning -> terminal.warning(warning.message()));
         if (plan instanceof app.hatchlock.importer.EntryImportPlan
                 && !plan.format().equals(app.hatchlock.importer.OnePasswordJson.FORMAT)
+                && !plan.format().equals(app.hatchlock.importer.BitwardenJson.HATCHLOCK_FORMAT)
                 && !plan.format().equals(app.hatchlock.importer.KdbxImport.FORMAT)) {
-            terminal.note("Attachments are not part of an export file: they come back only from a vault backup.");
+            terminal.note("Attachments are not part of this export file: only a 1Password export (.1pux), a KeePass"
+                    + " database (.kdbx) and an encrypted complete export of Hatchlock bring them.");
         }
         int toImport = plan.toImport();
         if (args.flag("--dry-run")) {
@@ -1844,7 +1908,7 @@ public final class VaultCli {
         terminal.info("Imported " + report.imported() + " entr" + (report.imported() == 1 ? "y" : "ies")
                 + (report.generated() > 0 ? " (" + report.generated() + " restored as generated)" : "")
                 + (report.duplicatesSkipped() > 0 ? ", skipped " + report.duplicatesSkipped() + " duplicate(s)" : "") + ".");
-        if (plainFile) {
+        if (!encrypted) {
             terminal.warning("The file contains your passwords in plain text - delete it now.");
         }
     }
@@ -1874,7 +1938,7 @@ public final class VaultCli {
                     vault.attachmentRoom(), progress)) {
                 ticker.interrupt();
                 Arrays.fill(password, (byte) 0);
-                previewAndImport(plan, args, mode, false);
+                previewAndImport(args, mode, plan, true);
             } finally {
                 ticker.interrupt();
             }
@@ -1933,17 +1997,18 @@ public final class VaultCli {
 
     /**
      * A CSV, JSON or ZIP file (Proton Pass, 1PUX) or an encrypted export (age, password-protected Bitwarden, Proton
-     * Pass), at most 16 MiB.
+     * Pass), at most 64 MiB (this app's complete export with attachments), after the heap check for it.
      */
     private static byte[] readImportFile(Path file) {
         try {
             if (!Files.isRegularFile(file)) {
                 throw new IllegalArgumentException("There is no file " + file);
             }
-            if (Files.size(file) > Math.max(ImportFile.MAX_FILE_BYTES, app.hatchlock.importer.KdbxImport.MAX_FILE_BYTES)) {
-                throw new IllegalArgumentException("The file is larger than "
-                        + app.hatchlock.importer.KdbxImport.MAX_FILE_BYTES / (1024 * 1024) + " MiB");
+            long size = Files.size(file);
+            if (size > ImportFile.MAX_FILE_BYTES) {
+                throw new IllegalArgumentException("The file is larger than " + app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES / (1024 * 1024) + " MiB");
             }
+            app.hatchlock.vault.HeapCheck.require(size); // the file, its decrypted content and the attachments in it
             return Files.readAllBytes(file);
         } catch (IOException e) {
             throw new IllegalArgumentException("Cannot read " + file + ": " + e.getMessage(), e);
@@ -2010,7 +2075,8 @@ public final class VaultCli {
             content = withReprompt(() -> {
                 skipped.clear();
                 warnings.clear();
-                return json ? BitwardenJsonExport.build(vault, entries, skipped, warnings) : CsvExport.build(vault, entries, skipped);
+                return json ? BitwardenJsonExport.build(vault, entries, skipped, warnings)
+                        : CsvExport.build(vault, entries, skipped, warnings);
             });
         } else {
             terminal.info("Choose a passphrase for the export (at least " + AgeFile.MIN_PASSPHRASE_CHARACTERS
@@ -2020,28 +2086,48 @@ public final class VaultCli {
                     : "Better not your master passphrase: you may need to tell it to someone or keep it with the file.");
             try (Secret passphrase = newExportPassphrase()) {
                 terminal.info("Encrypting (scrypt, " + (Scrypt.memoryBytes(exportLogN) >> 20) + " MiB) ...");
-                byte[] csv = withReprompt(() -> {
-                    skipped.clear();
-                    warnings.clear();
-                    return json ? BitwardenJsonExport.build(vault, entries, skipped, warnings) : CsvExport.build(vault, entries, skipped);
-                });
-                try {
-                    content = AgeFile.encrypt(csv, passphrase, exportLogN, random);
-                } finally {
-                    Arrays.fill(csv, (byte) 0);
+                if (json) {
+                    // streamed into the file: neither the JSON nor the age file is ever whole in memory
+                    content = null;
+                    withReprompt(() -> {
+                        skipped.clear();
+                        warnings.clear();
+                        try (BitwardenJsonExport.Streamed export = BitwardenJsonExport.stream(vault, entries, skipped,
+                                warnings, true);
+                             AgeFile.Encryptor encryptor = AgeFile.encryptor(passphrase, exportLogN, random)) {
+                            CsvExport.writeNewFile(file, out -> sealedExport(export, encryptor, out, skipped));
+                        } catch (IOException e) {
+                            throw new IllegalArgumentException("Cannot write " + file + ": " + e.getMessage(), e);
+                        }
+                        return null;
+                    });
+                } else {
+                    byte[] csv = withReprompt(() -> {
+                        skipped.clear();
+                        warnings.clear();
+                        return CsvExport.build(vault, entries, skipped, warnings);
+                    });
+                    try {
+                        content = AgeFile.encrypt(csv, passphrase, exportLogN, random);
+                    } finally {
+                        Arrays.fill(csv, (byte) 0);
+                    }
                 }
             }
         }
-        try {
-            CsvExport.writeNewFile(file, content);
-        } catch (IOException e) {
-            throw new IllegalArgumentException("Cannot write " + file + ": " + e.getMessage(), e);
-        } finally {
-            Arrays.fill(content, (byte) 0);
+        if (content != null) {
+            try {
+                CsvExport.writeNewFile(file, content);
+            } catch (IOException e) {
+                throw new IllegalArgumentException("Cannot write " + file + ": " + e.getMessage(), e);
+            } finally {
+                Arrays.fill(content, (byte) 0);
+            }
         }
         String count = entries.size() + " entr" + (entries.size() == 1 ? "y" : "ies");
         String format = (selecting ? "selected entries, " : "") + (json ? "complete Bitwarden JSON" : "Bitwarden CSV");
-        String left = json ? " Attachments are not exported (they are kept only in vault backups)."
+        String left = json ? (plain ? " Attachments are not in a plain export: the encrypted export (without --plain)"
+                + " has them." : " Attachments are included (hatch import brings them back; Bitwarden skips them).")
                 : " Previous passwords, tags, cards, identities and attachments are not exported in CSV: use --format json.";
         if (plain) {
             terminal.info("Exported " + count + " to " + file + " (" + format + ", readable only by you)." + left);
@@ -2155,6 +2241,293 @@ public final class VaultCli {
         terminal.info("Master passphrase changed. No password changed" + (vault.requiresKeyFile() ? "; the key file stays the same." : "."));
         terminal.warning("Backups and copies of the vault file made before still open with the old master passphrase.");
         offerToTrashOldCopies();
+    }
+
+    /**
+     * {@code hatch rekey} (concept unlock-and-recovery 8, 9): what became known decides whether a re-key is needed;
+     * then a new data key, a new master passphrase, a new recovery code (shown and confirmed) and the rotation list,
+     * in one transaction. Master vaults only: passkeys cannot be touched from the terminal, so a vault with passkey or
+     * device slots is pointed to the web app.
+     */
+    private void rekey(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        if (vault.state() == VaultService.State.UNINITIALIZED) {
+            throw new IllegalStateException(hint.noVaultMessage());
+        }
+        Path newKeyFilePath = args.value("--new-keyfile").map(Path::of).orElse(null);
+        boolean noKeyFile = args.flag("--no-keyfile");
+        if (newKeyFilePath != null && noKeyFile) {
+            throw new UsageException("--new-keyfile and --no-keyfile exclude each other.");
+        }
+        requireInteractive("hatch rekey");
+        SlotSummary slotSet = vault.slots();
+        if (slotSet.passkeys() > 0 || slotSet.devices() > 0) {
+            throw new IllegalArgumentException("This vault also opens with " + slotSet.passkeys() + " passkey(s) and "
+                    + slotSet.devices() + " device(s), which the command line cannot touch. Re-key it in the web app"
+                    + " (hatch" + hint.option() + ", Security, \"Something leaked?\"). Nothing was changed.");
+        }
+        REKEY_EXPLANATION.forEach(terminal::info);
+        String answer;
+        try {
+            answer = terminal.readLine("Could a copy of the vault file be elsewhere, or did malware run while it was"
+                    + " unlocked? Re-key now? [y/N]:");
+        } catch (Terminal.EndOfInputException e) {
+            answer = "";
+        }
+        if (!answer.equalsIgnoreCase("y")) {
+            terminal.info("Nothing was changed. If only the master passphrase or the recovery code was seen and no copy"
+                    + " of the file can have left this computer, replacing it is enough: hatch master, hatch"
+                    + " recovery-code new.");
+            return;
+        }
+        try (Secret current = unlockWithMaster("Current master passphrase:");
+             KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null;
+             KeyFile newKeyFile = newKeyFilePath != null ? KeyFile.read(newKeyFilePath)
+                     : noKeyFile ? null : keyFile == null ? null : KeyFile.read(keyFilePath)) {
+            if (noKeyFile && keyFile != null) {
+                terminal.warning("The key file is removed: a stolen vault file can then be attacked by guessing the"
+                        + " master passphrase.");
+            }
+            terminal.info("Choose a new master passphrase: the current one may have leaked too. Several random words"
+                    + " are best. For a suggestion: hatch passphrase");
+            try (Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:")) {
+                if (MasterPassphrase.same(current, next)) {
+                    throw new SameMasterException("A re-key needs a new master passphrase: this is the current one."
+                            + " Nothing was changed.");
+                }
+                ReEntry.Master reEntry = new ReEntry.Master(current, keyFile);
+                terminal.info("Checking (Argon2id) ...");
+                try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, next, newKeyFile, false)) {
+                    showRecoveryCode(offer);
+                    RekeyOutcome[] outcome = new RekeyOutcome[1];
+                    confirmRecoveryCode(offer, confirmation -> {
+                        terminal.info("Re-keying: a new data key, every record sealed anew (Argon2id for the new master"
+                                + " passphrase and the recovery code) ...");
+                        outcome[0] = vault.rekey(reEntry, next, newKeyFile, false, confirmation);
+                    });
+                    terminal.info("Done: " + vaultLabel() + " has a new data key, a new master passphrase"
+                            + (newKeyFile == null ? "" : newKeyFilePath != null ? ", the key file " + newKeyFilePath : ", its key file")
+                            + " and recovery code " + offer.sequence() + ". Every password is still the same.");
+                    terminal.warning(outcome[0].open() + " entries were readable with the former key. Their passwords stay"
+                            + " valid at the sites until you change them there: hatch rotation" + hint.option());
+                }
+            }
+        }
+        terminal.warning("Backups of the vault from before the re-key still open with the old master passphrase and"
+                + " recovery code, and give everything they held. Make a new backup now: hatch vaults backup "
+                + Printable.of(hint.name()));
+        offerToTrashOldCopies();
+    }
+
+    /** What a re-key does and does not protect (concept 9.4); shown before {@code hatch rekey} asks anything. */
+    static final List<String> REKEY_EXPLANATION = List.of(
+            "A re-key gives the vault a new data key, a new master passphrase and a new recovery code. Every password",
+            "stays the same, so nothing breaks; the vault puts every entry on a rotation list.",
+            "",
+            "What it protects: whoever has the former key, the old master passphrase or recovery code, or a copy of the",
+            "file from before, cannot open the vault from now on, nor anything you add or change later.",
+            "What it does not: a copy from before (backup, sync history, a lost laptop) still opens with the secrets of",
+            "its time, and the passwords in it stay valid at the sites until you change them there. The leak is closed",
+            "only when every site has a new password: work through the list with hatch rotation.",
+            "");
+
+    /**
+     * {@code hatch rotation}: the open rotation list after a re-key; {@code hatch rotation done <search>} checks an
+     * entry off ("changed at the site"); {@code hatch rotation forget} removes the passwords from before the re-key
+     * once the list is empty (concept 9.3).
+     */
+    private void rotation(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String action = args.positional().isEmpty() ? "" : args.positional().getFirst();
+        unlock();
+        RotationList list = vault.rotation().orElse(null);
+        if (list == null) {
+            terminal.info(vaultLabel() + " has no rotation list: it has not been re-keyed, or the list was closed.");
+            return;
+        }
+        switch (action) {
+            case "" -> {
+                if (list.items().isEmpty()) {
+                    terminal.info("Every entry is checked off. Remove the passwords from before the re-key with: hatch"
+                            + " rotation forget" + hint.option());
+                    return;
+                }
+                terminal.info(list.items().size() + " entries from before the re-key of " + DATE.format(list.since())
+                        + " are open:");
+                for (RotationList.Item item : list.items()) {
+                    terminal.info("  " + siteAndUser(item.title(), item.username()) + "   " + rotationState(item)
+                            + (item.url().isEmpty() ? "" : "   " + Printable.of(item.url())));
+                }
+                terminal.info("For each: hatch rotate <entry> (new password in the vault), change it at the site, then"
+                        + " hatch rotation done <entry>. Other secrets (notes, cards, codes): change them at their source.");
+            }
+            case "done" -> {
+                if (args.positional().size() < 2) {
+                    throw new IllegalArgumentException("Usage: hatch rotation done <entry>");
+                }
+                RotationList.Item item = selectOpen(list, String.join(" ", args.positional().subList(1, args.positional().size())));
+                vault.rotationDone(item.id());
+                terminal.info("Checked off: " + siteAndUser(item.title(), item.username()) + ". "
+                        + (list.items().size() - 1) + " open.");
+            }
+            case "forget" -> {
+                if (!list.items().isEmpty()) {
+                    throw new IllegalArgumentException(list.items().size() + " entries are still open: check them off"
+                            + " first (hatch rotation" + hint.option() + ").");
+                }
+                if (!confirmed(args, "Remove every previous password from before the re-key, for good? [y/N]:")) {
+                    terminal.info("Nothing changed.");
+                    return;
+                }
+                ForgetOutcome outcome;
+                // it removes passwords for good: the master again, like an export
+                try (Secret master = Prompts.master(terminal, "Master passphrase (to confirm):");
+                     KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                    outcome = vault.forgetBeforeRekey(new ReEntry.Master(master, keyFile));
+                }
+                terminal.info(outcome.previousRemoved() + " previous passwords removed; the rotation list is closed.");
+                if (outcome.stillOld() > 0) {
+                    terminal.warning(outcome.stillOld() + " entries still use a password set before the re-key"
+                            + (outcome.keysKept() > 0 ? "; the vault keeps the key it needs" : "") + ".");
+                }
+            }
+            default -> throw new IllegalArgumentException("Usage: hatch rotation [done <entry> | forget]");
+        }
+    }
+
+    /** The confirmation of a device slot's removal (docs/concepts/device-slot.md, section 7). */
+    static final String DEVICE_REMOVAL = "This device can no longer unlock the current vault. Copies of the vault made"
+            + " before now can still be opened with that device. If the device may be in someone else's hands, also"
+            + " re-key the vault.";
+
+    /**
+     * {@code hatch slots}: every way to unlock the vault, without secrets; {@code hatch slots remove <id>}: removes a
+     * device slot (Touch ID or Face ID of a native app) after a lost or stolen device, with the master typed for it.
+     */
+    private void slots(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String action = args.positional().isEmpty() ? "" : args.positional().getFirst();
+        switch (action) {
+            case "" -> {
+                unlock();
+                List<SlotInfo> list = vault.slotList();
+                terminal.info(vaultLabel() + " opens with:");
+                for (SlotInfo slot : list) {
+                    terminal.info("  " + slot.shortId() + "  " + describe(slot));
+                    if ("passcode".equals(slot.protection())) {
+                        terminal.warning("Anyone who knows the login password of " + deviceName(slot)
+                                + " and has that Mac can open this vault.");
+                    }
+                }
+                if (list.stream().anyMatch(SlotInfo::removable)) {
+                    terminal.info("Remove a device that is lost or no longer used: hatch slots remove <id>" + hint.option());
+                }
+            }
+            case "remove" -> {
+                if (args.positional().size() != 2) {
+                    throw new UsageException("Usage: hatch slots remove <id> (the first digits of the id hatch slots shows)");
+                }
+                String prefix = args.positional().get(1).toLowerCase(Locale.ROOT);
+                if (!prefix.matches("[0-9a-f]{" + SlotInfo.SHORT_ID + ",32}")) {
+                    throw new UsageException("\"" + Printable.of(args.positional().get(1)) + "\" is not the id of a slot: give"
+                            + " at least the " + SlotInfo.SHORT_ID + " hex digits hatch slots shows for it. Nothing was changed.");
+                }
+                try (Secret master = unlockWithMaster("Master passphrase:");
+                     KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                    List<SlotInfo> matches = vault.slotList().stream().filter(s -> s.id().startsWith(prefix)).toList();
+                    if (matches.isEmpty()) {
+                        throw new IllegalArgumentException("No slot of " + vaultLabel() + " has an id that starts with "
+                                + prefix + ". See hatch slots" + hint.option() + ". Nothing was changed.");
+                    }
+                    if (matches.size() > 1) {
+                        throw new IllegalArgumentException(matches.size() + " slots have an id that starts with " + prefix
+                                + ": type more digits. Nothing was changed.");
+                    }
+                    SlotInfo slot = matches.getFirst();
+                    ReEntry.Master reEntry = new ReEntry.Master(master, keyFile);
+                    if (!slot.removable()) {
+                        vault.removeDeviceSlot(reEntry, slot.id()); // refused with the reason, before anything is written
+                        return;
+                    }
+                    terminal.info("Remove " + slot.shortId() + "  " + describe(slot) + "?");
+                    terminal.info(DEVICE_REMOVAL);
+                    String answer;
+                    try {
+                        answer = args.flag("--yes") ? "y" : terminal.readLine("Remove this device? [y/N]:");
+                    } catch (Terminal.EndOfInputException e) {
+                        answer = "";
+                    }
+                    if (!answer.equalsIgnoreCase("y")) {
+                        terminal.info("Nothing was changed.");
+                        return;
+                    }
+                    vault.removeDeviceSlot(reEntry, slot.id());
+                    terminal.info("Removed: " + deviceName(slot) + " can no longer unlock " + vaultLabel() + ".");
+                    SlotSummary left = vault.slots();
+                    terminal.info("If the device may be in someone else's hands, re-key the vault: "
+                            + (left.passkeys() == 0 && left.devices() == 0 ? "hatch rekey" + hint.option()
+                            : "in the web app (hatch" + hint.option() + ", Security, \"Something leaked?\")") + ".");
+                }
+            }
+            default -> throw new UsageException("Usage: hatch slots [remove <id>]");
+        }
+    }
+
+    /** One line of the slot list; label and meta are written by other apps, so they are made printable. */
+    private static String describe(SlotInfo slot) {
+        String created = slot.created() == null ? "" : ", added " + DATE.format(slot.created());
+        String label = slot.label().isEmpty() ? "" : " \"" + Printable.of(slot.label()) + "\"";
+        if (slot.newer()) {
+            return "added by a newer Hatchlock (kind " + slot.kindCode() + ")" + label + created + "; kept as it is";
+        }
+        return switch (slot.kind()) {
+            case "master" -> "master passphrase" + created;
+            case "recovery" -> "recovery code" + created;
+            case "passkey" -> "passkey" + label + created;
+            case "device" -> "device" + label + ": " + slot.platform()
+                    + (slot.model() != null ? ", " + Printable.of(slot.model()) : slot.modelUnknown() ? ", model unknown" : "")
+                    + ", " + (slot.protection() == null ? "protection unknown"
+                    : slot.protection().equals("biometry") ? "Touch ID or Face ID" : "device password") + created;
+            default -> "kind " + slot.kindCode() + label + created;
+        };
+    }
+
+    /** The label of a device slot, or its platform and id when it has none. */
+    private static String deviceName(SlotInfo slot) {
+        return slot.label().isEmpty() ? "the " + slot.platform() + " device " + slot.shortId()
+                : "\"" + Printable.of(slot.label()) + "\"";
+    }
+
+    private static String rotationState(RotationList.Item item) {
+        String state = item.readOnly() ? "written by a newer Hatchlock"
+                : !item.password() ? "change its secrets at their source"
+                : item.rotated() ? "rotated in the vault: change it at the site"
+                : "to rotate";
+        return item.trashed() ? state + " (in the trash)" : state;
+    }
+
+    /** Exactly one open entry of the list: an exact title wins, a single match is taken, else the user chooses. */
+    private RotationList.Item selectOpen(RotationList list, String search) {
+        List<String> words = Arrays.stream(search.toLowerCase(Locale.ROOT).split("\\s+")).filter(w -> !w.isEmpty()).toList();
+        List<RotationList.Item> candidates = list.items().stream().filter(item -> words.stream().allMatch(word ->
+                item.title().toLowerCase(Locale.ROOT).contains(word) || item.username().toLowerCase(Locale.ROOT).contains(word)
+                        || item.url().toLowerCase(Locale.ROOT).contains(word))).toList();
+        List<RotationList.Item> exact = candidates.stream().filter(item -> item.title().equalsIgnoreCase(search)).toList();
+        if (exact.size() == 1) {
+            return exact.getFirst();
+        }
+        if (candidates.isEmpty()) {
+            throw new NoSuchElementException("No open entry of the rotation list matches \"" + search + "\".");
+        }
+        if (candidates.size() == 1) {
+            return candidates.getFirst();
+        }
+        for (int i = 0; i < candidates.size(); i++) {
+            terminal.info(String.format("%2d  %s", i + 1, siteAndUser(candidates.get(i).title(), candidates.get(i).username())));
+        }
+        String answer = terminal.readLine("Choose [1-" + candidates.size() + "]:");
+        try {
+            return candidates.get(Integer.parseInt(answer) - 1);
+        } catch (NumberFormatException | IndexOutOfBoundsException e) {
+            throw new IllegalArgumentException("Please choose a number between 1 and " + candidates.size() + ".", e);
+        }
     }
 
     /**

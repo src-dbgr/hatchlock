@@ -38,7 +38,12 @@ Goals:
    on macOS, Windows and Linux.
 4. **No new attack surface for web pages:** nothing a page can reach that it cannot reach today.
 5. **Least privilege:** the extension can ask for the candidates of one origin and for one secret
-   at a time. It cannot list the vault, search it, export it, change it or unlock it.
+   at a time. It cannot search the vault, export it, change it or unlock it, and it cannot list its logins.
+   (When the user chooses a login in the app for a page, 5.6, the search runs in the app and the extension
+   learns only that one login.) One exception is bounded on purpose: for a page with a payment or address
+   form, `items` (5.7) names up to 20 entries, the first 10 cards and the first 10 identities (favourites
+   first), the same ones on every page, with titles and a card's brand and last four digits only; their
+   values come one entry at a time, and every card's only after the user's click in the app.
 6. **The user stays in control:** pairing of each browser profile is confirmed in the app, every
    pairing can be revoked there, and the app shows what the browser asked for.
 
@@ -47,7 +52,7 @@ Non-goals (this concept):
 * Unlocking from the extension or from a page. The master passphrase, the key file and a passkey
   are entered in the Hatchlock app only (section 4.4).
 * Filling without a user gesture (no "fill on page load", ever).
-* Cards, identities and other entry kinds (later, section 11).
+* Other entry kinds than logins, cards and identities (cards and identities: 5.7, built in phase 2).
 * Saving logins or generating passwords by themselves (on page load or form submit): only on a click in
   the extension's UI (section 9).
 * Safari and mobile browsers (section 10.4, 10.5).
@@ -391,16 +396,22 @@ and the HTTP API does not accept bridge credentials.
 | `status` | nothing (clear text) | `NOT_RUNNING` (from the relay), or per instance its handle `I` and `LOCKED`/`UNLOCKED`; nothing else (no vault name, no entry count) |
 | `open` | nothing; one per 10 s | the app brings its UI to the front (3.4) |
 | `pair.begin`, `pair.confirm` | unlocked; limits of 4.1 | 4.1 |
-| `candidates {scheme, host, port}` | session, user gesture (5.2) | up to 50 `{ref, title, username, matchedHost, match, reprompt, hasTotp}` for this origin (section 6); the vault's name once; with no candidate, optionally one `lookalike` registrable domain (6.4) |
+| `candidates {scheme, host, port}` | session, user gesture (5.2) | up to 50 `{ref, title, username, matchedHost, match, reprompt, hasTotp}` for this origin (section 6), each optionally with `health`, the app's password check as flags (below); the vault's name once; with no candidate, optionally one `lookalike` registrable domain (6.4) |
 | `secret {ref, scheme, host, port, what: "password" \| "username" \| "totp"}` | session, user gesture (5.2) | one value |
-| `copyTotp {ref, scheme, host, port}` | session, user gesture | `204`; the app copies the code (5.3) |
+| `copy {ref, scheme, host, port, what: "username" \| "password" \| "totp"}` | session, user gesture | the app copies the value; the answer names `what` and, for a code, its period and the seconds left, never the value (5.3) |
+| `copyTotp {ref, scheme, host, port}` | session, user gesture | the earlier form of `copy` with `totp`, answered `ok` |
+| `pick {scheme, host, port}` | session, user gesture | `pick.pending`; the app shows a picker for this origin, and the login the user chooses there appears in the next `candidates` of this origin (5.6) |
+| `health.show {ref, scheme, host, port}` | session, user gesture | `ok`; the app opens its password check at that login (below) |
+| `items {scheme, host, port, kinds}` | session, a page with payment or address fields | up to 10 cards and 10 identities, display data only (5.7) |
+| `values {ref, scheme, host, port, parts}` | session, user gesture | the values of the parts asked for of one card or identity (5.7) |
 | `unpair` | session | deletes the pairing |
 
 * **`ref`** is a random handle valid for one session and one origin, not the entry's id. A `secret`
   request is answered only if the app computes the same match again for the origin in the request
   (same entry, same rules); a `ref` from another session or another origin is refused.
 * **No listing, no search, no bulk.** There is no request that returns more than the candidates of
-  one origin, and no request that returns more than one secret. The write requests of section 9
+  one origin, and no request that returns more than one secret. `pick` (5.6) carries no query and
+  answers nothing of the vault; the one login the user chooses in the app is all that comes of it. The write requests of section 9
   (`save`, `generate`, `write.confirm`, `write.cancel`) need the pairing scope `write` and reach only
   the page's own origin; a proposal tells no more than a lookup does.
 * **The URL is the browser's**, not the page's: the background takes it from the tabs API (the
@@ -409,18 +420,31 @@ and the HTTP API does not accept bridge credentials.
   (section 7.1), and it sends only the origin (scheme, host, port), as 6.2 describes.
 * **`matchedHost`, not the stored URL:** the extension learns which host of the entry matched,
   never the entry's other websites, paths or notes.
+* **`health`, flags only:** the app's password check ("Check passwords", DESIGN 9.16) about a
+  candidate's password: `weak`, `reused` (another login without re-prompt has the same one), `old` (set
+  over a year ago), `breached` (only from the user's last check against a downloaded leak list in this
+  unlock, never looked up for the browser). No password, hash, strength or count of other entries; nothing
+  for a login with the re-prompt flag, whose password and what follows from it stay in the app until the
+  master password is entered again (5.4); nothing for a password the extension saved or generated until the
+  user runs the check in the app, and until then it is no partner of another's `reused` either (12, #33).
+  The app computes the flags on its own thread after each unlock and change and keeps only them (DESIGN
+  9.18); a lookup never waits for them, and says `healthUnavailable` when the app had no room for the check.
+  The popup shows each flag as a text badge beside the login and offers *Open in Hatchlock*:
+  `health.show` opens the app's check at that login (throttled with `open`, a lookup), and the answer
+  carries nothing back.
 
 ### 5.2 User gesture
 
-`candidates` is sent when the user opens the popup; `secret` and `copyTotp` only in response to a
+`candidates` is sent when the user opens the popup; `secret`, `copy` and `copyTotp` only in response to a
 click in the popup (section 7.2); `save`, `generate` and `write.confirm` only in response to clicks
 in the popup (section 9). The app cannot verify a gesture; it is a rule of the extension,
 enforced in the extension's code. The app adds limits that hold even against a compromised
 extension, counted **per unlock** (all pairings together; every lock resets them, nothing refills
 with time):
 
-* **Secrets:** at most 1 per second and **20 per unlock** (`secret` with `password` or `totp`, and
-  `copyTotp`; `username` alone is not counted). The 21st and every later one answer
+* **Secrets:** at most 1 per second and **20 per unlock** (`secret` and `copy` with `password` or
+  `totp`, and `copyTotp`: a copied password is counted exactly like a filled one; `secret` with
+  `username` alone is not counted). The 21st and every later one answer
   `CONFIRM_IN_APP`: the Hatchlock UI shows "The browser `<label>` asks for the password of `<entry>`
   on `<host>`. Allow once / Refuse / Remove the pairing", and each further secret needs its own
   click there. A user who fills more than 20 logins between two unlocks pays one click in the app
@@ -433,7 +457,9 @@ with time):
   written with each counted secret; nothing is written into a vault). Beyond it every secret of
   that pairing needs *Allow once* in the app until the next day, whatever the unlock budget says.
 * **Lookups:** `candidates` at most 10 per minute and **200 per unlock**; beyond that `CONFIRM_IN_APP`
-  with "Allow 200 more lookups". This bounds how many sites a compromised extension can probe for
+  with "Allow 200 more lookups". A `copy` of a username counts as a lookup: the username is in the
+  list already, so it is no secret, but each copy changes the system clipboard and is bounded like a
+  lookup. This bounds how many sites a compromised extension can probe for
   titles and usernames.
 * **Visible as it happens:** every released secret appears at once in the Hatchlock UI, if a tab is
   open (a notice "Chrome filled `<entry>` on `<host>`", picked up by the state request the tab makes
@@ -442,18 +468,35 @@ with time):
   looked away are not lost; a tab opened later shows the unacknowledged ones. *Browser activity* keeps the last 100 releases in
   memory only (time, pairing label, host, entry title). The app writes no log file.
 
-### 5.3 One-time codes
+### 5.3 One-time codes and copies
 
-`copyTotp` makes the **app** copy the code to the system clipboard with the mechanism of
-`hatch totp --copy` (`cli/SystemClipboard`: the platform's clipboard tool, cleared after 20 s if it
-still holds the code). The code never enters the extension, and the extension needs neither
-`clipboardWrite` nor `clipboardRead`. Filling a code into a field (`secret … what: "totp"`) is
-allowed with the same gesture; a code is worth one period.
+`copy` makes the **app** copy the username, the password or the current code to the system
+clipboard with the mechanism of `hatch totp --copy` (`cli/SystemClipboard`: the platform's clipboard
+tool, cleared after 20 s if it still holds the value). The value never crosses the bridge and never
+enters the extension, its popup or its DOM, and the extension needs neither `clipboardWrite` nor
+`clipboardRead`. For a code the answer carries only its `period` and the whole seconds `remaining`
+in it, so the popup can count down how long the copied code is valid. A password or a code of a
+`site` match is copied only after the popup's confirmation that names both hosts, as for a fill
+(`"confirmed": true`; the app answers `CONFIRM_SITE` without it); a username needs none. The
+settings' switches apply as to fills: *Fill logins* off refuses *Copy password*, *Fill one-time codes*
+off refuses *Copy code* (the same exposure); *Copy username* follows neither. A lock or vault switch
+clears what the app copied at once (if unchanged), and so does quitting the app; a crash leaves it.
+The clipboard tools are started by their absolute paths in the system's folders, never from the
+inherited `PATH`, and killed after 10 s; a tool that fails or hangs after it got the value still
+counts the release (fail closed) and the answer is `UNAVAILABLE`. The bridge waits for the tool
+while it runs, so a hanging clipboard can hold other bridge requests for up to 10 s. `copyTotp`, the first form of
+the code copy, is the same request with `totp` and answers `ok`. A copied password counts against
+the secret budgets and needs a re-prompt grant exactly like a fill; a copied code too; a copied
+username counts as a lookup (5.2). Every copy is a notice and a line of *Browser activity*
+(`copiedPassword`, `copiedCode`, `copiedUsername`). Without a clipboard tool the app answers
+`UNAVAILABLE` and counts nothing. The popup offers *Fill* as its main button and the copies as
+secondary ones: a fill reaches only the checked field of the page, a copy the whole system (row 32). Filling a code into a field (`secret … what: "totp"`) is allowed
+with the same gesture; a code is worth one period.
 
 ### 5.4 Re-prompt
 
-An entry with `reprompt` is listed (title, username, the flag), but `secret` and `copyTotp` for its
-password or code answer `REPROMPT`. The two-minute window that a re-entry opens in the app
+An entry with `reprompt` is listed (title, username, the flag), but `secret`, `copy` and `copyTotp` for
+its password or code answer `REPROMPT` (a copy of its username does not: the list shows it). The two-minute window that a re-entry opens in the app
 (EM2 4.2) does **not** apply to the bridge: that window can be opened by any re-entry, an export
 for example, and would release every re-prompt entry to the browser at once. Instead the app shows
 "The browser `<label>` asks for `<entry>` on `<host>`", the user re-enters the master there (one
@@ -470,6 +513,83 @@ only while it is within the per-unlock budget of 5.2: at most 20 times, so filli
 can keep a working session alive for a while but never indefinitely, and a compromised extension
 cannot keep the vault open. Every lock ends every bridge session; the extension learns it with its
 next request (`LOCKED`).
+
+### 5.6 Choosing a login in the app ("Search in Hatchlock")
+
+A page often has no candidate although the user has its login: the site moved to another domain, the
+login was saved for an app rather than a website, or the page is a new sign-in host of a known service.
+Typing a search into the popup would turn the bridge into a search API over the vault (goal 5). Instead
+the popup offers **Search in Hatchlock**, and the choice is made where the vault already is, in the app:
+
+* The click sends `pick` with the page's origin and nothing else (any other field is refused). The app
+  brings its UI to the front (as `open`, 3.4, and throttled with it) and shows a picker: the page's origin
+  prominently, a search over the vault's logins with the app's own search, and *Add this website to the
+  entry*. The answer is only "a picker is open"; no query, list or result ever crosses the bridge.
+* Not offered on a page that imitates a saved site (6.4, strong): the popup keeps its warning and offers
+  nothing, and the app refuses `pick` there with a bare `LOOKALIKE`. A weak lookalike is marked in the picker.
+* The user chooses one login and confirms; the confirmation works only once the picker was shown for a
+  second (as *Allow once*, 5.2). Cancel, the 2-minute timeout, the end of the session, "No browser access"
+  and every lock close the picker, and the browser gets nothing.
+* The choice is a **grant in memory**, bound to the session that asked (so to its pairing, connection and
+  unlock), the origin and the one login. That session's next `candidates` of that origin lists exactly that
+  login, `match: "picked"`; no other session, origin or pairing sees it. Its `ref` gives one password and
+  one code through the ordinary `secret` path, where the re-prompt rule (5.4), the budgets and notices
+  (5.2) and "No browser access" all apply. It lasts 5 minutes, and once used 1 minute more (for the code
+  after the password); a new choice, the session's end and every lock end it. *One fill* rather than
+  "until lock" because the user decided for this page now; a login wanted again belongs on its website.
+* *Add this website to the entry* is **off for every page**. Beside the page's origin the picker shows the
+  sites (registrable domains) of the chosen login's saved websites. If the page's site is none of them, the
+  picker warns "This page is not one of the saved websites of this login. Only add it if you are sure this
+  site belongs to <entry>" and needs a second box naming the login and the host; the server refuses the add
+  without it. The origin is added before the grant, so the page is an ordinary `exact` match of that login
+  from then on (for every browser, as any website saved in the app). It is a write the user makes in the app,
+  not one the browser asks for, so it does not need the pairing's scope `write` (9); a read-only vault or
+  login refuses it as any edit, and then nothing is granted. Every added website is a notice in the app.
+* Limits: one picker at a time (for all pairings, `PICK_BUSY` for any other); one per pairing every 10
+  seconds, and after one the user cancelled or let expire 1 minute, doubling up to 16, until a choice; each
+  `pick` counts against the lookup budget of 5.2. Every choice, added website, cancelled, expired or refused
+  picker is a line of *Browser activity*.
+
+### 5.7 Cards and identities
+
+Phase 2 fills payment cards into payment forms and identities (name, contact, address, birth date) into address
+and contact forms, with the protections of logins and a few of their own. Cards and identities have no websites,
+so there is no match: the rules below decide what a page may get instead.
+
+* **The page asks first, by its fields.** The extension looks for fields by their autocomplete tokens (`cc-number`,
+  `cc-exp`, `postal-code`, `email` …) in the top document only, and asks the app for cards only if the page has
+  card fields and for identities only if it has an address or contact form (two parts of an identity or more),
+  each only while its switch in the extension's settings is on (both on by default).
+* **A bounded list, not a listing.** `items` gives at most 10 cards and 10 identities, always the same first ones
+  (favourites first, then by title), display data only: a card's title, brand and last four digits (the card number
+  hint the app's lists show; none while the vault's hint is off) and whether it is protected; an identity's title and
+  whether it is protected. No name, number, expiry or address. It counts as a lookup of 5.2. An entry past the
+  tenth cannot be filled from the browser; the popup says so (make it a favourite to bring it forward).
+* **Only the fields the page marks for it.** The popup names the parts the form will receive before *Fill* ("Name,
+  E-mail, Birth date …"). A click sends `values` with the parts the page's checked fields need (autocomplete
+  tokens) and gets exactly those, computed in the app: a page with a postal-code field alone gets the postal code,
+  not the street. A card's PIN and an identity's document number are never a part. One `values` is one secret of
+  the budgets of 5.2 (one a second, 20 per unlock, 60 a day), a notice and a line of *Browser activity*
+  (`card`, `identity`); one that finds none of its parts (`NO_VALUE`) releases nothing but counts as a lookup
+  and waits the second, so it is no free oracle.
+* **Every card is confirmed in the app.** Each card fill through the bridge needs the user's *Allow once* in the
+  app, which names the card and the page, whatever the card's flags and the budgets say: cards made before, imported
+  or with the re-prompt flag off are protected as well, and a compromised extension gets no card number without a
+  click in the app per card. A card with the re-prompt flag (on for new and imported cards, the user may turn it off
+  per card) asks for the master passphrase instead, which names the card and the page as well (a grant of 5.4 for
+  one fill).
+* **Identities need the pairing's permission.** "May fill identities" is a scope per pairing, off by default and
+  granted only in the app: the first identity fill of a pairing without it is refused (`NO_IDENTITIES`) and asks
+  the user once per unlock (*Allow filling identities*, or the switch under *Browsers*). Then identities are filled
+  within the budgets. Birth date, address parts and phone need a second click in the popup that names them.
+* **Cards only on `https` pages**, never on a strong lookalike (6.4), never in an iframe (6.6, top document only);
+  the app refuses a card for an `http` page (`NOT_SECURE`) and either kind on a strong lookalike itself, since it
+  cannot see the page. Identities fill on `https` and on `http` pages; on an `http` page the popup says "This page is
+  not secure" and every fill needs its second click.
+* **Field checks of their own** (7.3): the card number only into a field marked `cc-number`, the security code
+  only into one marked `cc-csc`, never into a field that is not marked so; every target passes the visibility
+  checks of 7.3 and stricter ones for disguised fields; identity values only into fields marked with their token
+  (or, where a field has no token, a conservative name of it, never a password field).
 
 ## 6. Domain matching
 
@@ -693,7 +813,22 @@ A value is written only into a field that is:
 * where the browser supports IntersectionObserver v2 visibility tracking, reported visible [28].
 
 If any check fails, nothing is written and the popup says "The login form is hidden or covered on
-this page". A page can still read a filled field with its own scripts; that is inherent in filling
+this page".
+
+**Cards and identities (5.7)** use the same checks on every target field, plus these: a value goes only into an
+`<input>` (text, tel, email, number, password only for `cc-csc`, date for `bday`, month for `cc-exp`), a
+`<select>` (an option matching the value; none, and the field is left alone) or a `<textarea>` (the street), never
+into a hidden or covered one; the card number only into a field whose autocomplete token is `cc-number`, the
+security code only into `cc-csc`; identity values into fields with their token, or, for a field without any token,
+a name or id that names it plainly (`email`, `phone`, `zip`, `postcode`, `city` …), never into a password field;
+the fields of one form and one section (`section-*`, `shipping`/`billing`): the focused field's group, else the
+only group, else the popup asks to click into the form first. Against disguised fields: at least 16×16 CSS pixels,
+at least half as high as the tallest field of the group, and a text colour that is not transparent and not the
+field's own background colour. A field that fails a check is not a target (and its part is not asked for). A
+page with more than 300 fields or 20 000 elements is not searched for payment or address forms at all. The
+write pass finds its targets again and writes only if they are exactly the targets of the check pass (the same
+fields with the same parts, in the same order); any difference, or a target failing a check again right before the
+writes, and nothing is written. A page can still read a filled field with its own scripts; that is inherent in filling
 and the reason why matching (6) is strict.
 
 ### 7.4 Inline menu (opt-in)
@@ -745,8 +880,10 @@ As built (extension repository, `src/page/inline.ts`, `src/background/inline.ts`
   service worker is stopped it is gone and the next request opens a new session (4.2).
 * **DOM:** the only secrets that reach a page are the values written into the chosen fields. The
   popup never puts a password into its own DOM (no "show password" in the MVP).
-* **Clipboard:** the extension does not use the clipboard; codes are copied by the app (5.3). A
-  later "copy password" goes the same way.
+* **Clipboard:** the extension does not use the clipboard; usernames, passwords and codes are
+  copied by the app (5.3), so a copied value never passes through the extension, its messages or the
+  popup. It is on the system clipboard, though, where other programs can read it (12, row 32), and once
+  the user pastes it into a page that page has it, as after a fill.
 * **Logging:** the extension and the relay log no message content, URL, title or username; the
   release build contains no `console` calls on the message path. Errors are reported as codes.
 * **Remote code:** none (MV3 forbids remotely hosted code); the extension loads nothing from the network and
@@ -940,7 +1077,7 @@ Hatchlock*, *Open Hatchlock*; pairing and disconnect. Permissions `nativeMessagi
 **Phase 2:** inline menu under the rules of 7.4 (built, opt-in); generate and fill, save a login (9, built);
 same-origin and cross-origin iframe filling with the frame's origin (6.6); shared-credential groups (6.5);
 cards and identities into payment and address forms (with their own field checks and a re-prompt
-default for cards).
+default for cards; 5.7, built for the top document).
 
 **Phase 3:** Safari with the native macOS app; passkeys for websites (a separate concept).
 
@@ -984,6 +1121,10 @@ remains after it.
 | 28 | broken or compromised relay, or a bug in it | delivers a frame of instance A on B's channel, or reorders frames | medium | the relay labels a frame by the connection it came from, not by its content; `I` and `O` are in the HKDF info of `K_enc` and in the hello MAC, and each channel accepts only the next sequence number, so a misdelivered or reordered frame does not open and ends that session (`SESSION_ENDED`); an answer on a channel that asked nothing ends that channel; instance messages for an instance without a channel are dropped (3.2, 4.2, 4.3) | a relay can always stop or delay sessions (availability only); it never sees a secret in clear but `K_p` once (4.1) |
 | 29 | compromised extension, or one in a loop | attaches to many instances, floods one port, or makes one instance block the others | low | at most 8 attaches per relay and a second attach of one instance refused; at most 1 MiB waiting per instance, more ends that attach alone; at most 16 requests of the relay's own waiting, each further one answered `BUSY` in its turn and a flood ending the relay; `status` answers within 4 seconds however many instances hang, and in the extension a request of the relay's own that times out fails alone; a frame that is not JSON ends its attach alone; every instance still takes at most 4 connections (3.2). A further port starts a further relay: the browser allows that, so the instance's 4 connections, not the relay, are the real bound | availability only |
 | 30 | compromised Hatchlock extension, or a page that fools it | writes: plants logins or references, overwrites passwords and flushes their history, uses `save` as an oracle for a saved password, saves a phishing site's login | high | scope `write` off by default and granted only in the app; two steps with the target shown; exact origin and username only, `https` for new logins, no strong lookalike, no re-prompt target, no typed password or passphrase into a generated login (`generate` may rotate a generated or stored one); target checked again at the confirmation; plain-text values without placeholders; 1 write per 2 s, 10 per unlock, 30 a day, then a click in the app; **one replacement of a login's password per day** and **none that drops a previous password** without a click in the app naming the login; an identical password is answered `updated` and counted (no oracle); every write shown in the app (9) | per unlock up to 10 new logins on origins the extension names, and per login at most one replaced password a day, whose predecessor stays in the history (up to 5 kept; dropping one needs the app); visible as it happens; **medium, accepted** |
+| 31 | compromised Hatchlock extension, or a page that fools the user | uses "Search in Hatchlock" to search or list the vault, to probe lookalikes, to get a login filled on a phishing page or saved for it, or to spam the user with pickers | medium | `pick` carries only the origin and answers only `pick.pending` (a bare `LOOKALIKE` on a strong lookalike); the search runs in the app's UI; only the login the user chooses there is listed, to that session and origin, for 5 minutes and one fill through the ordinary checks and budgets; never on a strong lookalike; the origin shown prominently beside the login's saved sites; *Add this website* off by default, and for a page of another site only after a warning and a second explicit confirmation naming the login, each add a notice; *Use this login* only after a second; one picker at a time, one per pairing every 10 s, backing off from 1 to 16 minutes after pickers without a choice, each a lookup of the lookup budget; nothing while "No browser access"; every choice, add and refusal in *Browser activity* (5.6) | a user who confirms a login, and possibly its website, for a page the rules do not recognise as a lookalike gets it filled there once (as if they copied it by hand) and, after the second confirmation, offered there later; **low, accepted** |
+| 32 | other local programs, clipboard managers, the system's clipboard history and sync (Universal Clipboard on macOS and iOS, Windows clipboard history and cloud sync), and after a paste the page or a compromised extension | read a password or code that *Copy password* / *Copy code* put on the system clipboard | medium | the app copies only on a click in the popup (600 ms guard), within the secret budgets and the re-prompt grant of a fill, and a `site` match only after the confirmation naming both hosts (5.3); the clipboard is cleared after 20 s if unchanged, at once on a lock or vault switch, and when the app quits; the tools are started by absolute path and killed after 10 s; the popup offers *Fill* first and the copies as secondary buttons | a copied value is readable by every program of the user for up to 20 s, and a clipboard history, a clipboard manager or a sync to other devices may keep a copy the app cannot clear; a crash or SIGKILL of the app leaves the value; once pasted, the page (and any extension with access to it) has it as after a fill |
+| 33 | compromised Hatchlock extension | learns from `health` which of the probed sites' passwords are weak, shared, old or leaked, to pick targets; uses `save` as a reuse oracle (save a guessed password, then read from the next lookups which other login turned `reused`); spams `health.show` | low | flags only, never a password, hash, strength or which other entry shares it; none for re-prompt logins, and they are no reuse partners; only for candidates of the lookup budget (5.1, 5.2); `breached` only after the user's own check with a leak list; a password the bridge set carries no flag and is no partner until the user's next check in the app; `health.show` only for a candidate with findings, once per 10 s with `open` and `pick`, a lookup, answered `ok` (5.1) | per probed site one bit each of weak, reused, old, leaked; after the user's next check, one guess per bridge write (at most 10 per unlock, 30 a day, each visible in the app) tested against the logins of the sites the extension then probes; flags lag a change by one pass (about 30 ms for 2 000 logins), showing the last ready ones for unchanged logins; **low, accepted**: the extension gets the password itself on a fill anyway, and the user sees the same in the app |
+| 34 | compromised Hatchlock extension, or a malicious payment or address form | lists the vault's cards and identities; gets card numbers and personal data for many sites; fills a hidden or disguised field, a field of another meaning (the security code into a comment field) or a phishing page | high | `items` only display data of the first 10 cards and 10 identities (always the same ones), a lookup; `values` only the parts asked for, one secret of the budgets each, a notice each, `NO_VALUE` a lookup; **every card fill only after the user's click in the app naming the card and the page** (or the master passphrase for a protected card); identities only for a pairing the user allowed in the app; never a PIN or a document number; re-prompt on for new and imported cards; no card for `http` pages, nothing on a strong lookalike, top document only; number and code only into fields marked `cc-number` and `cc-csc`; the popup names the parts before *Fill*, sensitive ones and `http` pages need a second click; fields pass the checks of 7.3 and those against disguised fields (5.7, 7.3) | the titles of up to 20 entries (the same 10 cards and 10 identities on every page, a card's brand and last four digits); for a pairing allowed to fill identities, up to 20 identity fills per unlock (60 a day) without a click in the app, visible as they happen; a card number only with a click in the app per card; a field the checks cannot tell from a real one; **medium, accepted** |
 
 The critical and high findings that a naive design would leave open, and how this one closes them:
 
@@ -1064,7 +1205,8 @@ The maintainer accepted the proposals of this concept:
     quarantine flag rather than through *Open Anyway*, and the parent was a plain process, not a
     browser; a check with a real download and a real browser before the MVP remains.
 11. **Flatpak/Snap browsers:** documented as unsupported for the MVP; the WebExtensions portal later.
-12. **Cards and identities:** phase 2, with a re-prompt by default for cards.
+12. **Cards and identities:** phase 2, with a re-prompt by default for cards (5.7: the per-entry flag, on for
+    new cards).
 13. **ICU4J** for UTS 46 (6.2).
 
 ## 15. Sources

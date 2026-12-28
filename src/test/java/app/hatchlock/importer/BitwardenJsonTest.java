@@ -84,6 +84,8 @@ class BitwardenJsonTest {
 
             ImportItem visa = items.get(5);
             assertEquals(EntryContent.CARD, visa.content().kind());
+            assertEquals(Boolean.TRUE, visa.content().reprompt(), "an imported card asks for the master first");
+            assertEquals(Boolean.FALSE, wifi.content().reprompt());
             assertEquals(List.of(
                     "text|Cardholder|card.holder|Alice Example",
                     "hidden|Number|card.number|4111111111111111",

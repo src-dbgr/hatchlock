@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { setLanguage } from "../i18n";
 import { axeViolations } from "./axe";
 import { escape, installMock, renderApp, waitForVault } from "./harness";
+import { mockDevice } from "../../mock/vault.ts";
 
 /**
  * Accessibility checks (docs/accessibility.md): axe-core over every screen and dialog, and the keyboard
@@ -83,6 +84,72 @@ describe("axe: screens", () => {
 });
 
 describe("axe: dialogs", () => {
+  it("security: devices and the removal of one", async () => {
+    const mock = installMock();
+    mock.server.dir.current.deviceSlots = [
+      mockDevice("01010101010101010101010101010101", { label: "Work Mac", platform: "macOS", protection: "passcode", model: "Mac" }),
+      mockDevice("02020202020202020202020202020202", { label: "", protection: null, protectionUnknown: true, model: null, modelUnknown: true, created: null }),
+    ];
+    const user = await openVault();
+    await user.click(screen.getByRole("button", { name: /Security/ }));
+    const security = await screen.findByRole("dialog", { name: "Security" });
+    await within(security).findByText("Work Mac");
+    await expectNoViolations("security: devices");
+    await user.click(within(security).getByRole("button", { name: "Remove Work Mac" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove device?" });
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
+    await user.click(within(dialog).getByRole("button", { name: "Remove device" }));
+    await waitFor(() => expect(document.querySelector(".form-error")).not.toBeNull());
+    await expectNoViolations("security: remove a device, with an error");
+  });
+
+  it("re-key steps and the rotation list", async () => {
+    const mock = installMock();
+    mock.server.dir.current.otherSlots = { passkeys: 1, devices: 0 };
+    const user = await openVault();
+    await user.click(screen.getByRole("button", { name: /Security/ }));
+    const security = await screen.findByRole("dialog", { name: "Security" });
+    await user.click(within(security).getByRole("button", { name: "Something leaked…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Something leaked?" });
+    await expectNoViolations("re-key: what became known");
+    await user.click(within(dialog).getByRole("radio", { name: /Only my master passphrase/ }));
+    await expectNoViolations("re-key: only a secret");
+    await user.click(within(dialog).getByRole("radio", { name: /A copy of the vault file may be elsewhere/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Continue" }));
+    await within(dialog).findByLabelText("Current master passphrase");
+    await expectNoViolations("re-key: form");
+    await user.click(within(dialog).getByRole("button", { name: "Continue to the new recovery code" }));
+    await waitFor(() => expect(document.querySelector(".form-error")).not.toBeNull());
+    await expectNoViolations("re-key: form with an error");
+    await user.type(within(dialog).getByLabelText("Current master passphrase"), "correct horse battery staple");
+    await user.type(within(dialog).getByLabelText("New master passphrase"), "a much better passphrase");
+    await user.type(within(dialog).getByLabelText("Repeat new master passphrase"), "a much better passphrase");
+    await user.click(within(dialog).getByRole("checkbox", { name: "Remove these passkeys and devices" }));
+    await user.click(within(dialog).getByRole("button", { name: "Continue to the new recovery code" }));
+    await within(dialog).findByRole("button", { name: "I have written it down" });
+    await expectNoViolations("re-key: recovery code");
+    const groups = [...document.querySelectorAll(".recovery-sheet .recovery-group")].map((g) => g.textContent ?? "");
+    await user.click(within(dialog).getByRole("button", { name: "I have written it down" }));
+    const inputs = await within(dialog).findAllByLabelText(/^Group \d+$/);
+    for (const input of inputs) {
+      const number = Number(/\d+/.exec(document.querySelector(`label[for="${input.id}"]`)?.textContent ?? "")![0]);
+      await user.type(input, groups[number - 1]!);
+    }
+    await expectNoViolations("re-key: confirm the code");
+    await user.click(within(dialog).getByRole("button", { name: "Re-key now" }));
+    const done = await screen.findByRole("dialog", { name: "Vault re-keyed" });
+    await expectNoViolations("re-key: done");
+    await user.click(within(done).getByRole("button", { name: "Open the rotation list" }));
+    const rotation = await screen.findByRole("dialog", { name: "Rotation list" });
+    await within(rotation).findByRole("list", { name: "Open entries" });
+    await expectNoViolations("rotation list");
+    await user.click(within(rotation).getAllByRole("button", { name: /is no longer used$/ })[0]!);
+    await expectNoViolations("rotation list: delete confirmation");
+    await user.click(within(rotation).getByRole("button", { name: "Close dialog" }));
+    await screen.findByRole("region", { name: "Rotation list" });
+    await expectNoViolations("vault with the rotation banner");
+  }, 20_000); // runs axe over every re-key step; slow on loaded CI runners
+
   it("top bar, list and import / export dialogs", async () => {
     installMock();
     const user = await openVault();
@@ -103,7 +170,7 @@ describe("axe: dialogs", () => {
       await user.click(screen.getByRole("button", { name: /Switch vault/ }));
       await user.click(await screen.findByRole("menuitem", { name: /Manage vaults/ }));
     });
-  });
+  }, 20_000); // runs axe over many dialogs; slow on loaded CI runners
 
   it("selection mode of the list and the export of selected entries, in English and German", async () => {
     installMock();
@@ -156,7 +223,7 @@ describe("axe: dialogs", () => {
       }
       await user.click(screen.getByRole("button", { name: `Hide details for ${title}` }));
     }
-  });
+  }, 20_000); // runs axe over many dialogs; slow on loaded CI runners
 });
 
 describe("keyboard: dialogs", () => {

@@ -16,6 +16,7 @@ hatch tag add github --tag work,code         # tags (hatch tags lists them; hatc
 hatch favorite github on                    # favourites come first in hatch list
 hatch expires Visa 2029-03                  # an expiry date; hatch list --expiring: expired or within 30 days
 hatch list --tag work                       # only entries with a tag (also --favorites)
+hatch list --sort -changed                  # order: name, -name, created, -created, changed, -changed
 hatch health                                # weak, shared and year-old passwords, possible duplicate logins
 hatch health --breached pwnedpasswords.txt  # ... and passwords known from leaks (see the user guide)
 hatch get github                            # show the password (masked; --show for plain text)
@@ -40,6 +41,11 @@ hatch export shared.json.age --select github   # only these entries, to give the
 hatch master                                # change the master passphrase
 hatch recover                               # forgot the master: new master and new code with the recovery code
 hatch recovery-code new                     # a new recovery code (the old one works until you confirm it)
+hatch slots                                 # the ways in: master, recovery code, devices with Touch ID or Face ID
+hatch slots remove 0a1b2c3d                 # remove a lost device (the 8 hex digits hatch slots shows)
+hatch rekey                                 # something leaked: new data key, master and recovery code
+hatch rotation                              # after a re-key: the entries whose passwords to change
+hatch rotation done github                  # ... checked off once changed at the site; then: hatch rotation forget
 hatch passphrase                            # suggest a master passphrase (6 random words; --words 5 to 10)
 ```
 
@@ -66,11 +72,21 @@ An option a command does not use is an error, not ignored.
   32 MiB per vault, entries in the trash included. A file is checked completely (every piece and its
   SHA-512) before `hatch save` writes anything; a damaged one is refused on its own and the rest of
   the vault stays usable.
+- **Order of `hatch list`:** `--sort name` (A–Z) or `-name` (Z–A) sorts as people do in the
+  language of the system: umlauts with their letter ("Ärzte" with the A), case ignored, numbers by
+  their value ("Bank 2" before "Bank 10"). `created`/`-created` sorts by when an entry was created,
+  `changed`/`-changed` by its last change, oldest or newest first (`-` means descending). Favourites
+  still come first and each group is sorted on its own; with `--expiring`, `--sort` replaces the
+  earliest-first order. Without `--sort` the order is unchanged: favourites first, then by name,
+  character by character ignoring case. There is deliberately no "last used": recording it would
+  write the vault every time a password is copied.
 - **Previous passwords** are numbered as in the browser: `--previous 1` is the
   most recent one.
 - **`--copy`** uses the system's clipboard tool (`pbcopy` on macOS, `clip.exe`
-  on Windows, `wl-copy`, `xclip` or `xsel` on Linux) and passes the password
-  through its input, never on its command line. The command waits 20 s and
+  on Windows, `wl-copy`, `xclip` or `xsel` on Linux), started by its absolute path
+  in the system's folders (`/usr/bin`, `/bin`, `/usr/local/bin` on Linux; never
+  from `PATH`), and passes the password through its input, never on its command
+  line; a tool that does not finish within 10 s is killed. The command waits 20 s and
   then clears the clipboard, unless you copied something else meanwhile
   (Ctrl+C clears it right away). Clipboard managers and the clipboard history
   of your desktop (Windows: Win+V) may keep their own copy, which `hatch` cannot
@@ -81,6 +97,18 @@ An option a command does not use is an error, not ignored.
   the output goes (a log); `hatch init --print-recovery-code` prints it anyway: the code alone on
   standard output, everything else on standard error. Write it down by hand; if you print the
   sheet, use a printer connected directly to the computer ("Save as PDF" would put the code on the disk).
+- **`hatch rekey`** (concept unlock-and-recovery 9; DESIGN.md 9.20) first explains what a re-key
+  protects and what not, and asks whether a copy of the file may be elsewhere; if not, `hatch master`
+  or `hatch recovery-code new` is enough and nothing changes. Then it asks for the current and a
+  **new** master passphrase, shows a new recovery code and asks for two of its groups, and re-keys in
+  one transaction: every password stays the same, every entry goes on the rotation list. The key file
+  stays; `--new-keyfile <file>` replaces it, `--no-keyfile` removes it. It needs a terminal. A vault
+  with passkey or device slots is refused (re-key it in the browser app). Afterwards it reminds you to
+  make a new backup (`hatch vaults backup`) and offers to move the old backups to the trash folder.
+- **`hatch rotation`** lists the open entries; `hatch rotation done <entry>` checks one off ("changed at
+  the site"); `hatch rotation forget` (once none is open; asks first, `--yes` does not, and then for the master
+  passphrase again) removes the
+  previous passwords from before the re-key and closes the list.
 - **`hatch keyfile new <file>`** needs no vault, so you can create the key file
   before `hatch init --keyfile <file>`.
 - **`hatch passphrase`** needs no vault either: it prints one suggested master
@@ -101,6 +129,36 @@ for `hatch vaults`), `3` the vault was written by a newer Hatchlock
 (nothing was changed), `4` a writing command on a vault that is open read-only: a copy in
 `backups/` or `.trash/`, a read-only medium, or a way in that only a newer version knows
 (nothing was changed). A file that is no vault of this format is not opened (exit code `1`).
+
+## Java option variables
+
+Hatchlock runs in a JVM with hardening options (no attach, no heap or core dumps,
+a garbage collector that never copies secrets; see [security](security.md)). The
+environment variables `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` and `JDK_JAVA_OPTIONS`
+can add JVM options or undo these, so:
+
+- Started with `java -jar` (or `./hatch` from a source checkout), Hatchlock
+  restarts itself without them and prints one note naming the variables (never
+  their values).
+- The installed app and its `hatch` start the hardened JVM directly. They do not
+  read `JDK_JAVA_OPTIONS`; the JVM applies the other two. If they leave the
+  hardening intact you get one note; if they undo it or load code (for example
+  `-XX:-DisableAttachMechanism`, `-XX:+HeapDumpOnOutOfMemoryError`, a
+  `-javaagent` or `-Xbootclasspath/a:`), Hatchlock does not start and exits with code `1`: unset the
+  variable for Hatchlock, for example `env -u _JAVA_OPTIONS hatch list` (Windows:
+  `set _JAVA_OPTIONS=` in that console first).
+
+The browser connection (`hatchlock-bridge`, started by the browser) makes the same
+check: if a variable in the browser's environment undoes its hardening, the extension
+says "The connection to Hatchlock stopped." and the reason is in the browser's log.
+
+Running the jar directly needs a HotSpot JDK 25 with the `jdk.management` module (as
+in the usual JDK builds such as Temurin); OpenJ9 or a trimmed runtime without that
+module is refused, since the options in effect cannot be checked there.
+
+Proxy, trust store and other options set through these variables are therefore
+not supported. Hatchlock needs none of them: it makes no connection to the
+internet, only to `127.0.0.1` and `::1`, without a proxy.
 
 ## One instance per vault
 
@@ -125,7 +183,9 @@ Hatchlock reports that this folder "is not private", one of its folders is a
 symbolic link (for example into a synced dotfiles folder), belongs to another
 user, or others may write to it; the browser app does not start until that is
 fixed, the `hatch` commands work. "A newer Hatchlock is running" means that a newer version has the vault
-folder open: update this one, or quit the running one.
+folder open: update this one, or quit the running one. On Windows the browser app does not start while the Java
+option `sun.net.useExclusiveBind` is set to `false` (for example in `_JAVA_OPTIONS`): it lets another program
+listen on the app's address as well. Remove the option and start again.
 
 ## The browser connection: `hatch browser`
 

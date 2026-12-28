@@ -305,7 +305,7 @@ class BridgeVectorsTest {
         root.put("about", "Known-answer vectors of the Hatchlock browser bridge (docs/API.md \"Browser bridge\"), "
                 + "written by the app's BridgeVectorsTest from its implementation and checked by the app and the "
                 + "browser extension. The format is described in bridge-vectors.md beside this file.");
-        root.put("version", 3);
+        root.put("version", 7);
         List<KeyInput> inputs = keyInputs();
         ArrayNode keys = root.putArray("keys");
         List<byte[]> sessionKeys = new ArrayList<>();
@@ -325,6 +325,10 @@ class BridgeVectorsTest {
         relayRefusals(root);
         requestFrames(root);
         root.set("writes", writes());
+        root.set("picks", picks());
+        root.set("copies", copies());
+        root.set("health", health());
+        root.set("forms", forms());
         for (byte[] key : sessionKeys) {
             wipe(key);
         }
@@ -758,7 +762,9 @@ class BridgeVectorsTest {
         byte[] opened = extension.open(SessionCipher.TO_EXTENSION, sequence,
                 Base64.getDecoder().decode(answer.get("c").asText()));
         step.put("answerPlaintext", HEX.formatHex(opened));
-        step.put("answerText", new String(opened, UTF_8));
+        if (opened.length > 0 && opened[0] == '{') {
+            step.put("answerText", new String(opened, UTF_8)); // not for a secret frame
+        }
         return opened;
     }
 
@@ -788,6 +794,481 @@ class BridgeVectorsTest {
             }
             assertEquals("new-github-password", new String(replay.fixture.vault.password(replay.fixture.github)
                     .characters()));
+        }
+    }
+
+    // ------------------------------------------------------------------ "Search in Hatchlock" (concept 5.6)
+
+    /** The user's choice in the app's picker, as the step field {@code appAction} {@code choose} names it. */
+    private static void choose(Replay replay) {
+        BridgeService.PickView view = replay.fixture.service.uiState().pick(); // the picker is shown
+        replay.fixture.advance(java.time.Duration.ofSeconds(2));
+        assertEquals(BridgeService.Decision.DONE,
+                replay.fixture.service.choosePick(view.id(), replay.fixture.github, false, false));
+    }
+
+    /**
+     * A third connection that asks for a picker: no candidates, {@code pick}, the user chooses GitHub in the app
+     * ({@code appAction}), the one candidate {@code picked}, its password once and not twice, a second picker too
+     * soon, a field beyond the origin, and a page that imitates a saved site.
+     */
+    ObjectNode picks() throws Exception {
+        byte[] codeBytes = {0x01, 0x02, 0x03, 0x04};
+        byte[] pairingIdBytes = bytes("picks/pairing id", 16);
+        byte[] kp = bytes("picks/pairing key", 32);
+        byte[] ne = bytes("picks/extension nonce", 32);
+        byte[] na = bytes("picks/app nonce", 32);
+        String pairingId = HEX.formatHex(pairingIdBytes);
+        ObjectNode picks = JSON.createObjectNode();
+        picks.put("instance", INSTANCE);
+        picks.put("caller", CHROME);
+        picks.put("pairingId", pairingId);
+        picks.put("pairingKey", HEX.formatHex(kp));
+        picks.put("extensionNonce", HEX.formatHex(ne));
+        picks.put("appNonce", HEX.formatHex(na));
+        byte[] mac = new byte[SessionKeys.MAC_BYTES];
+        byte[] kenc = SessionKeys.derive(kp, ne, na, INSTANCE, CHROME, pairingId, mac);
+        picks.put("sessionKey", HEX.formatHex(kenc));
+        ArrayNode steps = picks.putArray("steps");
+        try (Replay replay = new Replay(); SessionCipher extension = new SessionCipher(kenc)) {
+            clear(steps, replay, "pair.begin", List.of(codeBytes),
+                    "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}");
+            String code = String.valueOf(replay.fixture.service.uiState().pairing().code());
+            clear(steps, replay, "pair.confirm", List.of(pairingIdBytes, kp),
+                    "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}");
+            replay.fixture.advance(java.time.Duration.ofSeconds(31));
+            clear(steps, replay, "hello", List.of(na), "{\"type\":\"hello\",\"pairingId\":\""
+                    + pairingId + "\",\"instance\":\"" + INSTANCE + "\",\"nonce\":\""
+                    + Base64.getEncoder().encodeToString(ne) + "\"}").put("extensionRandom", HEX.formatHex(ne));
+            String page = "\"scheme\":\"https\",\"host\":\"new.example\",\"port\":443";
+            long s = 0;
+            writeStep(steps, replay, extension, "candidates (none)", List.of(), ++s,
+                    ascii("{\"type\":\"candidates\"," + page + "}"), null);
+            writeStep(steps, replay, extension, "pick", List.of(bytes("picks/picker", 8)), ++s,
+                    ascii("{\"type\":\"pick\"," + page + "}"), null);
+            choose(replay);
+            byte[] list = writeStep(steps, replay, extension, "candidates (picked)",
+                    List.of(bytes("picks/ref", 16)), ++s, ascii("{\"type\":\"candidates\"," + page + "}"), "choose");
+            String ref = JSON.readTree(list).get("candidates").get(0).get("ref").asText();
+            wipe(list);
+            String secret = "{\"type\":\"secret\",\"ref\":\"" + ref + "\"," + page + ",\"what\":\"password\"}";
+            wipe(writeStep(steps, replay, extension, "secret (picked)", List.of(bytes("picks/notice", 8)), ++s,
+                    ascii(secret), null));
+            writeStep(steps, replay, extension, "secret (picked, a second time)", List.of(), ++s, ascii(secret),
+                    null);
+            writeStep(steps, replay, extension, "pick (within 10 seconds)", List.of(), ++s,
+                    ascii("{\"type\":\"pick\",\"scheme\":\"https\",\"host\":\"other.example\",\"port\":443}"),
+                    null);
+            writeStep(steps, replay, extension, "pick (a field beyond the origin)", List.of(), ++s,
+                    ascii("{\"type\":\"pick\"," + page + ",\"query\":\"bank\"}"), null);
+            replay.fixture.advance(java.time.Duration.ofSeconds(10));
+            writeStep(steps, replay, extension, "pick (lookalike)", List.of(), ++s,
+                    ascii("{\"type\":\"pick\",\"scheme\":\"https\",\"host\":\"github.com.evil.example\","
+                            + "\"port\":443}"), "advance10s");
+        } finally {
+            wipe(codeBytes, pairingIdBytes, kp, ne, na, mac, kenc);
+        }
+        return picks;
+    }
+
+    /** The picks exchange replays against the app, with the user's choice in the app between its steps. */
+    @Test
+    void thePicksExchangeReplaysAgainstTheApp() throws Exception {
+        JsonNode picks = vectors().get("picks");
+        assertEquals(List.of("pair.begin", "pair.confirm", "hello", "candidates (none)", "pick",
+                "candidates (picked)", "secret (picked)", "secret (picked, a second time)",
+                "pick (within 10 seconds)", "pick (a field beyond the origin)", "pick (lookalike)"),
+                names(picks.get("steps")));
+        try (Replay replay = new Replay()) {
+            int i = 0;
+            for (JsonNode step : picks.get("steps")) {
+                if (i++ == 2) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(31));
+                }
+                String action = step.path("appAction").asText("");
+                if (action.equals("choose")) {
+                    choose(replay);
+                } else if (action.equals("advance10s")) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(10));
+                }
+                assertEquals(step.get("answer").asText(), replay.send(appRandom(step), step.get("request").asText()),
+                        step.get("name").asText());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ copies (concept 5.3)
+
+    /**
+     * A third connection that has the app copy a username, a password and a one-time code to its clipboard: the
+     * answers name what was copied and, for a code, its period and the seconds left, never a value; then the
+     * refusals (no code, an unknown {@code what}, a protected login) and the earlier {@code copyTotp}.
+     */
+    ObjectNode copies() throws Exception {
+        byte[] codeBytes = {0x01, 0x02, 0x03, 0x04};
+        byte[] pairingIdBytes = bytes("copies/pairing id", 16);
+        byte[] kp = bytes("copies/pairing key", 32);
+        byte[] ne = bytes("copies/extension nonce", 32);
+        byte[] na = bytes("copies/app nonce", 32);
+        String pairingId = HEX.formatHex(pairingIdBytes);
+        ObjectNode copies = JSON.createObjectNode();
+        copies.put("instance", INSTANCE);
+        copies.put("caller", CHROME);
+        copies.put("pairingId", pairingId);
+        copies.put("pairingKey", HEX.formatHex(kp));
+        copies.put("extensionNonce", HEX.formatHex(ne));
+        copies.put("appNonce", HEX.formatHex(na));
+        byte[] mac = new byte[SessionKeys.MAC_BYTES];
+        byte[] kenc = SessionKeys.derive(kp, ne, na, INSTANCE, CHROME, pairingId, mac);
+        copies.put("sessionKey", HEX.formatHex(kenc));
+        ArrayNode steps = copies.putArray("steps");
+        try (Replay replay = new Replay(); SessionCipher extension = new SessionCipher(kenc)) {
+            clear(steps, replay, "pair.begin", List.of(codeBytes),
+                    "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}");
+            String code = String.valueOf(replay.fixture.service.uiState().pairing().code());
+            clear(steps, replay, "pair.confirm", List.of(pairingIdBytes, kp),
+                    "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}");
+            replay.fixture.advance(java.time.Duration.ofSeconds(31));
+            clear(steps, replay, "hello", List.of(na), "{\"type\":\"hello\",\"pairingId\":\""
+                    + pairingId + "\",\"instance\":\"" + INSTANCE + "\",\"nonce\":\""
+                    + Base64.getEncoder().encodeToString(ne) + "\"}").put("extensionRandom", HEX.formatHex(ne));
+            long s = 0;
+            String github = "\"scheme\":\"https\",\"host\":\"github.com\",\"port\":443";
+            String ref = firstRef(sealedStep(steps, replay, extension, "candidates (github.com)",
+                    List.of(bytes("copies/ref github", 16)), ++s, "{\"type\":\"candidates\"," + github + "}"));
+            wipe(sealedStep(steps, replay, extension, "copy (username)", List.of(), ++s,
+                    copyRequest(ref, github, "username")));
+            wipe(sealedStep(steps, replay, extension, "copy (password)", List.of(), ++s,
+                    copyRequest(ref, github, "password")));
+            wipe(sealedStep(steps, replay, extension, "copy (a code of a login without one)", List.of(), ++s,
+                    copyRequest(ref, github, "totp")));
+            wipe(sealedStep(steps, replay, extension, "copy (unknown what)", List.of(), ++s,
+                    copyRequest(ref, github, "notes")));
+            String shop = "\"scheme\":\"https\",\"host\":\"accounts.shop.example\",\"port\":443";
+            ref = firstRef(sealedStep(steps, replay, extension, "candidates (accounts.shop.example)",
+                    List.of(bytes("copies/ref shop", 16)), ++s, "{\"type\":\"candidates\"," + shop + "}"));
+            replay.fixture.advance(java.time.Duration.ofSeconds(2));
+            wipe(sealedStep(steps, replay, extension, "copy (one-time code)", List.of(), ++s,
+                    copyRequest(ref, shop, "totp")));
+            ((ObjectNode) steps.get(steps.size() - 1)).put("appAction", "advance2s");
+            replay.fixture.advance(java.time.Duration.ofSeconds(2));
+            wipe(sealedStep(steps, replay, extension, "copyTotp (the earlier form)", List.of(), ++s,
+                    "{\"type\":\"copyTotp\",\"ref\":\"" + ref + "\"," + shop + "}"));
+            ((ObjectNode) steps.get(steps.size() - 1)).put("appAction", "advance2s");
+            String bank = "\"scheme\":\"https\",\"host\":\"bank.example\",\"port\":443";
+            ref = firstRef(sealedStep(steps, replay, extension, "candidates (bank.example)",
+                    List.of(bytes("copies/ref bank", 16)), ++s, "{\"type\":\"candidates\"," + bank + "}"));
+            wipe(sealedStep(steps, replay, extension, "copy (username of a protected login)", List.of(), ++s,
+                    copyRequest(ref, bank, "username")));
+            wipe(sealedStep(steps, replay, extension, "copy (password of a protected login)", List.of(), ++s,
+                    copyRequest(ref, bank, "password")));
+            assertEquals(List.of("octo", "github-password", replay.fixture.hooks.copied.get(2),
+                    replay.fixture.hooks.copied.get(3), "jane"), replay.fixture.hooks.copied);
+        } finally {
+            wipe(codeBytes, pairingIdBytes, kp, ne, na, mac, kenc);
+        }
+        return copies;
+    }
+
+    // ------------------------------------------------------------------ the password check (DESIGN.md 9.18)
+
+    /**
+     * The logins the health connection adds to the fixture before its first step: two that share a weak password,
+     * and a protected one with another weak password, all for {@code forum.example}.
+     */
+    static void healthLogins(BridgeFixture fixture) {
+        fixture.login("Forum", "kim", "Summer2024!", false, List.of("https://forum.example"), List.of());
+        fixture.login("Forum (old account)", "kim.old", "Summer2024!", false, List.of("https://forum.example/old"),
+                List.of());
+        fixture.login("Forum admin", "root", "password1", true, List.of("https://forum.example/admin"), List.of());
+    }
+
+    /**
+     * A fifth connection whose {@code candidates} carry the password check's flags ({@code health}; none for the
+     * protected login), then {@code health.show} for one of them (answered {@code ok}, the app opens its check),
+     * with a field beyond the ref and origin ({@code BAD_REQUEST}) and with a ref it never gave
+     * ({@code NOT_FOUND}).
+     */
+    ObjectNode health() throws Exception {
+        byte[] codeBytes = {0x01, 0x02, 0x03, 0x04};
+        byte[] pairingIdBytes = bytes("health/pairing id", 16);
+        byte[] kp = bytes("health/pairing key", 32);
+        byte[] ne = bytes("health/extension nonce", 32);
+        byte[] na = bytes("health/app nonce", 32);
+        String pairingId = HEX.formatHex(pairingIdBytes);
+        ObjectNode health = JSON.createObjectNode();
+        health.put("instance", INSTANCE);
+        health.put("caller", CHROME);
+        health.put("pairingId", pairingId);
+        health.put("pairingKey", HEX.formatHex(kp));
+        health.put("extensionNonce", HEX.formatHex(ne));
+        health.put("appNonce", HEX.formatHex(na));
+        byte[] mac = new byte[SessionKeys.MAC_BYTES];
+        byte[] kenc = SessionKeys.derive(kp, ne, na, INSTANCE, CHROME, pairingId, mac);
+        health.put("sessionKey", HEX.formatHex(kenc));
+        ArrayNode steps = health.putArray("steps");
+        try (Replay replay = new Replay(); SessionCipher extension = new SessionCipher(kenc)) {
+            healthLogins(replay.fixture);
+            replay.fixture.healthReady();
+            clear(steps, replay, "pair.begin", List.of(codeBytes),
+                    "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}");
+            String code = String.valueOf(replay.fixture.service.uiState().pairing().code());
+            clear(steps, replay, "pair.confirm", List.of(pairingIdBytes, kp),
+                    "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}");
+            replay.fixture.advance(java.time.Duration.ofSeconds(31));
+            clear(steps, replay, "hello", List.of(na), "{\"type\":\"hello\",\"pairingId\":\""
+                    + pairingId + "\",\"instance\":\"" + INSTANCE + "\",\"nonce\":\""
+                    + Base64.getEncoder().encodeToString(ne) + "\"}").put("extensionRandom", HEX.formatHex(ne));
+            long s = 0;
+            String forum = "\"scheme\":\"https\",\"host\":\"forum.example\",\"port\":443";
+            byte[] list = sealedStep(steps, replay, extension, "candidates (forum.example)",
+                    List.of(bytes("health/ref 1", 16), bytes("health/ref 2", 16), bytes("health/ref 3", 16)), ++s,
+                    "{\"type\":\"candidates\"," + forum + "}");
+            String ref = null;
+            try {
+                for (JsonNode item : JSON.readTree(list).get("candidates")) {
+                    if (item.get("title").asText().equals("Forum")) {
+                        ref = item.get("ref").asText();
+                    }
+                }
+            } finally {
+                wipe(list);
+            }
+            assertNotNull(ref);
+            sealedStep(steps, replay, extension, "health.show", List.of(bytes("health/focus", 8)), ++s,
+                    "{\"type\":\"health.show\",\"ref\":\"" + ref + "\"," + forum + "}");
+            sealedStep(steps, replay, extension, "health.show (a field beyond the ref and origin)", List.of(), ++s,
+                    "{\"type\":\"health.show\",\"ref\":\"" + ref + "\"," + forum + ",\"entry\":\"Forum\"}");
+            sealedStep(steps, replay, extension, "health.show (a ref the app never gave)", List.of(), ++s,
+                    "{\"type\":\"health.show\",\"ref\":\"AAAAAAAAAAAAAAAAAAAAAA\"," + forum + "}");
+        } finally {
+            wipe(codeBytes, pairingIdBytes, kp, ne, na, mac, kenc);
+        }
+        return health;
+    }
+
+    // ------------------------------------------------------------------ cards and identities (concept 5.7)
+
+    /**
+     * The cards and the identity the forms connection adds to the fixture before its first step: a card, a protected
+     * card, and an identity with an address and a document number.
+     */
+    static void formEntries(BridgeFixture fixture) {
+        fixture.card("Visa private", "Ann Example", "4111 1111 1111 1111", "2029-03", "123", "9876", "Visa", false);
+        fixture.card("Corporate", "Ann Example", "5555 4444 3333 2222", "2030-01", "999", null, "Mastercard", true);
+        fixture.identity("Home", false, "id.name", "Ann Example", "id.email", "ann@example.org",
+                "id.address", "Hauptstrasse 1\n8001 Zürich\nSchweiz", "id.document", "X1234567");
+    }
+
+    /**
+     * A sixth connection for a payment and an address form: {@code items} lists the cards and the identity with
+     * display data only; {@code values} gives the parts asked for of a card and of the identity as secret frames whose
+     * value is a list of parts; a PIN is never a part ({@code BAD_REQUEST}); a protected card needs the master in the
+     * app ({@code REPROMPT}); no card for an {@code http} page ({@code NOT_SECURE}).
+     */
+    ObjectNode forms() throws Exception {
+        byte[] codeBytes = {0x01, 0x02, 0x03, 0x04};
+        byte[] pairingIdBytes = bytes("forms/pairing id", 16);
+        byte[] kp = bytes("forms/pairing key", 32);
+        byte[] ne = bytes("forms/extension nonce", 32);
+        byte[] na = bytes("forms/app nonce", 32);
+        String pairingId = HEX.formatHex(pairingIdBytes);
+        ObjectNode forms = JSON.createObjectNode();
+        forms.put("instance", INSTANCE);
+        forms.put("caller", CHROME);
+        forms.put("pairingId", pairingId);
+        forms.put("pairingKey", HEX.formatHex(kp));
+        forms.put("extensionNonce", HEX.formatHex(ne));
+        forms.put("appNonce", HEX.formatHex(na));
+        byte[] mac = new byte[SessionKeys.MAC_BYTES];
+        byte[] kenc = SessionKeys.derive(kp, ne, na, INSTANCE, CHROME, pairingId, mac);
+        forms.put("sessionKey", HEX.formatHex(kenc));
+        ArrayNode steps = forms.putArray("steps");
+        try (Replay replay = new Replay(); SessionCipher extension = new SessionCipher(kenc)) {
+            formEntries(replay.fixture);
+            clear(steps, replay, "pair.begin", List.of(codeBytes),
+                    "{\"type\":\"pair.begin\",\"browser\":\"Chrome\",\"label\":\"Chrome\"}");
+            String code = String.valueOf(replay.fixture.service.uiState().pairing().code());
+            clear(steps, replay, "pair.confirm", List.of(pairingIdBytes, kp),
+                    "{\"type\":\"pair.confirm\",\"code\":\"" + code + "\"}");
+            replay.fixture.advance(java.time.Duration.ofSeconds(31));
+            clear(steps, replay, "hello", List.of(na), "{\"type\":\"hello\",\"pairingId\":\""
+                    + pairingId + "\",\"instance\":\"" + INSTANCE + "\",\"nonce\":\""
+                    + Base64.getEncoder().encodeToString(ne) + "\"}").put("extensionRandom", HEX.formatHex(ne));
+            long s = 0;
+            String shop = "\"scheme\":\"https\",\"host\":\"shop.example\",\"port\":443";
+            byte[] list = sealedStep(steps, replay, extension, "items (shop.example)",
+                    List.of(bytes("forms/ref corporate", 16), bytes("forms/ref visa", 16), bytes("forms/ref home", 16)),
+                    ++s, "{\"type\":\"items\"," + shop + ",\"kinds\":[\"card\",\"identity\"]}");
+            String corporate;
+            String visa;
+            String home;
+            try {
+                JsonNode items = JSON.readTree(list);
+                corporate = items.get("cards").get(0).get("ref").asText();
+                visa = items.get("cards").get(1).get("ref").asText();
+                home = items.get("identities").get(0).get("ref").asText();
+            } finally {
+                wipe(list);
+            }
+            String cardValues = "{\"type\":\"values\",\"ref\":\"" + visa + "\"," + shop
+                    + ",\"parts\":[\"cc-number\",\"cc-exp-month\",\"cc-exp-year\",\"cc-csc\"]}";
+            wipe(sealedStep(steps, replay, extension, "values (card, before the click in the app)", List.of(), ++s,
+                    cardValues));
+            allowInApp(replay.fixture);
+            wipe(sealedStep(steps, replay, extension, "values (card: number, expiry, security code)", List.of(), ++s,
+                    cardValues));
+            ((ObjectNode) steps.get(steps.size() - 1)).put("appAction", "allow");
+            String identityValues = "{\"type\":\"values\",\"ref\":\"" + home + "\"," + shop
+                    + ",\"parts\":[\"given-name\",\"family-name\",\"postal-code\",\"address-level2\"]}";
+            wipe(sealedStep(steps, replay, extension, "values (identity, before the pairing may fill identities)",
+                    List.of(), ++s, identityValues));
+            allowInApp(replay.fixture);
+            wipe(sealedStep(steps, replay, extension, "values (identity: name and postal code)", List.of(), ++s,
+                    identityValues));
+            ((ObjectNode) steps.get(steps.size() - 1)).put("appAction", "allow");
+            wipe(sealedStep(steps, replay, extension, "values (a PIN is never a part)", List.of(), ++s,
+                    "{\"type\":\"values\",\"ref\":\"" + visa + "\"," + shop + ",\"parts\":[\"cc-pin\"]}"));
+            wipe(sealedStep(steps, replay, extension, "values (a protected card)", List.of(), ++s,
+                    "{\"type\":\"values\",\"ref\":\"" + corporate + "\"," + shop + ",\"parts\":[\"cc-number\"]}"));
+            wipe(sealedStep(steps, replay, extension, "items (a card for an http page)", List.of(), ++s,
+                    "{\"type\":\"items\",\"scheme\":\"http\",\"host\":\"shop.example\",\"port\":80,"
+                            + "\"kinds\":[\"card\"]}"));
+        } finally {
+            wipe(codeBytes, pairingIdBytes, kp, ne, na, mac, kenc);
+        }
+        return forms;
+    }
+
+    /**
+     * The user's click in the app on the request waiting there (the card's "Allow once", "Allow filling identities"),
+     * after it was shown for 2 seconds (also past the one secret a second).
+     */
+    static void allowInApp(BridgeFixture fixture) {
+        BridgeService.ConfirmationView request = fixture.service.uiState().confirmations().getFirst();
+        fixture.advance(java.time.Duration.ofSeconds(2));
+        assertEquals(BridgeService.Decision.DONE, fixture.service.allow(request.id()));
+    }
+
+    /** The forms exchange replays against the app: display data in the list, exactly the parts asked for. */
+    @Test
+    void theFormsExchangeReplaysAgainstTheApp() throws Exception {
+        JsonNode forms = vectors().get("forms");
+        assertEquals(List.of("pair.begin", "pair.confirm", "hello", "items (shop.example)",
+                "values (card, before the click in the app)", "values (card: number, expiry, security code)",
+                "values (identity, before the pairing may fill identities)", "values (identity: name and postal code)",
+                "values (a PIN is never a part)", "values (a protected card)", "items (a card for an http page)"),
+                names(forms.get("steps")));
+        try (Replay replay = new Replay()) {
+            formEntries(replay.fixture);
+            int i = 0;
+            for (JsonNode step : forms.get("steps")) {
+                if (i++ == 2) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(31));
+                }
+                if (step.path("appAction").asText("").equals("allow")) {
+                    allowInApp(replay.fixture);
+                }
+                assertEquals(step.get("answer").asText(), replay.send(appRandom(step), step.get("request").asText()),
+                        step.get("name").asText());
+            }
+        }
+        String list = forms.get("steps").get(3).get("answerText").asText();
+        for (String value : List.of("4111", "123", "9876", "Ann", "Hauptstrasse", "X1234567", "2029")) {
+            assertFalse(list.contains(value), value);
+        }
+        assertTrue(forms.get("steps").get(4).get("answerText").asText().contains("CONFIRM_IN_APP"));
+        assertTrue(forms.get("steps").get(6).get("answerText").asText().contains("NO_IDENTITIES"));
+        byte[] card = HEX.parseHex(forms.get("steps").get(5).get("answerPlaintext").asText());
+        assertEquals(0, card[0]);
+        String text = new String(card, UTF_8);
+        assertTrue(text.contains("4111111111111111") && text.contains("123"));
+        assertFalse(text.contains("9876") || text.contains("Ann"), "the PIN and the holder were not asked for");
+        byte[] identity = HEX.parseHex(forms.get("steps").get(7).get("answerPlaintext").asText());
+        String person = new String(identity, UTF_8);
+        assertTrue(person.contains("8001") && person.contains("Zürich"));
+        assertFalse(person.contains("Hauptstrasse") || person.contains("X1234567") || person.contains("ann@"));
+    }
+
+    /** The health exchange replays against the app: flags only, and the app opens its check at that login. */
+    @Test
+    void theHealthExchangeReplaysAgainstTheApp() throws Exception {
+        JsonNode health = vectors().get("health");
+        assertEquals(List.of("pair.begin", "pair.confirm", "hello", "candidates (forum.example)", "health.show",
+                "health.show (a field beyond the ref and origin)", "health.show (a ref the app never gave)"),
+                names(health.get("steps")));
+        try (Replay replay = new Replay()) {
+            healthLogins(replay.fixture);
+            replay.fixture.healthReady();
+            int i = 0;
+            for (JsonNode step : health.get("steps")) {
+                if (i++ == 2) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(31));
+                }
+                assertEquals(step.get("answer").asText(), replay.send(appRandom(step), step.get("request").asText()),
+                        step.get("name").asText());
+                String text = step.path("answerText").asText("");
+                for (String value : List.of("Summer2024!", "password1")) {
+                    assertFalse(text.contains(value), step.get("name").asText());
+                }
+            }
+            JsonNode list = JSON.readTree(health.get("steps").get(3).get("answerText").asText());
+            for (JsonNode item : list.get("candidates")) {
+                String expected = item.get("reprompt").asBoolean() ? "[]" : "[\"weak\",\"reused\"]";
+                assertEquals(expected, item.path("health").isMissingNode() ? "[]" : item.get("health").toString(),
+                        item.get("title").asText());
+            }
+            assertNotNull(replay.fixture.service.uiState().healthFocus(), "the app shows its check");
+        }
+    }
+
+    private static String copyRequest(String ref, String page, String what) {
+        return "{\"type\":\"copy\",\"ref\":\"" + ref + "\"," + page + ",\"what\":\"" + what + "\"}";
+    }
+
+    private static String firstRef(byte[] candidates) throws IOException {
+        try {
+            return JSON.readTree(candidates).get("candidates").get(0).get("ref").asText();
+        } finally {
+            wipe(candidates);
+        }
+    }
+
+    /** The copies exchange replays against the app, and the app copied each value, none of them in an answer. */
+    @Test
+    void theCopiesExchangeReplaysAgainstTheApp() throws Exception {
+        JsonNode copies = vectors().get("copies");
+        assertEquals(List.of("pair.begin", "pair.confirm", "hello", "candidates (github.com)", "copy (username)",
+                "copy (password)", "copy (a code of a login without one)", "copy (unknown what)",
+                "candidates (accounts.shop.example)", "copy (one-time code)", "copyTotp (the earlier form)",
+                "candidates (bank.example)", "copy (username of a protected login)",
+                "copy (password of a protected login)"), names(copies.get("steps")));
+        try (Replay replay = new Replay()) {
+            int i = 0;
+            for (JsonNode step : copies.get("steps")) {
+                if (i++ == 2) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(31));
+                }
+                if (step.path("appAction").asText("").equals("advance2s")) {
+                    replay.fixture.advance(java.time.Duration.ofSeconds(2));
+                }
+                String answer = replay.send(appRandom(step), step.get("request").asText());
+                assertEquals(step.get("answer").asText(), answer, step.get("name").asText());
+                String text = step.path("answerText").asText("");
+                for (String value : List.of("github-password", "bank-password")) {
+                    assertFalse(text.contains(value), step.get("name").asText());
+                }
+            }
+            List<String> copied = replay.fixture.hooks.copied;
+            assertEquals(5, copied.size());
+            assertEquals(List.of("octo", "github-password"), copied.subList(0, 2));
+            assertEquals("jane", copied.get(4));
+            assertTrue(copied.get(2).matches("\\d{6}"));
+            for (JsonNode step : copies.get("steps")) {
+                if (step.get("name").asText().startsWith("copy")) {
+                    assertFalse(step.path("answerText").asText("").contains(copied.get(2)), "never the code");
+                }
+            }
         }
     }
 

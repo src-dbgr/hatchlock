@@ -177,8 +177,8 @@ class BridgeBudgetTest {
     void releasedSecretsAppearAsNoticesUntilSeenAlsoAcrossALock() {
         password();
         secondLater();
-        String bankRef = extension.firstRef("shop.example");
-        extension.copyTotp(bankRef, "shop.example");
+        String bankRef = extension.firstRef("accounts.shop.example");
+        extension.copyTotp(bankRef, "accounts.shop.example");
         assertEquals(1, fixture.hooks.copied.size());
         assertTrue(fixture.hooks.copied.getFirst().matches("\\d{6}"), "the app copies the code itself");
         BridgeService.UiState state = fixture.service.uiState();

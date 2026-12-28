@@ -151,6 +151,31 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private final Map<UUID, StoredEntry> entries = new HashMap<>();
     /** while unlocked: the logins by host for the browser bridge, built on first use; null after any change of entries */
     private HostIndex hostIndex;
+    /**
+     * while unlocked: the bridge's last ready flags of the password report (only logins with one, and when each
+     * password was set), built on the health thread after the unlock and every change, or by the user's check;
+     * null before the first. Flags only: no password, hash or strength of one is kept.
+     */
+    private volatile HealthSnapshot health;
+    /** while unlocked: entries changed since the ready flags (none for them until the next pass) */
+    private final Set<UUID> healthStale = new HashSet<>();
+    /** while unlocked: a pass is due */
+    private boolean healthPending;
+    /** while unlocked: the last pass had no room (budget or heap) */
+    private boolean healthUnavailable;
+    /** while unlocked: logins whose password the bridge set since the user's last check (never flagged or a partner) */
+    private final Set<UUID> bridgeWritten = new HashSet<>();
+    /** where the passes run; tests run them when they ask */
+    private java.util.concurrent.Executor healthExecutor = HEALTH_EXECUTOR;
+    /**
+     * while unlocked: the logins the user's last check with a Pwned Passwords file found, less those whose password
+     * changed (or that were removed) since; empty after every unlock
+     */
+    private final Set<UUID> breachedIds = new HashSet<>();
+    /** while unlocked: what the passes of {@link #bridgeHealth} may have allocated in this unlock, estimated */
+    private long healthSpent;
+    /** {@link #HEALTH_BUDGET_PER_UNLOCK}; tests make it smaller */
+    private long healthBudget = HEALTH_BUDGET_PER_UNLOCK;
     /** Unlock numbers of every vault of this process ({@link #unlockSerial}). */
     private static final java.util.concurrent.atomic.AtomicLong UNLOCKS = new java.util.concurrent.atomic.AtomicLong();
     /** the number of the current unlock; 0 while locked */
@@ -182,7 +207,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         /** a new code that replaces the current one */
         REGENERATE,
         /** the new code of the recover flow ({@link #finishRecovery}) */
-        RECOVER
+        RECOVER,
+        /** the new code of a re-key ({@link #rekey}) */
+        REKEY
     }
 
     /** the recovery code offered last and not committed yet (null if none), what it is for, its groups to confirm */
@@ -607,6 +634,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         state = null;
         entries.clear();
         hostIndex = null;
+        health = null;
+        healthStale.clear();
+        healthPending = false;
+        healthUnavailable = false;
+        bridgeWritten.clear();
+        breachedIds.clear();
+        healthSpent = 0;
         secretRecords.clear();
         keyringRecord = null;
         keyringIds.clear();
@@ -631,6 +665,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         this.manifest = loaded.manifest();
         this.entries.putAll(loaded.entries());
         this.hostIndex = null;
+        this.health = null;
+        this.healthStale.clear();
+        this.healthUnavailable = false;
+        this.bridgeWritten.clear();
+        this.breachedIds.clear();
+        this.healthSpent = 0;
+        scheduleHealth(); // the health thread waits for this unlock to finish (the vault's lock), then runs it
         this.secretRecords.putAll(loaded.secrets());
         this.keyringRecord = loaded.keyring();
         this.keyringIds.addAll(loaded.keyringIds());
@@ -664,7 +705,6 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             byte[] meta = openRecord(rk, slot.metaAad(), slot.meta(), "The meta record of a slot");
             try {
-                JsonValue.parse(meta, 1 + EntryV2Codec.MAX_EXT_DEPTH); // 8.1: unknown keys at most 32 deep
                 metas.put(slot.idHex(), SlotMeta.parse(meta));
             } catch (IllegalArgumentException e) {
                 throw new VaultCorruptedException("The meta record of a slot cannot be read", e);
@@ -1037,6 +1077,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (pendingCode != null) {
             pendingCode.close();
         }
+        wipe(pendingRekeyBinding);
+        wipe(pendingRekeyNonce);
+        pendingRekeyBinding = null;
+        pendingRekeyNonce = null;
         pendingCode = null;
         pendingPurpose = null;
     }
@@ -1216,6 +1260,543 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         });
     }
 
+    @Override
+    public synchronized List<SlotInfo> slotList() {
+        requireUnlocked();
+        List<SlotInfo> list = new ArrayList<>();
+        for (Slot slot : slots) {
+            list.add(SlotInfo.of(slot, slotMetas.get(slot.idHex())));
+        }
+        list.sort(SLOT_ORDER);
+        return List.copyOf(list);
+    }
+
+    /** Master, passkeys, recovery, devices, kinds of newer versions; within a kind the oldest first, then by id. */
+    private static final java.util.Comparator<SlotInfo> SLOT_ORDER = java.util.Comparator
+            .comparingInt((SlotInfo info) -> info.kindCode() == SlotKind.RECOVERY.code() ? SlotKind.PASSKEY.code() * 2 + 1
+                    : info.kindCode() * 2)
+            .thenComparing(SlotInfo::created, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+            .thenComparing(SlotInfo::id);
+
+    @Override
+    public synchronized SlotInfo removeDeviceSlot(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        Objects.requireNonNull(id, "id");
+        Slot slot = null;
+        for (Slot candidate : slots) {
+            if (candidate.idHex().equals(id.toLowerCase(java.util.Locale.ROOT))) {
+                slot = candidate;
+            }
+        }
+        if (slot == null) {
+            throw new RefusedException(Code.SLOT_NOT_FOUND, "The vault has no slot with this id (it may have been removed"
+                    + " meanwhile). Nothing was changed.");
+        }
+        SlotInfo info = SlotInfo.of(slot, slotMetas.get(slot.idHex()));
+        if (!info.removable()) {
+            // master and recovery slots have their own flows; a slot of a newer version is never dropped (F7 section 19)
+            throw new RefusedException(Code.SLOT_NOT_REMOVABLE, switch (info.kind()) {
+                case "master" -> "The master passphrase is not removed here: change it with a new master passphrase.";
+                case "recovery" -> "The recovery code is never removed, only replaced by a new one.";
+                case "passkey" -> "This version does not remove passkeys.";
+                default -> "This way to unlock the vault was added by a newer Hatchlock; this version keeps it as it is.";
+            } + " Nothing was changed.", Map.of("kind", info.newer() ? "newer" : info.kind()));
+        }
+        requireWritable();
+        verifyReEntryOnly(reEntry);
+        Change change = new Change();
+        change.removeSlot(slot);
+        change.commit(); // one transaction; the slot policy holds, as device slots count for no part of it
+        return info;
+    }
+
+    /** A re-entry for a change of the slot set: the master opens the master slot to the data key held. */
+    private void verifyReEntryOnly(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        switch (Objects.requireNonNull(reEntry, "reEntry")) {
+            case ReEntry.Master master -> verifyMaster(master.passphrase(), master.keyFile());
+        }
+    }
+
+    // ------------------------------------------------------------------ re-key (concept unlock-and-recovery, section 9)
+
+    /**
+     * The checks of a re-key that need no key derivation, in the order the API reports them: the vault unlocked
+     * and writable, a new master that is not the re-entry's, the passkey and device slots it would remove
+     * acknowledged, room in the keyring for the former data key.
+     */
+    private ReEntry.Master rekeyPreflight(ReEntry reEntry, Secret newMaster, boolean removeOtherSlots) {
+        requireUnlocked();
+        requireWritable();
+        Objects.requireNonNull(newMaster, "newMaster");
+        ReEntry.Master entry = switch (Objects.requireNonNull(reEntry, "reEntry")) {
+            case ReEntry.Master master -> master;
+        };
+        if (MasterPassphrase.same(entry.passphrase(), newMaster)) {
+            // a suspected leak may include the master (concept 9.2 step 3): a re-key always sets a new one
+            throw new SameMasterException("A re-key needs a new master passphrase: the one you typed is the current one.");
+        }
+        int passkeys = countSlots(SlotKind.PASSKEY);
+        int devices = countSlots(SlotKind.DEVICE);
+        if ((passkeys > 0 || devices > 0) && !removeOtherSlots) {
+            throw new RefusedException(Code.REKEY_REMOVES_SLOTS, "A re-key removes the " + passkeys + " passkey(s) and "
+                    + devices + " device(s) that open this vault; this version cannot keep them. Confirm that they"
+                    + " are removed (add them again afterwards).", Map.of("passkeys", passkeys, "devices", devices));
+        }
+        if (rekeyKeyringIds().size() > Keyring.MAX_KEYS) {
+            throw new RefusedException(Code.REKEY_KEYRING_FULL, "The vault cannot keep the key of the passwords from"
+                    + " before the re-key: its keyring is full (" + Keyring.MAX_KEYS + " keys). Finish the rotation of"
+                    + " the previous re-key (\"Forget passwords from before the re-key\"), or delete entries with tokens"
+                    + " made outside the vault, then re-key.", Map.of("max", Keyring.MAX_KEYS));
+        }
+        return entry;
+    }
+
+    /**
+     * The {@code since} of a new rotation list: 1 ms after the latest of now, every entry's {@code created} (the trash
+     * included) and every check mark, so that every entry of the vault is on the list whatever the clocks of the
+     * devices that wrote it said (docs/vault-format-7.md 16).
+     */
+    private Instant rotationStart() {
+        Instant latest = Instant.now();
+        for (StoredEntry stored : entries.values()) {
+            Instant created = stored.v2().created();
+            Instant done = RotationDone.at(stored.v2());
+            if (created.isAfter(latest)) {
+                latest = created;
+            }
+            if (done != null && done.isAfter(latest)) {
+                latest = done;
+            }
+        }
+        return latest.plusMillis(1);
+    }
+
+    private int countSlots(SlotKind kind) {
+        int count = 0;
+        for (Slot slot : slots) {
+            if (slot.kind() == kind.code()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** Whether some token of some entry (current or previous) is the vault's own: then the former data key is needed. */
+    private boolean anyOwnToken() {
+        for (StoredEntry entry : entries.values()) {
+            for (Token token : tokensOf(entry.entry())) {
+                if (isOwn(token, metadata)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The keys the keyring holds after a re-key: those of imported tokens still needed, and the former data key. */
+    private Set<KeyId> rekeyKeyringIds() {
+        Set<KeyId> needed = new HashSet<>();
+        for (StoredEntry entry : entries.values()) {
+            needed.addAll(foreignKeys(entry, metadata));
+        }
+        if (anyOwnToken()) {
+            needed.add(KeyId.of(metadata.tokenSalt(), metadata.kdf()));
+        }
+        return needed;
+    }
+
+    @Override
+    public synchronized RecoveryCodeOffer offerRekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile,
+                                                     boolean removeOtherSlots)
+            throws WrongMasterException, WrongKeyFileException {
+        ReEntry.Master entry = rekeyPreflight(reEntry, newMaster, removeOtherSlots);
+        verifyMaster(entry.passphrase(), entry.keyFile());
+        RecoveryCodeOffer offer = offer(Purpose.REKEY, nextRecoverySequence(slots));
+        pendingRekeyNonce = randomBytes(32);
+        pendingRekeyBinding = rekeyBinding(pendingRekeyNonce, newMaster, newKeyFile, removeOtherSlots);
+        return offer;
+    }
+
+    /**
+     * What a re-key's code was offered for: SHA-512 over a random nonce of the offer, the new master (NFC, UTF-8), the
+     * new key file's id (or none), the consent and the numbers of passkey and device slots it removes. The re-key
+     * itself must bring the same, so that a code confirmed for one choice cannot commit another. The nonce keeps the
+     * digest from being a fixed function of the master; it lives only while the code is offered and is wiped with it.
+     */
+    private byte[] rekeyBinding(byte[] nonce, Secret newMaster, KeyFile newKeyFile, boolean removeOtherSlots) {
+        java.security.MessageDigest sha = Manifest.newSha512();
+        sha.update(nonce);
+        byte[] length = java.nio.ByteBuffer.allocate(4).putInt(newMaster.bytes().length).array();
+        sha.update(length);
+        sha.update(newMaster.bytes());
+        sha.update(newKeyFile == null ? new byte[] {0} : new byte[] {1});
+        if (newKeyFile != null) {
+            sha.update(newKeyFile.id());
+        }
+        sha.update(java.nio.ByteBuffer.allocate(9).put((byte) (removeOtherSlots ? 1 : 0))
+                .putInt(countSlots(SlotKind.PASSKEY)).putInt(countSlots(SlotKind.DEVICE)).array());
+        return sha.digest();
+    }
+
+    /** The binding of the offered re-key code (see {@link #rekeyBinding}) and its nonce; null when none is offered. */
+    private byte[] pendingRekeyBinding;
+    private byte[] pendingRekeyNonce;
+
+    @Override
+    public synchronized RekeyOutcome rekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile,
+                                           boolean removeOtherSlots, RecoveryConfirmation confirmation)
+            throws WrongMasterException, WrongKeyFileException {
+        ReEntry.Master entry = rekeyPreflight(reEntry, newMaster, removeOtherSlots);
+        RecoveryCode code = confirmedCode(confirmation, Purpose.REKEY); // the typed groups; before any Argon2id run
+        if (pendingRekeyBinding == null || !MessageDigest.isEqual(pendingRekeyBinding,
+                rekeyBinding(pendingRekeyNonce, newMaster, newKeyFile, removeOtherSlots))) {
+            throw new RefusedException(Code.REKEY_OFFER_MISMATCH, "The re-key asks for another new master passphrase,"
+                    + " key file or removal of slots than the recovery code was offered for. Nothing was changed; start"
+                    + " the re-key again.");
+        }
+        // what a re-key allocates (DESIGN.md 9.20, measured): about 1.2 times the attachments, as SQLite hands out each
+        // chunk record in an array of its own, and about 4 KiB per other record; HeapCheck asks for 4 times this
+        HeapCheck.require(attachmentBytesUsed() / 2
+                + 2048L * (entries.size() + secretRecords.size() + tombstoneRecords.size() + attachmentRecords.size()));
+        verifyMaster(entry.passphrase(), entry.keyFile());
+        int removedPasskeys = countSlots(SlotKind.PASSKEY);
+        int removedDevices = countSlots(SlotKind.DEVICE);
+        long sequence = pendingSequence;
+        Instant since = rotationStart();
+        KdfParameters parameters = metadata.kdf();
+        byte[] tokenSalt = randomBytes(Token.SALT_LENGTH);
+        byte[] kekSalt = randomBytes(Token.SALT_LENGTH);
+        Secret newDk = null;
+        Secret newRk = null;
+        boolean done = false;
+        try (Secret kek = kdf.deriveKey(newMaster, kekSalt, parameters)) {
+            newDk = Secret.wrap(randomBytes(DATA_KEY_LENGTH));
+            newRk = recordKeyOf(newDk);
+            Slot masterSlot = newMasterSlot(kek, kekSalt, parameters, newKeyFile, newDk, newRk);
+            Slot recoverySlot = newRecoverySlot(code, parameters, sequence, newDk, newRk);
+            List<Slot> newSlots = List.of(masterSlot, recoverySlot);
+            SlotPolicy.check(newSlots);
+
+            // keyring: the keys of imported tokens still needed, and the former data key under the former token salt
+            Set<KeyId> keyIds = rekeyKeyringIds();
+            KeyId former = KeyId.of(metadata.tokenSalt(), metadata.kdf());
+            byte[] oldKeys = Keyring.open(recordKey, keyringRecord);
+            byte[] kept = null;
+            byte[] nextKeys = null;
+            byte[] sealedKeyring;
+            try {
+                kept = Keyring.retain(oldKeys, keyIds);
+                nextKeys = keyIds.contains(former) ? Keyring.append(kept, former, dataKey) : kept.clone();
+                sealedKeyring = Keyring.seal(newRk, nextKeys, random);
+            } finally {
+                wipe(oldKeys);
+                wipe(kept);
+                wipe(nextKeys);
+            }
+
+            VaultState nextState = state.withRotation(since);
+            byte[] sealedState = RecordCipher.seal(newRk, VaultState.AAD, nextState.encode(), random);
+
+            Map<String, byte[]> secretAads = new HashMap<>();
+            Map<String, byte[]> headerAads = new HashMap<>();
+            for (StoredEntry stored : entries.values()) {
+                for (UUID secret : stored.allSecrets()) {
+                    secretAads.put(secret.toString(), secretAad(stored.id(), secret));
+                }
+                for (UUID attachment : stored.v2().attachments()) {
+                    headerAads.put(attachment.toString(), AttachmentHeader.aad(stored.id(), attachment.toString()));
+                }
+            }
+            List<byte[]> removedSlots = new ArrayList<>();
+            slots.forEach(slot -> removedSlots.add(slot.id()));
+            Resealing resealing = new Resealing(recordKey, newRk, secretAads, headerAads);
+            long generation = manifest.generation() + 1;
+            byte[] headerDigest = Manifest.tokenHeaderDigest(tokenSalt, parameters);
+            Manifest[] committed = new Manifest[1];
+            byte[][] sealedManifests = new byte[1][];
+            VaultRepository.Resealed[] rows = new VaultRepository.Resealed[1];
+            Secret sealingKey = newRk;
+            java.util.concurrent.atomic.AtomicBoolean written = new java.util.concurrent.atomic.AtomicBoolean();
+            try {
+                repository.rekey(manifestRecord, tokenSalt, removedSlots, newSlots, sealedKeyring,
+                        sealedState, resealing, resealed -> {
+                            rows[0] = resealed;
+                            committed[0] = Manifest.of7(generation, headerDigest, sealedKeyring, sealedState, newSlots,
+                                    resealed.entries(), resealed.secrets(), resealed.tombstones(), resealed.attachments(),
+                                    resealed.chunkIds());
+                            sealedManifests[0] = sealManifest(sealingKey, committed[0]);
+                            return sealedManifests[0];
+                        }, written);
+            } catch (RuntimeException | Error e) {
+                if (!written.get()) {
+                    // rolled back: nothing of the re-key is in the file, and the code shown was never stored
+                    discardPendingCode();
+                    if (e instanceof Error error) {
+                        throw error;
+                    }
+                    String cause = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                    throw new RecoveryCodeNotSavedException("The re-key could not be completed (" + cause + "). Nothing"
+                            + " was changed: the vault keeps its data key, master passphrase and recovery code. The new"
+                            + " recovery code shown opens nothing: destroy the sheet you just wrote.", e);
+                }
+                // committed, and only closing the connection failed: the file is re-keyed, so the memory follows
+            } finally {
+                resealing.close();
+            }
+            byte[] sealedManifest = sealedManifests[0];
+
+            // committed: the memory state follows, under the new keys
+            Map<String, SlotMeta> metas = new HashMap<>();
+            try {
+                for (Slot slot : newSlots) {
+                    metas.put(slot.idHex(), SlotMeta.parse(openRecord(newRk, slot.metaAad(), slot.meta(), "The slot meta")));
+                }
+            } catch (RuntimeException e) {
+                // never "nothing changed" here: the file is re-keyed; lock, so that the next unlock reads it as it is
+                discardPendingCode();
+                lockVault();
+                throw new VaultStorageException("The vault was re-keyed, but Hatchlock could not continue with it ("
+                        + e.getMessage() + "). Unlock it with the new master passphrase; the recovery code you confirmed"
+                        + " is valid.", e);
+            }
+            closeAll(dataKey, recordKey);
+            dataKey = newDk;
+            recordKey = newRk;
+            done = true;
+            metadata = Metadata.format7(tokenSalt, parameters, metadata.created(), newSlots);
+            slots.clear();
+            slots.addAll(newSlots);
+            slotMetas.clear();
+            slotMetas.putAll(metas);
+            keyringRecord = sealedKeyring;
+            keyringIds.clear();
+            keyringIds.addAll(keyIds);
+            state = nextState;
+            stateRecord = sealedState;
+            secretRecords.clear();
+            rows[0].secrets().forEach((id, record) -> secretRecords.put(UUID.fromString(id), record));
+            tombstoneRecords.clear();
+            tombstoneRecords.putAll(rows[0].tombstones());
+            attachmentRecords.clear();
+            attachmentRecords.putAll(rows[0].attachments());
+            manifest = committed[0];
+            manifestRecord = sealedManifest;
+            repromptOpened = null;
+            // a new unlock number: the browser bridge ends every session opened under the former key (its pairings stay)
+            unlockSerial = UNLOCKS.incrementAndGet();
+            discardPendingCode();
+            int open = 0;
+            for (StoredEntry stored : entries.values()) {
+                open += RotationDone.open(stored.v2(), since) ? 1 : 0; // every entry, unless its clock was ahead
+            }
+            return new RekeyOutcome(since, open, removedPasskeys, removedDevices, sequence);
+        } finally {
+            if (!done) {
+                closeAll(newDk, newRk);
+            }
+        }
+    }
+
+    /**
+     * Opens each record of a re-key with the former record key and the aad of its place, and seals the same
+     * plaintext under the new one. Chunks go through one reused plaintext buffer and, for full chunks, one reused
+     * record array, so that 32 MiB of attachments cost about one array per chunk as SQLite hands it out.
+     */
+    private final class Resealing implements VaultRepository.Resealer, AutoCloseable {
+        private final Secret oldKey;
+        private final Secret newKey;
+        private final Map<String, byte[]> secretAads;
+        private final Map<String, byte[]> headerAads;
+        private final byte[] chunkPlaintext = new byte[AttachmentHeader.CHUNK_SIZE];
+        private final byte[] fullChunk = new byte[RecordCipher.OVERHEAD + AttachmentHeader.CHUNK_SIZE];
+        private int chunks;
+
+        Resealing(Secret oldKey, Secret newKey, Map<String, byte[]> secretAads, Map<String, byte[]> headerAads) {
+            this.oldKey = oldKey;
+            this.newKey = newKey;
+            this.secretAads = secretAads;
+            this.headerAads = headerAads;
+        }
+
+        @Override
+        public byte[] reseal(String table, String id, byte[] record) {
+            if (table.equals("chunks")) {
+                return resealChunk(id, record);
+            }
+            byte[] aad = switch (table) {
+                case "entries" -> aad(UUID.fromString(id));
+                case "secrets" -> secretAads.get(id);
+                case "tombstones" -> Tombstone.aad(id);
+                case "attachments" -> headerAads.get(id);
+                default -> throw new IllegalArgumentException("Not a record table: " + table);
+            };
+            if (aad == null) {
+                throw new VaultCorruptedException("A record of " + table + " is not named by any entry");
+            }
+            byte[] plaintext = openRecord(oldKey, aad, record, "A record of " + table);
+            try {
+                return RecordCipher.seal(newKey, aad, plaintext, random);
+            } finally {
+                wipe(plaintext);
+            }
+        }
+
+        private byte[] resealChunk(String id, byte[] record) {
+            int colon = id.indexOf(':');
+            String attachmentId = colon < 0 ? id : id.substring(0, colon);
+            AttachmentHeader header = attachmentHeaders.get(attachmentId);
+            if (header == null || colon < 0) {
+                throw new VaultCorruptedException("A chunk belongs to no attachment");
+            }
+            int n = Integer.parseInt(id.substring(colon + 1), 16);
+            byte[] aad = AttachmentHeader.chunkAad(attachmentId, n, header.chunks());
+            int length;
+            try {
+                length = RecordCipher.openInto(oldKey, aad, record, chunkPlaintext, 0);
+            } catch (InvalidRecordException e) {
+                throw new AttachmentDamagedException(header.name(), e);
+            }
+            try {
+                byte[] out = length == AttachmentHeader.CHUNK_SIZE ? fullChunk : new byte[RecordCipher.OVERHEAD + length];
+                RecordCipher.sealInto(newKey, aad, chunkPlaintext, 0, length, random, out);
+                rekeyChunkHook.accept(++chunks);
+                return out;
+            } finally {
+                Arrays.fill(chunkPlaintext, 0, length, (byte) 0);
+            }
+        }
+
+        @Override
+        public void close() {
+            wipe(chunkPlaintext);
+        }
+    }
+
+    /** Tests only: called after each re-sealed chunk with their number so far (to abort or stop a re-key half-way). */
+    private java.util.function.IntConsumer rekeyChunkHook = n -> { };
+
+    synchronized void rekeyChunkHookForTest(java.util.function.IntConsumer hook) {
+        rekeyChunkHook = hook;
+    }
+
+    /** Tests only: a copy of the data key, to show that the former one opens nothing of the file after a re-key. */
+    synchronized byte[] dataKeyForTest() {
+        requireUnlocked();
+        return dataKey.bytes().clone();
+    }
+
+    @Override
+    public synchronized Optional<RotationList> rotation() {
+        if (state() != State.UNLOCKED) {
+            return Optional.empty();
+        }
+        return state.rotation().map(rotation -> new RotationList(rotation.since(), rotationItems(rotation.since(), state)));
+    }
+
+    @Override
+    public synchronized Optional<RotationList.Summary> rotationSummary() {
+        if (state() != State.UNLOCKED) {
+            return Optional.empty();
+        }
+        return state.rotation().map(rotation -> {
+            int open = 0;
+            for (StoredEntry stored : entries.values()) {
+                if (RotationDone.open(stored.v2(), rotation.since())
+                        || rotation.listed().contains(stored.id().toString()) && RotationDone.at(stored.v2()) == null) {
+                    open++;
+                }
+            }
+            return new RotationList.Summary(rotation.since(), open);
+        });
+    }
+
+    /** The open entries of a re-key made at {@code since}, sorted by title (case-insensitive), then username. */
+    private List<RotationList.Item> rotationItems(Instant since, VaultState in) {
+        Set<String> listed = in.rotation().map(VaultState.Rotation::listed).orElse(Set.of());
+        List<RotationList.Item> items = new ArrayList<>();
+        for (StoredEntry stored : entries.values()) {
+            EntryV2 v2 = stored.v2();
+            if (!RotationDone.open(v2, since) && !(listed.contains(stored.id().toString()) && RotationDone.at(v2) == null)) {
+                continue;
+            }
+            Instant set = PasswordAge.setAt(v2);
+            items.add(new RotationList.Item(stored.id(), v2.kind(), v2.title(), v2.username(),
+                    v2.urls().isEmpty() ? "" : v2.urls().getFirst().url(), stored.hasPassword(), v2.token() != null,
+                    set != null && set.isAfter(since), v2.trashed() != null, v2.readOnly()));
+        }
+        items.sort(Comparator.comparing(RotationList.Item::title, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(RotationList.Item::username, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(item -> item.id().toString()));
+        return items;
+    }
+
+    private Instant rotationSince() {
+        return state.rotation().map(VaultState.Rotation::since).orElseThrow(() -> new RefusedException(Code.NO_ROTATION,
+                "There is no rotation list: the vault has not been re-keyed, or its list was closed."));
+    }
+
+    @Override
+    public synchronized void rotationDone(UUID id) {
+        requireUnlocked();
+        requireWritable();
+        Instant since = rotationSince();
+        StoredEntry entry = trashable(id); // any writable entry, in the trash too
+        if (!RotationDone.open(entry.v2(), since)) {
+            return; // checked off already, or made after the re-key
+        }
+        Instant now = Instant.now();
+        Instant at = now.isBefore(since) ? since : now; // a clock set back still marks it for this re-key
+        EntryV2 next = LoginView.revised(entry.v2(), RotationDone.marked(entry.v2(), at), now);
+        Change change = new Change();
+        change.updateEntry(LoginView.view(id, next));
+        change.commit();
+    }
+
+    @Override
+    public synchronized ForgetOutcome forgetBeforeRekey(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        requireWritable();
+        Instant since = rotationSince();
+        long open = rotationItems(since, state).stream().filter(item -> !item.readOnly()).count();
+        if (open > 0) {
+            throw new RefusedException(Code.ROTATION_OPEN, open + " entries are still on the rotation list: change"
+                    + " their passwords at the sites and check them off first.", Map.of("open", open));
+        }
+        // it removes passwords for good: a re-entry, like an export (nobody at an unattended screen can do it)
+        switch (Objects.requireNonNull(reEntry, "reEntry")) {
+            case ReEntry.Master master -> verifyMaster(master.passphrase(), master.keyFile());
+        }
+        Change change = new Change();
+        int removed = 0;
+        int stillOld = 0;
+        for (StoredEntry stored : List.copyOf(entries.values())) {
+            EntryV2 v2 = stored.v2();
+            if (v2.readOnly() || v2.created().isAfter(since)) {
+                continue;
+            }
+            Instant set = PasswordAge.setAt(v2);
+            if (stored.hasPassword() && (set == null || !set.isAfter(since))) {
+                stillOld++;
+            }
+            EntryV2 cleared = RotationDone.without(v2);
+            if (!v2.history().isEmpty()) {
+                for (EntryV2.PasswordRef previous : v2.history()) {
+                    if (previous.secret() != null) {
+                        change.deleteSecret(previous.secret());
+                    }
+                }
+                removed += v2.history().size();
+                cleared = LoginView.withHistory(cleared, List.of());
+            }
+            if (cleared != v2) {
+                change.updateEntry(LoginView.view(stored.id(), LoginView.revised(v2, cleared, Instant.now())));
+            }
+        }
+        change.setState(state.withoutRotation());
+        change.commit(); // the keyring keeps only the keys some token still needs (Change.pruneKeyring)
+        return new ForgetOutcome(removed, stillOld, keyringIds.size());
+    }
+
     // ------------------------------------------------------------------ entries
 
     @Override
@@ -1298,6 +1879,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     @Override
     public synchronized Password bridgeCode(UUID id, boolean granted, Instant at) {
+        return bridgeTotp(id, granted, at).digits();
+    }
+
+    @Override
+    public synchronized BridgeCode bridgeTotp(UUID id, boolean granted, Instant at) {
         requireUnlocked();
         Objects.requireNonNull(at, "at");
         StoredEntry entry = existing(id);
@@ -1308,12 +1894,113 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireBridgeGrant(entry, granted);
         byte[] uri = openTotp(id, field);
         try (app.hatchlock.otp.OtpUri.Parameters parameters = app.hatchlock.otp.OtpUri.read(uri)) {
-            return new Password(app.hatchlock.otp.Totp.digits(parameters, at.getEpochSecond()));
+            return new BridgeCode(new Password(app.hatchlock.otp.Totp.digits(parameters, at.getEpochSecond())),
+                    parameters.period());
         } catch (app.hatchlock.otp.InvalidOtpException e) {
             throw otpFailed(field, e);
         } finally {
             wipe(uri);
         }
+    }
+
+    /** The order of {@link #bridgeItems}: favourites first, then by title ignoring case, then by id. */
+    private static final java.util.Comparator<StoredEntry> BRIDGE_ITEM_ORDER = java.util.Comparator
+            .comparing((StoredEntry entry) -> !entry.v2().favorite())
+            .thenComparing(entry -> entry.v2().title(), String.CASE_INSENSITIVE_ORDER)
+            .thenComparing(StoredEntry::id);
+    /** A card number hint as lists show it: four ASCII digits. */
+    private static final java.util.regex.Pattern LAST4 = java.util.regex.Pattern.compile("[0-9]{4}");
+
+    @Override
+    public synchronized List<BridgeItem> bridgeItems(String kind, int limit) {
+        requireUnlocked();
+        requireBridgeKind(kind);
+        // the entries of the kind are filtered and ordered first; only the ones returned are built
+        List<StoredEntry> found = new ArrayList<>();
+        for (StoredEntry entry : entries.values()) {
+            if (!inTrash(entry) && entry.v2().kind().equals(kind)) {
+                found.add(entry);
+            }
+        }
+        found.sort(BRIDGE_ITEM_ORDER);
+        List<BridgeItem> items = new ArrayList<>(Math.min(found.size(), Math.max(limit, 0)));
+        for (StoredEntry entry : found.subList(0, Math.min(found.size(), Math.max(limit, 0)))) {
+            items.add(bridgeItemOf(entry));
+        }
+        return List.copyOf(items);
+    }
+
+    @Override
+    public synchronized BridgeItem bridgeItem(UUID id, String kind) {
+        requireUnlocked();
+        return bridgeItemOf(bridgeEntry(id, kind));
+    }
+
+    @Override
+    public synchronized BridgeFields bridgeFields(UUID id, String kind, java.util.Set<String> roles, boolean granted) {
+        requireUnlocked();
+        StoredEntry entry = bridgeEntry(id, kind);
+        requireBridgeGrant(entry, granted);
+        java.util.LinkedHashMap<String, char[]> values = new java.util.LinkedHashMap<>();
+        try {
+            for (EntryV2.Field field : entry.v2().fields()) {
+                String role = field.role();
+                if (!roles.contains(role) || values.containsKey(role)) {
+                    continue; // the first field of each role, as the app shows it
+                }
+                switch (field.kind()) {
+                    case EntryV2.Field.TEXT, EntryV2.Field.DATE -> {
+                        if (field.value() != null) {
+                            values.put(role, field.value().toCharArray());
+                        }
+                    }
+                    case EntryV2.Field.HIDDEN -> values.put(role, openHidden(id, field));
+                    default -> {
+                        // a one-time code or a field of a later kind is never a value of a form
+                    }
+                }
+            }
+            return new BridgeFields(values);
+        } catch (RuntimeException e) {
+            values.values().forEach(v -> Arrays.fill(v, '\0'));
+            throw e;
+        }
+    }
+
+    private static void requireBridgeKind(String kind) {
+        if (!EntryV2.CARD.equals(kind) && !EntryV2.IDENTITY.equals(kind)) {
+            throw new IllegalArgumentException("Only cards and identities are items of the bridge");
+        }
+    }
+
+    /** A card or an identity outside the trash, of exactly this kind. */
+    private StoredEntry bridgeEntry(UUID id, String kind) {
+        requireBridgeKind(kind);
+        StoredEntry entry = existing(id);
+        if (inTrash(entry) || !entry.v2().kind().equals(kind)) {
+            throw new NoSuchElementException("No " + kind + " with id " + id);
+        }
+        return entry;
+    }
+
+    private static BridgeItem bridgeItemOf(StoredEntry entry) {
+        EntryV2 v2 = entry.v2();
+        String brand = "";
+        String last4 = "";
+        if (v2.kind().equals(EntryV2.CARD)) {
+            for (EntryV2.Field field : v2.fields()) {
+                if (brand.isEmpty() && field.role().equals("card.brand") && field.kind().equals(EntryV2.Field.TEXT)
+                        && field.value() != null) {
+                    String trimmed = field.value().strip();
+                    brand = trimmed.length() <= BridgeItem.MAX_BRAND ? trimmed : "";
+                }
+                if (last4.isEmpty() && field.role().equals("card.number") && field.kind().equals(EntryV2.Field.HIDDEN)
+                        && field.hint() != null && LAST4.matcher(field.hint()).matches()) {
+                    last4 = field.hint(); // what the app's lists show; empty while the vault's hint is off
+                }
+            }
+        }
+        return new BridgeItem(entry.id(), v2.kind(), v2.title(), brand, last4, v2.reprompt(), v2.favorite());
     }
 
     /** The first one-time code field of an entry, or null. */
@@ -1712,15 +2399,22 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         StoredEntry entry = existing(id);
         EntryV2 v2 = entry.v2();
-        if (entry.hasPassword() || v2.fields().stream().anyMatch(field -> field.secret() != null || field.secrets() != null)) {
+        if (entry.hasPassword() || v2.fields().stream().anyMatch(field -> field.knownKind() && field.secret() != null)) {
             requireReprompt(entry, "its password and hidden values are exported");
         }
         List<Password> opened = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
+        List<String> newer = new ArrayList<>();
         boolean done = false;
         try {
             List<EntryExport.Field> fields = new ArrayList<>();
             for (EntryV2.Field field : v2.fields()) {
+                if (!field.knownKind()) {
+                    // a field kind of a later version: its value and secret records are defined there, not here
+                    // (docs/vault-format-7.md, 10 and 12.3), so nothing of them is opened or exported; it is named
+                    newer.add(field.label());
+                    continue;
+                }
                 List<Password> values = new ArrayList<>();
                 if (field.value() != null) {
                     values.add(new Password(field.value().toCharArray()));
@@ -1731,18 +2425,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                         values.add(value);
                     }
                 }
-                if (field.secrets() != null) { // a field of a later kind
-                    for (UUID secret : field.secrets()) {
-                        Password value = openForExport(id, secret, field.label(), skipped);
-                        if (value != null) {
-                            values.add(value);
-                        }
-                    }
-                }
                 opened.addAll(values);
                 values.forEach(value -> fields.add(new EntryExport.Field(field.label(), field.kind(), field.role(), value)));
             }
-            EntryExport export = new EntryExport(v2.kind(), entry.hasPassword(), fields, skipped);
+            EntryExport export = new EntryExport(v2.kind(), entry.hasPassword(), fields, skipped, newer);
             done = true;
             return export;
         } finally {
@@ -2119,9 +2805,23 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new CardNumberHintChange(enabled, changed, skipped);
     }
 
+    /**
+     * The user's own check (*Check passwords*, {@code hatch health}): the report, and the bridge's flags renewed from
+     * it. It also ends the bridge's silence about passwords set through the bridge ({@link #markBridgeWritten}): from
+     * now on they are flagged and compared like any other.
+     */
     @Override
     public synchronized PasswordHealth passwordHealth(app.hatchlock.health.BreachList breaches) {
         requireUnlocked();
+        bridgeWritten.clear();
+        return report(breaches, true);
+    }
+
+    /**
+     * The report; with {@code forBridge} also the bridge's flags, installed as the ready ones. {@code breaches} null:
+     * no file read; logins the user's last check with a file found are then listed as leaked "earlier".
+     */
+    private PasswordHealth report(app.hatchlock.health.BreachList breaches, boolean forBridge) {
         List<StoredEntry> all = new ArrayList<>(entries.values());
         all.sort(Comparator.comparing(StoredEntry::entry, ORDER));
         record Rated(StoredEntry entry, boolean generated, int bits, String sameAs, long breached) {
@@ -2196,21 +2896,186 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         // leaked first (the most often first), then weakest first; the sort is stable, so ties keep ORDER
         rated.sort(Comparator.comparingLong((Rated r) -> -r.breached()).thenComparingInt(Rated::bits));
         Instant oldBefore = Instant.now().minus(PasswordHealth.OLD_AFTER);
+        // the bridge's reuse counts only logins it may flag: a re-prompt login, another kind or a password the
+        // bridge set since the user's last check is never a partner, so a browser cannot test a password it saved
+        // against them
+        Map<String, Integer> bridgeCounts = new HashMap<>();
+        if (forBridge) {
+            for (Rated r : rated) {
+                if (bridgeFlaggable(r.entry())) {
+                    bridgeCounts.merge(r.sameAs(), 1, Integer::sum);
+                }
+            }
+        }
+        Map<UUID, Integer> masks = new HashMap<>();
+        Map<UUID, Long> setAts = new HashMap<>();
         for (Rated r : rated) {
             boolean weak = app.hatchlock.health.StrengthEstimate.weak(r.bits());
             int count = counts.get(r.sameAs());
             EntryV2 v2 = r.entry().v2();
             Instant setAt = PasswordAge.setAt(v2);
             boolean old = setAt != null && setAt.isBefore(oldBefore);
-            if (!weak && count == 1 && r.breached() == 0 && !old) {
+            if (forBridge && bridgeFlaggable(r.entry())) {
+                int mask = (weak ? HealthFlag.WEAK.bit() : 0)
+                        | (bridgeCounts.get(r.sameAs()) > 1 ? HealthFlag.REUSED.bit() : 0);
+                if (mask != 0) {
+                    masks.put(r.entry().id(), mask);
+                }
+                if (setAt != null) {
+                    setAts.put(r.entry().id(), setAt.toEpochMilli()); // old is decided at each lookup
+                }
+            }
+            boolean earlier = breaches == null && breachedIds.contains(r.entry().id());
+            if (!weak && count == 1 && r.breached() == 0 && !old && !earlier) {
                 continue;
             }
             int group = count == 1 ? 0 : groups.computeIfAbsent(r.sameAs(), g -> groups.size() + 1);
             EntryDraft draft = r.entry().entry().draft();
             issues.add(new PasswordHealth.Issue(r.entry().id(), draft.site(), draft.username(), r.generated(),
-                    r.bits(), weak, group, count, r.breached(), setAt, old));
+                    r.bits(), weak, group, count, r.breached(), setAt, old, earlier));
+        }
+        if (forBridge) {
+            health = new HealthSnapshot(masks, setAts);
+            healthStale.clear();
+            healthPending = false;
+            healthUnavailable = false;
+        }
+        if (breaches != null) {
+            breachedIds.clear();
+            issues.stream().filter(i -> i.breached() > 0).forEach(i -> breachedIds.add(i.id()));
         }
         return new PasswordHealth(rated.size(), issues, skipped, breaches != null, duplicates);
+    }
+
+    /** A login out of the trash without re-prompt whose password the bridge did not set since the user's check. */
+    private boolean bridgeFlaggable(StoredEntry entry) {
+        return entry.v2().kind().equals(EntryV2.LOGIN) && !entry.v2().reprompt() && !bridgeWritten.contains(entry.id());
+    }
+
+    /** The bridge's flags of one pass: WEAK and REUSED masks, and when each password was set (epoch ms). */
+    private record HealthSnapshot(Map<UUID, Integer> masks, Map<UUID, Long> setAt) {
+    }
+
+    /**
+     * What a pass may allocate per entry before its password, at most; and per character of a sealed password
+     * record, and per byte of the keyring for a token of another vault (opened once per such entry). Measured by
+     * {@code BridgeHealthTest} (about 5 KB per short password), with a margin.
+     */
+    static final long HEALTH_BYTES_PER_ENTRY = 6 * 1024;
+    static final long HEALTH_BYTES_PER_SECRET_BYTE = 16;
+    static final long HEALTH_BYTES_PER_KEYRING_BYTE = 8;
+    /**
+     * What the passes of the bridge may allocate together in one unlock: under the Epsilon GC nothing is freed, so
+     * the flags are computed again after a change only while this lasts (5 passes over 2 000 logins, none over
+     * 11 000 or more); then, until the next unlock, only the user's own check renews them.
+     */
+    static final long HEALTH_BUDGET_PER_UNLOCK = 64L * 1024 * 1024;
+
+    /** One thread for the passes of every vault of the process: off the request threads, one pass at a time. */
+    private static final java.util.concurrent.Executor HEALTH_EXECUTOR = java.util.concurrent.Executors
+            .newSingleThreadExecutor(task -> {
+                Thread thread = new Thread(task, "hatchlock-health");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    /** What one pass over the vault as it is now may allocate, by {@link #HEALTH_BYTES_PER_ENTRY} and its siblings. */
+    @Override
+    public synchronized long healthPassCost() {
+        long cost = HEALTH_BYTES_PER_ENTRY;
+        long keyring = keyringRecord == null ? 0 : keyringRecord.length;
+        for (StoredEntry entry : entries.values()) {
+            cost += HEALTH_BYTES_PER_ENTRY;
+            byte[] secret = entry.secret() == null ? null : secretRecords.get(entry.secret());
+            if (secret != null) {
+                cost += HEALTH_BYTES_PER_SECRET_BYTE * secret.length;
+            }
+            Token token = entry.entry().token();
+            if (token != null && metadata != null && !isOwn(token, metadata)) {
+                cost += HEALTH_BYTES_PER_KEYRING_BYTE * keyring;
+            }
+        }
+        return cost;
+    }
+
+    /** After an unlock or a change of entries: a pass on the health thread, never on a request's. */
+    private void scheduleHealth() {
+        healthPending = true;
+        try {
+            healthExecutor.execute(this::computePendingHealth);
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            // computed by the next schedule
+        }
+    }
+
+    /**
+     * The pending pass, if any, within the budget of the unlock and the heap check; without room the bridge says the
+     * flags are unavailable ({@link #bridgeHealthUnavailable}) until the user's own check or the next unlock.
+     */
+    synchronized void computePendingHealth() {
+        if (!healthPending || state() != State.UNLOCKED) {
+            return;
+        }
+        healthPending = false;
+        long cost = healthPassCost();
+        try {
+            if (healthSpent + cost > healthBudget) {
+                throw new HeapCheck.Refused();
+            }
+            HeapCheck.require(cost); // the room for one pass, as an upload checks
+        } catch (HeapCheck.Refused e) {
+            health = null;
+            healthUnavailable = true;
+            return;
+        }
+        healthSpent += cost;
+        report(null, true);
+    }
+
+    @Override
+    public synchronized int bridgeHealth(UUID id) {
+        requireUnlocked();
+        StoredEntry entry = entries.get(id);
+        if (entry == null || inTrash(entry) || bridgeWritten.contains(id)) {
+            return 0; // a password the bridge set is not flagged until the user's own check
+        }
+        int mask = breachedIds.contains(id) ? HealthFlag.BREACHED.bit() : 0;
+        HealthSnapshot ready = health;
+        if (ready == null || healthStale.contains(id)) {
+            return mask; // the last ready flags, or none: a lookup never waits for a pass
+        }
+        Long setAt = ready.setAt().get(id);
+        if (setAt != null && setAt < System.currentTimeMillis() - PasswordHealth.OLD_AFTER.toMillis()) {
+            mask |= HealthFlag.OLD.bit();
+        }
+        return mask | ready.masks().getOrDefault(id, 0);
+    }
+
+    @Override
+    public synchronized boolean bridgeHealthUnavailable() {
+        return healthUnavailable;
+    }
+
+    @Override
+    public synchronized void markBridgeWritten(UUID id) {
+        requireUnlocked();
+        bridgeWritten.add(id);
+        healthStale.add(id);
+        scheduleHealth(); // it is no longer a partner of the others' reuse
+    }
+
+    /** Whether two versions of an entry have the same password: the same secret record, or the same token. */
+    private static boolean samePassword(StoredEntry a, StoredEntry b) {
+        if (!Objects.equals(a.secret(), b.secret())) {
+            return false;
+        }
+        Token x = a.entry().token();
+        Token y = b.entry().token();
+        if (x == null || y == null) {
+            return x == y;
+        }
+        return Arrays.equals(x.seed(), y.seed()) && Arrays.equals(x.salt(), y.salt()) && x.policy().equals(y.policy())
+                && x.kdf().equals(y.kdf());
     }
 
     /**
@@ -2407,6 +3272,30 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         AttachmentHeader header = attachmentHeaders.get(key);
         HeapCheck.require(header.size());
         byte[] content = new byte[(int) header.size()];
+        readAttachment(key, header, content);
+        return content;
+    }
+
+    @Override
+    public synchronized int attachmentInto(UUID id, UUID attachmentId, byte[] buffer) {
+        requireUnlocked();
+        StoredEntry entry = existing(id);
+        String key = attachmentOf(entry, attachmentId);
+        requireReprompt(entry, "an attachment of it is saved");
+        AttachmentHeader header = attachmentHeaders.get(key);
+        if (header.size() > buffer.length) {
+            throw new IllegalArgumentException("The buffer is too short for the attachment");
+        }
+        readAttachment(key, header, buffer);
+        return (int) header.size();
+    }
+
+    /**
+     * Opens the chunks of an attachment into {@code content} (from 0, {@code header.size()} bytes) and checks them
+     * (14.4); on a failure the bytes are wiped and {@link AttachmentDamagedException} is thrown.
+     */
+    private void readAttachment(String key, AttachmentHeader header, byte[] content) {
+        int size = (int) header.size();
         boolean verified = false;
         try {
             int[] filled = {0};
@@ -2424,16 +3313,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     throw new VaultCorruptedException("Chunk " + n + " was modified or is damaged", e);
                 }
             });
-            if (filled[0] != content.length) {
+            if (filled[0] != size) {
                 throw new VaultCorruptedException("The chunks do not add up to the size", null);
             }
             // 14.4 step 2: the SHA-512 of the plaintext against the digest, in constant time
-            byte[] digest = Manifest.sha512(content);
-            if (!java.security.MessageDigest.isEqual(digest, java.util.HexFormat.of().parseHex(header.digest()))) {
+            java.security.MessageDigest sha512 = java.security.MessageDigest.getInstance("SHA-512");
+            sha512.update(content, 0, size);
+            if (!java.security.MessageDigest.isEqual(sha512.digest(), java.util.HexFormat.of().parseHex(header.digest()))) {
                 throw new VaultCorruptedException("The content does not match its digest", null);
             }
             verified = true;
-            return content;
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         } catch (VaultCorruptedException e) {
             throw new AttachmentDamagedException(header.name(), e);
         } finally {
@@ -2935,14 +3826,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         String insertAttachment(UUID entryId, String name, byte[] content) {
             String id = UUID.randomUUID().toString();
             int chunks = AttachmentHeader.chunksFor(content.length);
+            List<String> chunkIds = new ArrayList<>(chunks);
             for (int n = 0; n < chunks; n++) {
                 int from = n * AttachmentHeader.CHUNK_SIZE; // sealed in place: no plaintext copy per chunk
                 int length = Math.min(content.length - from, AttachmentHeader.CHUNK_SIZE);
                 String chunk = AttachmentHeader.chunkId(id, n);
                 write.insertedChunks.put(chunk, RecordCipher.seal(recordKey, AttachmentHeader.chunkAad(id, n, chunks),
                         content, from, length, random));
-                next = flushed().withChunk(chunk);
+                chunkIds.add(chunk);
             }
+            next = flushed().withChunks(chunkIds); // one copy of the set of chunk ids per attachment
             AttachmentHeader header = new AttachmentHeader(name, content.length, chunks,
                     java.util.HexFormat.of().formatHex(Manifest.sha512(content)), Instant.now(), JsonValue.Obj.EMPTY);
             byte[] record = RecordCipher.seal(recordKey, AttachmentHeader.aad(entryId, id), header.encode(), random);
@@ -3101,10 +3994,23 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             write.manifest = sealManifest(recordKey, committed);
             repository.apply(write);
             // the transaction is committed: now the memory state follows
+            if (!breachedIds.isEmpty()) {
+                // a leak found for a password says nothing about the next one: kept only while it is the same
+                removedEntries.forEach(breachedIds::remove);
+                putEntries.forEach((id, next) -> {
+                    StoredEntry before = entries.get(id);
+                    if (before == null || !samePassword(before, next)) {
+                        breachedIds.remove(id);
+                    }
+                });
+            }
             removedEntries.forEach(entries::remove);
             entries.putAll(putEntries);
             if (!removedEntries.isEmpty() || !putEntries.isEmpty()) {
                 hostIndex = null;
+                healthStale.addAll(removedEntries);
+                healthStale.addAll(putEntries.keySet());
+                scheduleHealth();
             }
             removedSecrets.forEach(secretRecords::remove);
             secretRecords.putAll(putSecrets);
@@ -3230,6 +4136,25 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         change.commit();
     }
 
+    /** Test hook: rewrites an entry as another writer might (its clock, its marks), without the writer rules. */
+    synchronized void rewriteEntryForTest(UUID id, java.util.function.UnaryOperator<EntryV2> change) {
+        requireUnlocked();
+        Change write = new Change();
+        write.putEntry(LoginView.view(id, change.apply(entries.get(id).v2())), write.write.updatedEntries);
+        write.commit();
+    }
+
+    /** Test hook: what the passes of {@link #bridgeHealth} may allocate per unlock. */
+    synchronized void healthBudgetForTest(long bytes) {
+        healthBudget = bytes;
+    }
+
+    /** Test hook: passes run only when the test asks ({@link #computePendingHealth}). */
+    synchronized void manualHealthForTest() {
+        healthExecutor = task -> {
+        };
+    }
+
     /** Test hook: when the entry's current password was set, as the report reads it. */
     synchronized Instant passwordSetForTest(UUID id) {
         requireUnlocked();
@@ -3293,6 +4218,29 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
         byte[] meta = RecordCipher.seal(recordKey, Slot.metaAad(id), new SlotMeta("test", Instant.now(), null).encode(), random);
         return new Slot(id, kind.code(), params, wrapped, meta);
+    }
+
+    /**
+     * Test hook: adds a slot whose meta record is this JSON as a native app (or a buggy writer) could write it, sealed
+     * under this vault's record key, through the ordinary write path with the slot policy.
+     */
+    synchronized Slot addSlotWithMetaForTest(byte[] id, SlotKind kind, byte[] params, byte[] wrapped, byte[] metaJson) {
+        requireUnlocked();
+        Slot slot = new Slot(id, kind.code(), params, wrapped, RecordCipher.seal(recordKey, Slot.metaAad(id), metaJson, random));
+        Change change = new Change();
+        change.addSlot(slot, SlotMeta.parse(metaJson));
+        change.commit();
+        return slot;
+    }
+
+    /** Test hook: as {@link #addSlotWithMetaForTest}, but the meta JSON is sealed as it is, past every reader rule. */
+    synchronized Slot addRawSlotWithMetaForTest(byte[] id, SlotKind kind, byte[] params, byte[] wrapped, byte[] metaJson) {
+        requireUnlocked();
+        Slot slot = new Slot(id, kind.code(), params, wrapped, RecordCipher.seal(recordKey, Slot.metaAad(id), metaJson, random));
+        Change change = new Change();
+        change.addSlot(slot, new SlotMeta("", null, null));
+        change.commit();
+        return slot;
     }
 
     /** Test hook: removes and adds slots in one transaction through the ordinary write path, with the slot policy. */

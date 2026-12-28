@@ -75,6 +75,11 @@ export const server: Translation<typeof source> = {
   "server.MASTER_REQUIRED": "Dieses Token wurde ausserhalb des Tresors erstellt; geben Sie das Master-Passwort ein, um es zu importieren.",
   "server.MASTER_RE_ENTRY_ONLY": "Diese Version bestätigt heikle Aktionen nur mit dem Master-Passwort.",
   "server.NO_MASTER": "Dieser Tresor wird mit einem Passkey entsperrt. Verwenden Sie die Hatchlock-Version, die Passkeys eingeführt hat, oder eine neuere, oder Ihren Wiederherstellungscode.",
+  "server.SLOT_NOT_FOUND": "Der Tresor hat dieses Gerät nicht mehr (es wurde vielleicht inzwischen entfernt). Nichts wurde geändert.",
+  "server.SLOT_NOT_REMOVABLE.master": "Das Master-Passwort wird hier nicht entfernt: Legen Sie stattdessen ein neues fest. Nichts wurde geändert.",
+  "server.SLOT_NOT_REMOVABLE.recovery": "Der Wiederherstellungscode wird nie entfernt, nur durch einen neuen ersetzt. Nichts wurde geändert.",
+  "server.SLOT_NOT_REMOVABLE.passkey": "Diese Version entfernt keine Passkeys. Nichts wurde geändert.",
+  "server.SLOT_NOT_REMOVABLE.newer": "Diesen Zugang zum Tresor hat eine neuere Hatchlock-Version hinzugefügt; diese Version lässt ihn unverändert. Nichts wurde geändert.",
   "server.SLOT_POLICY.unknownSlot": "Der Tresor lässt sich auf eine Art entsperren, die diese Version nicht kennt.",
   "server.SLOT_POLICY.tooMany": "Der Tresor hätte zu viele Zugänge derselben Art.",
   "server.SLOT_POLICY.noRecovery": "Der Tresor braucht einen Wiederherstellungscode und ein Master-Passwort.",
@@ -86,9 +91,9 @@ export const server: Translation<typeof source> = {
 
   // ---- Fehler: Wiederherstellungscode ----
   "server.RECOVERY_CODE_TYPO.LENGTH": "Ein Wiederherstellungscode hat 55 Zeichen (11 Gruppen zu 5); dieser hat {length}.",
-  "server.RECOVERY_CODE_TYPO.CHARACTER": "Ein Wiederherstellungscode enthält nur die Ziffern 0–9 und die Buchstaben A–Z ohne I, L, O und U.",
+  "server.RECOVERY_CODE_TYPO.CHARACTER": "Ein Wiederherstellungscode enthält nur die Ziffern 0–9 und die Buchstaben A–Z ausser U.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.group":
-    "Ein Wiederherstellungscode enthält nur die Ziffern 0–9 und die Buchstaben A–Z ohne I, L, O und U. Prüfen Sie Gruppe {group}.",
+    "Ein Wiederherstellungscode enthält nur die Ziffern 0–9 und die Buchstaben A–Z ausser U. Prüfen Sie Gruppe {group}.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.letterU": "U kommt in Wiederherstellungscodes nicht vor.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.letterU.group": "U kommt in Wiederherstellungscodes nicht vor. Prüfen Sie Gruppe {group}.",
   "server.RECOVERY_CODE_TYPO.CHECKSUM": "Dieser Wiederherstellungscode enthält einen Tippfehler. Prüfen Sie ihn Gruppe für Gruppe.",
@@ -192,6 +197,14 @@ export const server: Translation<typeof source> = {
   "server.INVALID_TOKEN.parameters": "Das Token hat Parameter, die diese Version nicht unterstützt.",
   "server.TOKEN_OWN_SALT": "Dieses Token kann nicht importiert werden: Sein Salt ist einer der eigenen Schlüssel des Tresors.",
   "server.NO_KEY_FOR_TOKEN": "Der Tresor hat keinen Schlüssel für dieses Token.",
+  "server.REKEY_OFFER_MISMATCH":
+    "Das Neuverschlüsseln verlangt ein anderes neues Master-Passwort, eine andere Schlüsseldatei oder ein anderes Entfernen von Zugängen als das, wofür der Wiederherstellungscode angeboten wurde. Nichts wurde geändert; beginnen Sie das Neuverschlüsseln von vorn.",
+  "server.NO_ROTATION": "Es gibt keine Rotationsliste: Der Tresor wurde nicht neu verschlüsselt, oder seine Liste wurde abgeschlossen.",
+  "server.REKEY_KEYRING_FULL":
+    "Der Tresor kann den Schlüssel der Passwörter von vor dem Neuverschlüsseln nicht aufbewahren: Sein Schlüsselbund ist voll ({max} Schlüssel). Schliessen Sie die Rotation des vorherigen Neuverschlüsselns ab («Passwörter von vor dem Neuverschlüsseln vergessen») oder löschen Sie Einträge mit Tokens, die ausserhalb des Tresors entstanden sind, und verschlüsseln Sie dann neu.",
+  "server.REKEY_REMOVES_SLOTS":
+    "Das Neuverschlüsseln entfernt die {passkeys} Passkey(s) und {devices} Gerät(e), die diesen Tresor öffnen; diese Version kann sie nicht behalten. Bestätigen Sie, dass sie entfernt werden (fügen Sie sie danach wieder hinzu).",
+  "server.ROTATION_OPEN": "{open} Einträge stehen noch auf der Rotationsliste: Ändern Sie zuerst ihre Passwörter auf den Websites und haken Sie sie ab.",
   "server.KEYRING_FULL":
     "Der Tresor kann die Schlüssel von höchstens {max} verschiedenen Tokens aufnehmen, die ausserhalb entstanden sind. Löschen Sie Einträge mit solchen Tokens, oder fügen Sie das Passwort mit einem neuen Token hinzu.",
   "server.TAG_EMPTY.tag": "Wählen Sie den Tag, den Sie umbenennen möchten.",
@@ -373,6 +386,12 @@ export const server: Translation<typeof source> = {
   "server.ITEM_ATTACHMENT_LEFT_OUT.tooLarge": "{where}: ein Anhang grösser als 1 MiB nicht importiert.",
   "server.ITEM_ATTACHMENT_LEFT_OUT.beyond": "{where}: ein Anhang über die 10 hinaus, die ein Eintrag haben darf, nicht importiert.",
   "server.ITEM_ATTACHMENT_LEFT_OUT.vaultFull": "{where}: ein Anhang über die 32 MiB hinaus, die ein Tresor fassen darf, nicht importiert.",
+  "server.ITEM_ATTACHMENT_LEFT_OUT.damaged":
+    "{where}: ein Anhang, dessen Inhalt nicht zu seiner Grösse oder seinem SHA-512 passt, nicht importiert (die Datei ist beschädigt oder wurde verändert).",
+  "server.ATTACHMENTS_WITHOUT_ITEM": {
+    one: "{count} Anhang ohne Eintrag in der Datei nicht importiert.",
+    other: "{count} Anhänge ohne Eintrag in der Datei nicht importiert.",
+  },
   "server.ITEM_ATTACHMENTS.protonPass": { one: "{where}: {count} Anhang nicht importiert.", other: "{where}: {count} Anhänge nicht importiert." },
   "server.ITEM_UNKNOWN_FIELD_TYPE": "{where}: ein benutzerdefiniertes Feld eines Typs, den diese Version nicht kennt, nicht importiert.",
   "server.ITEM_ATTACHMENTS": {
@@ -412,7 +431,15 @@ export const server: Translation<typeof source> = {
   "server.ITEM_NOTES_AS_BODY": "{where}: Die Notizen sind länger als {max} Zeichen, als geheimer Text der Notiz importiert.",
   "server.ITEM_NOTES_AS_FIELDS": "{where}: Die Notizen sind länger als {max} Zeichen, als verborgene Felder «Notes» importiert.",
 
-  // ---- Warnungen eines vollständigen Exports ----
+  // ---- Warnungen eines Exports ----
+  "server.EXPORT_FIELD_OF_NEWER_VERSION": {
+    one: "{title}: 1 Feld einer neueren Hatchlock-Version wird nicht exportiert ({labels}). Öffnen Sie den Tresor mit dieser Version, um es zu exportieren.",
+    other: "{title}: {count} Felder einer neueren Hatchlock-Version werden nicht exportiert ({labels}). Öffnen Sie den Tresor mit dieser Version, um sie zu exportieren.",
+  },
+  "server.EXPORT_MORE_WARNINGS": {
+    one: "1 weitere Warnung ({total} insgesamt); der Export auf der Kommandozeile (hatch export) zeigt alle.",
+    other: "{count} weitere Warnungen ({total} insgesamt); der Export auf der Kommandozeile (hatch export) zeigt alle.",
+  },
   "server.EXPORT_TOO_LARGE_TO_IMPORT":
     "Der Export hat {size} MiB, mehr als Hatchlock importiert ({max} MiB): Er kann nicht als eine Datei in Hatchlock importiert werden. Bewahren Sie eine Sicherung der Tresordatei auf, um ihn wiederherzustellen.",
   "server.EXPORT_TITLE_TOO_LONG": "{title}: Der Titel ist länger, als Bitwarden importiert.",
@@ -480,8 +507,79 @@ export const server: Translation<typeof source> = {
   "server.LOST_ATTACHMENT_FILES.tooLarge": "Anhänge grösser als 1 MiB",
   "server.LOST_ATTACHMENT_FILES.beyond": "Anhänge über 10 pro Eintrag hinaus",
   "server.LOST_ATTACHMENT_FILES.vaultFull": "Anhänge über die 32 MiB hinaus, die ein Tresor fassen darf",
+  "server.LOST_ATTACHMENT_FILES.damaged": "Anhänge, deren Inhalt nicht zu Grösse oder SHA-512 passt",
   "server.LOST_ATTACHMENTS.protonPass": "Anhänge (Proton Pass exportiert sie als eigene Dateien, nicht importiert)",
   "server.LOST_ALIASES": "Alias-Einstellungen (nur die Alias-Adresse wird übernommen; der Alias bleibt bei Proton)",
   "server.LOST_ANDROID_APPS": "Verknüpfte Android-Apps",
   "server.LOST_UNKNOWN_FIELD_TYPE": "Benutzerdefinierte Felder eines Typs, den diese Version nicht kennt",
+
+  // ---- die Browser-Verbindung (GET /api/browsers, /api/browsers/hosts) ----
+  "server.BRIDGE_NOT_STARTED": "Die Browser-Verbindung wurde noch nicht gestartet.",
+  "server.BRIDGE_PAIRINGS_FOLDER": "Die Browser-Verbindung ist aus: Der Ordner für Browser-Kopplungen kann nicht verwendet werden.",
+  "server.BRIDGE_INSTANCE_FOLDER": "Die Browser-Verbindung ist aus: Der Instanzordner kann nicht verwendet werden.",
+  "server.BRIDGE_START_INSTANCE_FOLDER":
+    "Die Browser-Verbindung konnte nicht starten: Der Instanzordner kann nicht verwendet werden.",
+  "server.BRIDGE_FOLDER_NOT_PRIVATE": "Die Browser-Verbindung ist aus: Der Ordner {folder} ist nicht privat.",
+  "server.BRIDGE_INSTANCE_FOLDER_NOT_PRIVATE":
+    "Die Browser-Verbindung ist aus: Der Ordner {folder} ist nicht privat (er ist ein Link, gehört einem anderen Benutzer, oder andere können ihn ändern). Die hatch-Befehle funktionieren.",
+  "server.BRIDGE_NO_RUNTIME_FOLDER":
+    "Die Browser-Verbindung ist aus: Der Pfad des Instanzordners ist für einen Socket zu lang, und es gibt keinen privaten Laufzeitordner.",
+  "server.BRIDGE_PATH_TOO_LONG": "Die Browser-Verbindung ist aus: Kein Ordner hat einen genügend kurzen Pfad für den Socket.",
+  "server.BRIDGE_FILE_NOT_WRITTEN": "Die Browser-Verbindung konnte nicht starten: Die Datei der Verbindung konnte nicht geschrieben werden.",
+  "server.BRIDGE_START_FAILED": "Die Browser-Verbindung konnte nicht starten ({exception}).",
+  "server.BRIDGE_SOCKET_LOST": "Die Browser-Verbindung wurde beendet: Der Socket der Verbindung konnte nicht erneut gebunden werden.",
+  "server.BRIDGE_STOPPED": "Die Browser-Verbindung wurde beendet.",
+  "server.HOSTS_NOT_PUBLISHED":
+    "Die Hatchlock-Browser-Erweiterung ist noch nicht veröffentlicht, deshalb registriert diese Version keinen Browser: Deren Erweiterungs-IDs sind noch Platzhalter, und eine Platzhalter-Add-on-ID könnte von einem fremden Add-on beansprucht werden.",
+  "server.HOSTS_NOT_PUBLISHED_DEVELOPMENT":
+    "Die Hatchlock-Browser-Erweiterung ist noch nicht veröffentlicht. Die entsprechend markierten Browser sind für deren Entwicklungsversion eingerichtet (hatch browser setup --dev); die normale Einrichtung registriert keinen Browser, bis die Erweiterung veröffentlicht ist, weil eine Platzhalter-Add-on-ID von einem fremden Add-on beansprucht werden könnte.",
+  "server.HOSTS_NOT_INSTALLED":
+    "Browser lassen sich nur aus einem installierten Hatchlock einrichten (dem Paket .dmg, .msi, .zip, .deb oder .tar.gz), nicht aus dem JAR oder einer Entwicklungsversion.",
+  "server.HOSTS_INSTALLATION_REFUSED.mac": "{cause} Verschieben Sie Hatchlock zuerst in «Programme», dann richten Sie die Browser erneut ein.",
+  "server.HOSTS_INSTALLATION_REFUSED.windows":
+    "{cause} Verschieben Sie Hatchlock nach %LOCALAPPDATA%\\Programs\\Hatchlock (oder installieren Sie es mit der .msi-Datei), dann richten Sie die Browser erneut ein.",
+  "server.HOSTS_INSTALLATION_REFUSED.linux":
+    "{cause} Installieren Sie das .deb-Paket oder entpacken Sie die .tar.gz-Datei nach ~/.local/opt/hatchlock, dann richten Sie die Browser erneut ein.",
+  "server.INSTALLATION_PATH.notAbsolute": "{path} ist kein absoluter Pfad.",
+  "server.INSTALLATION_PATH.notInApplications": "{path} liegt nicht in /Applications oder ~/Applications.",
+  "server.INSTALLATION_PATH.relayMissing": "{path} fehlt (das Relay).",
+  "server.INSTALLATION_PATH.cannotCheck": "{path} kann nicht geprüft werden.",
+  "server.INSTALLATION_PATH.notRealFolder": "{path} ist kein echter Ordner.",
+  "server.INSTALLATION_PATH.notRealFile": "{path} ist keine echte Datei.",
+  "server.INSTALLATION_PATH.missing": "{path} fehlt.",
+  "server.INSTALLATION_PATH.link": "{path} ist ein Link oder eine Verzeichnisverbindung.",
+  "server.INSTALLATION_PATH.tooManyFiles": "{path} enthält zu viele Dateien.",
+  "server.INSTALLATION_PATH.specialFile": "{path} ist eine Verzeichnisverbindung oder Spezialdatei.",
+  "server.INSTALLATION_PATH.linkLeaves": "{path} ist ein Link, der aus der Installation hinausführt.",
+  "server.INSTALLATION_PATH.owner": "{path} gehört {owner}.",
+  "server.INSTALLATION_PATH.everyoneWrites": "{path} ist für alle beschreibbar.",
+  "server.INSTALLATION_PATH.groupWrites": "{path} ist für die Gruppe {groupName} beschreibbar.",
+  "server.INSTALLATION_PATH.acl": "{path} hat eine Zugriffssteuerungsliste (setfacl), die anderen das Schreiben erlauben könnte.",
+  "server.INSTALLATION_PATH.othersRename": "Andere können den Inhalt von {path} umbenennen.",
+  "server.INSTALLATION_PATH.noSecurityInfo": "{path} hat keine Sicherheitsinformationen.",
+  "server.INSTALLATION_PATH.otherAccount": "{path} gehört einem anderen Konto.",
+  "server.INSTALLATION_PATH.othersChange": "Andere können {path} ändern.",
+  "server.INSTALLATION_PATH.othersReplace": "Andere können {path} umbenennen oder die Berechtigungen von {path} ändern.",
+  "server.INSTALLATION_PATH.othersRemove": "Andere können den Inhalt von {path} entfernen.",
+  "server.INSTALLATION_PATH.noAccessList": "Alle können {path} ändern (keine Zugriffsliste).",
+  "server.INSTALLATION_PATH.unknownAccessEntry": "{path} hat einen Zugriffseintrag, der nicht geprüft werden kann.",
+  "server.HOST_SET_UP": "{browser}: eingerichtet ({manifest})",
+  "server.HOST_SET_UP_DEVELOPMENT": "{browser}: eingerichtet für die Entwicklungsversion ({manifest})",
+  "server.HOST_NOT_SET_UP": "{browser}: nicht eingerichtet. {cause}",
+  "server.HOST_SETUP_FAILED": "{browser}: konnte nicht eingerichtet werden ({detail})",
+  "server.HOSTS_NO_BROWSER":
+    "Für diesen Benutzer wurde kein unterstützter Browser gefunden (Chrome, Edge, Brave, Chromium, Firefox). Starten Sie den Browser einmal, dann richten Sie ihn erneut ein.",
+  "server.HOST_REMOVED": "{browser}: entfernt",
+  "server.HOST_REMOVE_FAILED": "{browser}: konnte nicht entfernt werden ({detail})",
+  "server.HOSTS_NOTHING_REGISTERED": "Es war nichts registriert.",
+  "server.HOST_REMOVED_AT_START.unreadable": "Hatchlock hat seine Registrierung für {browser} entfernt: Das Manifest kann nicht gelesen werden.",
+  "server.HOST_REMOVED_AT_START.notRelay":
+    "Hatchlock hat seine Registrierung für {browser} entfernt: {relay} ist nicht das Relay einer Hatchlock-Installation.",
+  "server.HOST_REMOVED_AT_START.foreignManifest":
+    "Hatchlock hat seine Registrierung für {browser} entfernt: Das Manifest stammt nicht von Hatchlock (andere Erweiterungs-IDs oder andere Felder).",
+  "server.HOST_REMOVED_AT_START.placeholderIds":
+    "Hatchlock hat seine Registrierung für {browser} entfernt: Das Manifest erlaubt die Platzhalter-Erweiterungs-IDs.",
+  "server.HOST_REMOVED_AT_START.refused": "Hatchlock hat seine Registrierung für {browser} entfernt: {cause}",
+  "server.HOST_REMOVED_AT_START.checkFailed":
+    "Hatchlock hat seine Registrierung für {browser} entfernt oder es versucht: Die Registrierung konnte nicht geprüft oder entfernt werden ({detail}).",
 };

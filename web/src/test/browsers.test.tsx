@@ -160,6 +160,37 @@ describe("browser requests at the top of the vault", () => {
     expect(firefox.write).toBe(true);
   });
 
+  it("asks once whether a browser may fill identities, and Allow turns it on for that pairing", async () => {
+    const user = userEvent.setup();
+    const mock = installMock();
+    mock.server.bridge.demo();
+    mock.server.bridge.confirmations = [];
+    const firefox = mock.server.bridge.pairings[1]!;
+    expect(firefox.identities).toBe(false);
+    mock.server.bridge.confirm("identityScope", firefox, null, null, null, false);
+    renderApp();
+    const request = await screen.findByRole("region", { name: "Browser request" });
+    expect(request.textContent).toContain("asks to fill names, addresses and other details of your identities");
+    const allow = within(request).getByRole("button", { name: "Allow filling identities" });
+    await waitFor(() => expect((allow as HTMLButtonElement).disabled).toBe(false), { timeout: 2500 });
+    await user.click(allow);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Browser request" })).toBeNull());
+    expect(firefox.identities).toBe(true);
+  });
+
+  it("asks for a click on every card a browser fills, naming the card and the page", async () => {
+    const mock = installMock();
+    mock.server.bridge.demo();
+    mock.server.bridge.confirmations = [];
+    const c = mock.server.bridge.confirm("secret", mock.server.bridge.pairings[0]!, "Visa private", "shop.example", "card", false);
+    c.reason = "card";
+    renderApp();
+    const request = await screen.findByRole("region", { name: "Browser request" });
+    expect(request.textContent).toContain("asks for the card details of “Visa private” on shop.example.");
+    expect(request.textContent).toContain("Every card the browser fills needs your click here");
+    expect(within(request).getByRole("button", { name: "Allow once" })).toBeTruthy();
+  });
+
   it("asks to allow one more save beyond the write budget", async () => {
     const mock = installMock();
     mock.server.bridge.demo();
@@ -193,6 +224,16 @@ describe("browser requests at the top of the vault", () => {
     expect(second!.textContent).toContain("“Mail” already keeps 5 previous passwords; replacing its password drops the oldest one.");
   });
 
+  it("names what the app copied for a browser", async () => {
+    const mock = installMock({ bridge: "demo" });
+    mock.server.bridge.release(mock.server.bridge.pairings[1]!, "Mail", "mail.example", "copiedPassword");
+    mock.server.bridge.release(mock.server.bridge.pairings[1]!, "Mail", "mail.example", "copiedUsername");
+    renderApp();
+    const notices = await screen.findByRole("region", { name: "Sent to browsers" });
+    expect(notices.textContent).toContain("Firefox (“Firefox at home”) got the password (copied) of “Mail” on mail.example");
+    expect(notices.textContent).toContain("Firefox (“Firefox at home”) got the username (copied) of “Mail” on mail.example");
+  });
+
   it("shows saved and generated logins as notices of their own", async () => {
     const mock = installMock({ bridge: "demo" });
     mock.server.bridge.release(mock.server.bridge.pairings[0]!, "new.example", "new.example", "saved");
@@ -209,6 +250,114 @@ describe("browser requests at the top of the vault", () => {
     await screen.findByLabelText("Master passphrase");
     expect(screen.queryByRole("region", { name: "Sent to browsers" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Browser request" })).toBeNull();
+  });
+});
+
+describe("Search in Hatchlock: choosing a login for a browser's page", () => {
+  it("shows the page's origin, searches the vault's logins here, and sends only the one chosen, with its website", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    mock.server.bridge.askPick("https://new.example:8443");
+    renderApp();
+    await waitForVault();
+    const dialog = await screen.findByRole("dialog", { name: "Choose a login for the browser" });
+    expect(dialog.textContent).toContain("Chrome (“Work profile”) has no login for this page");
+    expect(dialog.querySelector(".pick-origin")?.textContent).toBe("https://new.example:8443");
+    const before = mock.calls.length;
+    await user.type(within(dialog).getByLabelText("Search logins"), "bank");
+    expect(mock.calls.slice(before).filter((c) => c.url.includes("/api/browsers"))).toEqual([]); // no query leaves the tab
+    const options = await within(dialog).findAllByRole("radio");
+    expect(options).toHaveLength(1);
+    await user.click(options[0]!);
+    await within(dialog).findByText("Saved websites of “Bank”: bank.example");
+    const website = within(dialog).getByRole("checkbox", { name: "Add this website to the entry" }) as HTMLInputElement;
+    expect(website.checked).toBe(false); // off for every page
+    await user.click(website);
+    // the page is none of the login's sites: a warning and a second, explicit yes
+    expect(within(dialog).getByRole("alert").textContent).toContain("Only add it if you are sure this site belongs to “Bank”.");
+    const use = within(dialog).getByRole("button", { name: "Use this login" });
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(use.getAttribute("aria-disabled")).toBe("true");
+    await user.click(within(dialog).getByRole("checkbox", { name: "Yes, new.example belongs to “Bank”" }));
+    await waitFor(() => expect(use.getAttribute("aria-disabled")).toBe("false"), { timeout: 2500 });
+    await user.click(use);
+    await waitFor(() => expect(toasts()).toContain("“Bank” can be filled on new.example now: open Hatchlock in the browser on that page again."));
+    const chosen = mock.calls.filter((c) => /\/api\/browsers\/picks\/[0-9a-f]{16}\/choose$/.test(c.url));
+    expect(chosen).toHaveLength(1);
+    expect(JSON.parse(text(chosen[0]!.body))).toEqual({ entry: mock.server.dir.current.idOf("Bank"), addWebsite: true, otherSite: true });
+    expect(mock.server.dir.current.getDetails(mock.server.dir.current.idOf("Bank")).urls).toContain("https://new.example:8443");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Choose a login for the browser" })).toBeNull());
+  });
+
+  it("leaves the website off for an http page and sends nothing when cancelled", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    mock.server.bridge.askPick("http://intranet.example");
+    renderApp();
+    const dialog = await screen.findByRole("dialog", { name: "Choose a login for the browser" });
+    expect(dialog.textContent).toContain("This page is not encrypted (http).");
+    expect((within(dialog).getByRole("checkbox", { name: "Add this website to the entry" }) as HTMLInputElement).checked).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Choose a login for the browser" })).toBeNull());
+    expect(mock.calls.filter((c) => /\/picks\/[0-9a-f]{16}\/cancel$/.test(c.url))).toHaveLength(1);
+    expect(mock.calls.filter((c) => /\/picks\/[0-9a-f]{16}\/choose$/.test(c.url))).toHaveLength(0);
+    expect(mock.server.bridge.chosen).toBeNull();
+  });
+
+  it("warns on a page that resembles a saved site and leaves the website off", async () => {
+    const mock = installMock({ bridge: "demo" });
+    mock.server.bridge.askPick("https://github-login.example", null, "github.com");
+    renderApp();
+    const dialog = await screen.findByRole("dialog", { name: "Choose a login for the browser" });
+    expect(dialog.textContent).toContain("This page resembles github.com");
+    expect((within(dialog).getByRole("checkbox", { name: "Add this website to the entry" }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("adds a website of the login's own site without a second yes, and sends only the login otherwise", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    mock.server.bridge.askPick("https://login.bank.example");
+    renderApp();
+    const dialog = await screen.findByRole("dialog", { name: "Choose a login for the browser" });
+    await user.type(within(dialog).getByLabelText("Search logins"), "bank");
+    await user.click((await within(dialog).findAllByRole("radio"))[0]!);
+    await within(dialog).findByText("Saved websites of “Bank”: bank.example");
+    await user.click(within(dialog).getByRole("checkbox", { name: "Add this website to the entry" }));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    const use = within(dialog).getByRole("button", { name: "Use this login" });
+    await waitFor(() => expect(use.getAttribute("aria-disabled")).toBe("false"), { timeout: 2500 });
+    await user.click(use);
+    await waitFor(() => expect(mock.server.bridge.chosen).toEqual({ origin: "https://login.bank.example", entry: mock.server.dir.current.idOf("Bank"), addWebsite: true }));
+  });
+
+  it("does not take the choice before the dialog was shown with the focus for a second", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    mock.server.bridge.askPick("https://new.example");
+    renderApp();
+    const dialog = await screen.findByRole("dialog", { name: "Choose a login for the browser" });
+    await user.click((await within(dialog).findAllByRole("radio"))[0]!);
+    const use = within(dialog).getByRole("button", { name: "Use this login" });
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(use.getAttribute("aria-disabled")).toBe("true");
+    await user.click(use);
+    expect(mock.calls.filter((c) => /\/picks\/[0-9a-f]{16}\/choose$/.test(c.url))).toHaveLength(0);
+  });
+
+  it("lists a choice and an added website in Browser activity", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    const pairing = mock.server.bridge.pairings[0]!;
+    const line = (what: string) => ({ id: what, time: new Date().toISOString(), browser: pairing.browser, label: pairing.label, entry: "Bank", host: "new.example", what });
+    mock.server.bridge.activity.unshift(line("picked"), line("websiteAdded"), line("pickCancelled"));
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Browsers" }));
+    const dialog = await screen.findByRole("dialog", { name: "Browsers" });
+    await within(dialog).findByText(/login chosen in Hatchlock for the page: “Bank” on new.example/);
+    expect(dialog.textContent).toContain("website added to the login: “Bank” on new.example");
+    expect(dialog.textContent).toContain("picker cancelled in the app on new.example");
   });
 });
 
@@ -247,6 +396,21 @@ describe("the Browsers dialog", () => {
     await user.click(firefox);
     await waitFor(() => expect(mock.server.bridge.pairings[1]!.write).toBe(true));
     const put = mock.calls.filter((c) => c.method === "PUT" && /\/api\/browsers\/pairings\/[0-9a-f]{32}\/write$/.test(c.url));
+    expect(JSON.parse(text(put[0]!.body))).toEqual({ enabled: true });
+  });
+
+  it("lets a pairing fill identities, off by default", async () => {
+    const user = userEvent.setup();
+    const mock = installMock({ bridge: "demo" });
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: "Browsers" }));
+    const dialog = await screen.findByRole("dialog", { name: "Browsers" });
+    const firefox = await within(dialog).findByRole("checkbox", { name: "Firefox at home (Firefox) may fill identities" });
+    expect((firefox as HTMLInputElement).checked).toBe(false);
+    await user.click(firefox);
+    await waitFor(() => expect(mock.server.bridge.pairings[1]!.identities).toBe(true));
+    const put = mock.calls.filter((c) => c.method === "PUT" && /\/api\/browsers\/pairings\/[0-9a-f]{32}\/identities$/.test(c.url));
     expect(JSON.parse(text(put[0]!.body))).toEqual({ enabled: true });
   });
 
@@ -313,7 +477,12 @@ describe("the Browsers dialog", () => {
   it("refuses to set up browsers when the installation is not private", async () => {
     const user = userEvent.setup();
     const mock = installMock();
-    mock.server.bridge.hostRefusal = "Others can change /Users/me/Downloads/Hatchlock.app (not in /Applications or ~/Applications). Move Hatchlock to Applications first, then set up again.";
+    mock.server.bridge.hostRefusal = {
+      reason: "HOSTS_INSTALLATION_REFUSED",
+      data: { os: "mac", cause: { reason: "INSTALLATION_PATH", path: "/Users/me/Downloads/Hatchlock.app", problem: "notInApplications" } },
+      message:
+        "/Users/me/Downloads/Hatchlock.app is not in /Applications or ~/Applications. Move Hatchlock to Applications first, then set up again.",
+    };
     renderApp();
     await waitForVault();
     await user.click(screen.getByRole("button", { name: "Browsers" }));

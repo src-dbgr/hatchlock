@@ -224,7 +224,7 @@ describe("complete export and JSON import", () => {
     const { mock, user, dialog } = await openExport();
     const downloads = captureDownloads();
     expect((within(dialog).getByLabelText(/Complete \(JSON, recommended\)/) as HTMLInputElement).checked).toBe(true);
-    expect(dialog.textContent).toMatch(/Attachments are not exported/);
+    expect(dialog.textContent).toMatch(/Attachments are in the encrypted complete export only/);
     await user.click(within(dialog).getByLabelText(/Unencrypted/));
     await user.type(within(dialog).getByLabelText(/Type the vault name/), "vault");
     await user.type(within(dialog).getByLabelText("Master passphrase"), SAMPLE_MASTER);

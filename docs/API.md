@@ -28,11 +28,15 @@ frontend (static files) and this JSON API under `/api`.
   Other requests get `403`.
 - **No CORS.** The server never sends CORS headers. `OPTIONS` returns `403`.
 - **Body limit.** Request bodies are limited to 64 KiB; larger bodies get
-  `413`. Only the import of a file accepts up to 16 MiB (`POST /api/import/csv`: 5 MiB of CSV or JSON,
-  16 MiB for Hatchlock's own complete export, a Proton Pass ZIP archive or a 1PUX file), and the import of an
-  encrypted file (`POST /api/import/encrypted`, alias `/api/import/age`) the larger of 5 MiB + 128 KiB
-  (an age file) and 5 MiB in base64 plus 64 KiB (a password-protected Bitwarden export), plus 4 KiB for
-  the frame; an age file within that limit whose content is larger than 5 MiB gets `400 AGE_TOO_LARGE`. The upload of an attachment
+  `413`. Only the import of a file accepts more (`POST /api/import/csv`: 5 MiB of CSV or JSON,
+  16 MiB for a Proton Pass ZIP archive or a 1PUX file, 64 MiB for Hatchlock's own complete export: 16 MiB of
+  entries and 48 MiB of attachments), and the import of an encrypted file (`POST /api/import/encrypted`, alias
+  `/api/import/age`) 64 MiB + 128 KiB (an age file of Hatchlock's complete export with attachments) plus 4 KiB
+  for the frame; an age file whose content is too large for what it holds gets `400 AGE_TOO_LARGE` or
+  `400 IMPORT_FILE_TOO_LARGE`. Before the body of `POST /api/import/csv` is read, the heap check refuses it with
+  `409 MEMORY_LOW` if the used heap plus four times its length would pass 80 %; `POST /api/import/encrypted` never
+  holds its body: it streams the file into a private temporary file and an age file is decrypted from there as a
+  stream (DESIGN.md 9.10). The upload of an attachment
   (`POST /api/entries/{id}/attachments`) accepts 1 MiB + 4 KiB (the file and its
   frame). Whenever the server answers
   without reading the whole request body (`413`, `415`, early `4xx`), it sends
@@ -187,10 +191,13 @@ code. The code is the `reason`:
 
 - of an error body, with the values the message names as further fields:
   `{"error": "This recovery code has a typo. Check group 3.", "reason": "RECOVERY_CODE_TYPO", "problem": "CHECKSUM", "group": 3}`;
-- of a warning of an import (`warningDetails` of `POST /api/import/csv`, next to the English `warnings`) or of a
-  complete export (the header `X-Export-Notices`, next to `X-Export-Warnings`): `{"reason", "data", "message"}`;
+- of a warning of an import (`warningDetails` of `POST /api/import/csv`, next to the English `warnings`) or of an
+  export (the header `X-Export-Notices`, next to `X-Export-Warnings`): `{"reason", "data", "message"}`;
 - of a line of `notImported` (`reason` and `data`, next to the English `what`);
-- of `readOnly` in `GET /api/state` (`reason` and `data`, next to the English `message`).
+- of `readOnly` in `GET /api/state` (`reason` and `data`, next to the English `message`);
+- of the status of the browser connection (`unavailableDetail` of `GET /api/browsers`; `refusalDetail`,
+  `changeDetails` and `noticeDetails` of `/api/browsers/hosts`, next to the English `unavailable`, `refusal`,
+  `changes` and `notice`): `{"reason", "data", "message"}`.
 
 Values are numbers, strings, lists or a nested code (`cause`: `{"reason", …data}`); never a secret, never a
 value of an import file (a title or a column header may be named). A field given as `what`, `problem`, … with
@@ -265,7 +272,7 @@ below are all the server sends (a test checks this list against the server and t
 | `MASTER_REQUIRED` | 400 |  | a token made outside this vault needs the master (`POST /api/entries/import`) |
 | `MASTER_RE_ENTRY_ONLY` | 400 |  | a re-entry of a kind this version does not take |
 | `MASTER_TOO_SHORT` | 400 | `min` | a new master passphrase is too short |
-| `MEMORY_LOW` | 409 |  | the heap check refused moving a file (see "Attachments", import) |
+| `MEMORY_LOW` | 409 |  | the heap check refused moving a file (see "Attachments", import, the complete export with attachments) |
 | `METHOD_NOT_ALLOWED` | 405 |  | method not allowed for this path |
 | `NEWER_SLOT` | 409 | `slot`: `master` · `recovery` | the slot was written by a newer version |
 | `NOTE_TOO_LARGE` | 400 | `max` (bytes) | the secret body of a note too long |
@@ -284,6 +291,7 @@ below are all the server sends (a test checks this list against the server and t
 | `NO_MASTER` | 409 |  | the vault has no master slot |
 | `NO_PASSWORD` | 409 |  | the entry has no password |
 | `NO_RECOVERY_CODE` | 409 |  | the vault has no recovery code yet |
+| `NO_ROTATION` | 409 |  | `GET /api/rotation`, a check-off or the forget step without an open rotation list (no re-key, or its list was closed) |
 | `NO_SUCH_PREVIOUS_PASSWORD` | 404 |  | no such previous password |
 | `NO_SUCH_VAULT` | 404 |  | the vault does not exist |
 | `NO_TRASH` | 409 |  | a vault of format 6 has no trash |
@@ -322,9 +330,15 @@ below are all the server sends (a test checks this list against the server and t
 | `RECOVERY_CODE_NOT_SAVED` | 500 |  | the commit failed; the code shown was never stored; the previous code stays valid |
 | `RECOVERY_CODE_TYPO` | 400 | `problem`: `LENGTH` (`length`) · `CHARACTER` (`letterU`: true for a U) · `CHECKSUM`; `group` (1 to 11) when the typo can be located | not a well-formed code, found before any key derivation |
 | `RECOVERY_CONFIRMATION_REQUIRED` | 400 |  | the two groups are missing |
+| `REKEY_KEYRING_FULL` | 409 | `max` | a re-key would need one key more in the keyring than it holds: finish the rotation of the previous re-key ("forget") or delete entries with foreign tokens first |
+| `REKEY_OFFER_MISMATCH` | 409 |  | `POST /api/vault/rekey` with another new master passphrase, key file or consent than `POST /api/vault/rekey/new` offered the code for; nothing changed |
+| `REKEY_REMOVES_SLOTS` | 409 | `passkeys`, `devices` | the vault has passkey or device slots, which a re-key of this version removes; the request did not consent |
 | `RE_ENTRY_REQUIRED` | 400 | `purpose`: `reprompt` (`title`) · `recoveryCode` · `browser` (`title`) | a re-entry is needed: an entry with `reprompt` is not open (see `POST /api/reprompt`), or a new recovery code |
-| `SAME_MASTER` | 400 |  | see `PUT /api/vault/master` |
+| `ROTATION_OPEN` | 409 | `open` | the forget step while writable entries are still open on the rotation list |
+| `SAME_MASTER` | 400 |  | see `PUT /api/vault/master`; a re-key always needs a new master passphrase |
 | `SAME_NAME` | 400 |  | rename to the same name |
+| `SLOT_NOT_FOUND` | 409 |  | `POST /api/slots/remove` with an id the vault has no slot of (removed meanwhile); nothing changed |
+| `SLOT_NOT_REMOVABLE` | 409 | `kind`: `master` · `recovery` · `passkey` · `newer` | `POST /api/slots/remove` for a slot that is not a device slot of this version: the master and the recovery code have their own flows, passkeys are not removed by this version, and a slot of a newer version is kept as it is; nothing changed |
 | `SLOT_POLICY` | 409 | `problem`: `unknownSlot` · `tooMany` · `noRecovery` · `noMaster` | a change would leave a set of key slots the design does not allow |
 | `TAG_EMPTY` | 400 | `what`: `tag` · `newName` | `POST /api/tags/rename` with an empty tag |
 | `TAG_INVALID_CHARACTER` | 400 |  | a tag with a comma, control or format character, or not in NFC |
@@ -370,12 +384,15 @@ below are all the server sends (a test checks this list against the server and t
 
 | Code | Data | Meaning |
 |---|---|---|
+| `ATTACHMENTS_WITHOUT_ITEM` | `count` | attachments of a complete export whose `item` is no item of the file, left out |
+| `EXPORT_FIELD_OF_NEWER_VERSION` | `title`, `count`, `labels` (quoted, comma separated, shortened) | an entry with fields of a kind of a newer Hatchlock version: neither their values nor their hidden values are exported (any export; one warning per entry) |
+| `EXPORT_MORE_WARNINGS` | `count`, `total` | the last warning of an export response that has more than 20: the number of warnings not sent, and of all (`hatch export` prints them all) |
 | `EXPORT_TITLE_TOO_LONG` | `title` | a title longer than Bitwarden imports |
-| `EXPORT_TOO_LARGE_TO_IMPORT` | `size`, `max` (MiB) | the export is larger than this app imports |
+| `EXPORT_TOO_LARGE_TO_IMPORT` | `size`, `max` (MiB) | the export (or its entries without the attachments) is larger than this app imports |
 | `EXPORT_VALUE_TOO_LONG` | `title`, `what`: `password` · `previousPassword`, `max` (bytes) | a value longer than Bitwarden imports |
 | `ITEM_ARCHIVED` | `item`, `title` | an archived 1Password item, imported with the tag `archived` |
 | `ITEM_ATTACHMENTS` | `item`, `title`, `count`; `app`: `protonPass` | attachments left out |
-| `ITEM_ATTACHMENT_LEFT_OUT` | `item`, `title`, `problem`: `missing` · `tooLarge` · `beyond` · `vaultFull` | an attachment of a 1PUX file left out: not in the archive, larger than 1 MiB, beyond 10 per entry, beyond the room of the vault |
+| `ITEM_ATTACHMENT_LEFT_OUT` | `item`, `title`, `problem`: `missing` · `tooLarge` · `beyond` · `vaultFull` · `damaged` | an attachment of a 1PUX file or of this app's complete export left out: not in the archive, larger than 1 MiB, beyond 10 per entry, beyond the room of the vault, or (complete export) its content does not match its size or SHA-512, or it is not readable |
 | `ITEM_BREAKS_RULE` | `item`, `title`; `cause` (the code of the rule) if known | item skipped: it breaks a rule of the vault |
 | `ITEM_EXPIRY_INVALID` | `item`, `title`, `field` | an expiry that is not a date |
 | `ITEM_FIELDS_BEYOND` | `item`, `title`, `count`, `max` | fields beyond the limit left out |
@@ -432,7 +449,7 @@ A warning of a JSON import names the item by its number (`item`, from 1) and its
 | `LOST_ANDROID_APPS` |  | Android apps linked to a Proton Pass login |
 | `LOST_ARCHIVED` |  | archived items |
 | `LOST_ATTACHMENTS` | `app`: `protonPass` | attachments |
-| `LOST_ATTACHMENT_FILES` | `problem`: `missing` · `tooLarge` · `beyond` · `vaultFull` | attachments of a 1PUX file left out, by reason |
+| `LOST_ATTACHMENT_FILES` | `problem`: `missing` · `tooLarge` · `beyond` · `vaultFull` · `damaged` | attachments of a 1PUX file or of a complete export left out, by reason |
 | `LOST_BAD_EXPIRY` | `field` | expiry dates that are not dates |
 | `LOST_BAD_TOKEN` |  | tokens that are not readable |
 | `LOST_BREAKS_RULE` |  | items that break a rule of the vault |
@@ -462,6 +479,40 @@ A warning of a JSON import names the item by its number (`item`, from 1) and its
 | `LOST_TAGS_TOO_LARGE` |  | tags that did not fit |
 | `LOST_UNKNOWN_FIELD_TYPE` |  | custom fields of an unknown type |
 | `LOST_UNKNOWN_TYPE` |  | items of an unknown type |
+
+### The browser connection (`/api/browsers`, `/api/browsers/hosts`)
+
+Paths, browser names and exception names are values of the data; the command line (`hatch browser …`) prints
+the English texts.
+
+| Code | Data | Meaning |
+|---|---|---|
+| `BRIDGE_NOT_STARTED` |  | `unavailableDetail`: the browser connection has not started |
+| `BRIDGE_PAIRINGS_FOLDER` |  | `unavailableDetail`: the folder for browser pairings cannot be used |
+| `BRIDGE_INSTANCE_FOLDER` |  | `unavailableDetail`: the connection is off, the instance folder cannot be used |
+| `BRIDGE_START_INSTANCE_FOLDER` |  | `unavailableDetail`: the connection could not start, the instance folder cannot be used |
+| `BRIDGE_FOLDER_NOT_PRIVATE` | `folder` | `unavailableDetail`: the runtime folder for the socket, or its folder `hatchlock`, is not private |
+| `BRIDGE_INSTANCE_FOLDER_NOT_PRIVATE` | `folder` | `unavailableDetail`: the instance folder or one above it is not private (a link, another user's, or others may change it); the hatch commands work |
+| `BRIDGE_NO_RUNTIME_FOLDER` |  | `unavailableDetail`: the instance folder's path is too long for a socket, and there is no private runtime folder |
+| `BRIDGE_PATH_TOO_LONG` |  | `unavailableDetail`: no folder with a short enough path for the socket |
+| `BRIDGE_FILE_NOT_WRITTEN` |  | `unavailableDetail`: the file of the connection could not be written |
+| `BRIDGE_START_FAILED` | `exception` (its class name) | `unavailableDetail`: the connection could not start |
+| `BRIDGE_SOCKET_LOST` |  | `unavailableDetail`: the socket could not be bound again |
+| `BRIDGE_STOPPED` |  | `unavailableDetail`: the connection has stopped |
+| `HOSTS_NOT_PUBLISHED` |  | `refusalDetail`: the extension ids are placeholders, setup registers nothing |
+| `HOSTS_NOT_PUBLISHED_DEVELOPMENT` |  | `refusalDetail`: the same, while a browser is set up for the development build |
+| `HOSTS_NOT_INSTALLED` |  | `refusalDetail`: the app was not started from an installed package |
+| `HOSTS_INSTALLATION_REFUSED` | `os`: `mac` · `windows` · `linux` (which advice), `cause` (an `INSTALLATION_PATH`) | `refusalDetail`: others could change the installation |
+| `INSTALLATION_PATH` | `path`, `problem`: `notAbsolute` · `notInApplications` · `relayMissing` · `cannotCheck` (`exception` if known) · `notRealFolder` · `notRealFile` · `missing` · `link` · `tooManyFiles` · `specialFile` · `linkLeaves` · `owner` (`owner`) · `everyoneWrites` · `groupWrites` (`groupName`) · `acl` · `othersRename` · `noSecurityInfo` · `otherAccount` · `othersChange` · `othersReplace` · `othersRemove` · `noAccessList` · `unknownAccessEntry` | only as `cause`: a path of the installation or of a manifest, and what is wrong with it |
+| `HOST_SET_UP` | `browser`, `manifest` | `changeDetails`: registered |
+| `HOST_SET_UP_DEVELOPMENT` | `browser`, `manifest` | `changeDetails`: registered for the development build (`hatch browser setup --dev`) |
+| `HOST_NOT_SET_UP` | `browser`, `cause` (an `INSTALLATION_PATH`) | `changeDetails`: the written manifest failed its check and was taken back |
+| `HOST_SETUP_FAILED` | `browser`, `detail` | `changeDetails`: could not be set up |
+| `HOSTS_NO_BROWSER` |  | `changeDetails`: no supported browser was found |
+| `HOST_REMOVED` | `browser` | `changeDetails`: registration removed |
+| `HOST_REMOVE_FAILED` | `browser`, `detail` | `changeDetails`: could not be removed |
+| `HOSTS_NOTHING_REGISTERED` |  | `changeDetails`: nothing was registered |
+| `HOST_REMOVED_AT_START` | `browser`, `problem`: `unreadable` · `notRelay` (`relay`) · `foreignManifest` · `placeholderIds` · `refused` (`cause`, an `INSTALLATION_PATH`) · `checkFailed` (`detail`) | `noticeDetails`, one per browser: the check at the app's start removed its registration |
 
 ## Types
 
@@ -513,8 +564,8 @@ its older 2-byte prefix for the key file.
 
 ### Re-entry
 
-Sensitive operations (exports, a change of the master or of the key file, the import of a
-token that needs the master) carry a **re-entry**: proof, in the request itself, that whoever
+Sensitive operations (exports, a change of the master or of the key file, the removal of a
+device slot, the import of a token that needs the master) carry a **re-entry**: proof, in the request itself, that whoever
 asks holds a slot secret of the vault. There is no "re-authenticated for a while" state, with
 one exception that grants nothing but showing values: every successful re-entry opens the
 entries with `reprompt` for two minutes (`POST /api/reprompt`). A
@@ -571,6 +622,7 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   "readOnly": null,
   "slots": { "master": true, "keyFile": false, "passkeys": 0, "recovery": true, "devices": 0, "unknown": 0 },
   "recoveryCode": { "exists": true, "sequence": 1, "created": "2026-12-06T10:00:00Z" },
+  "rotation": null,
   "bridge": { "available": true, "unavailable": null, "sessions": 0, "pairing": null,
               "notices": [], "confirmations": [], "browserAccess": true } }
 ```
@@ -583,6 +635,9 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   state that holds keys or an offered code); the frontend sends the keep-alive ping on user
   activity while a code is shown. After a reload the frontend no longer has
   the new code, so it offers to start again (lock, then the code again).
+- `rotation`: while unlocked and a re-key's rotation list is open, `{"since": "<ISO-8601>", "open": 12}`
+  (see "Re-key and rotation"); `null` otherwise. `open` counts the entries still open, without building
+  the list.
 - `recoveryCode`: while unlocked, `null` otherwise: whether the vault has a recovery code (every
   vault gets one when it is created), its number (1 for the first, one more for each new one) and
   when it was created. Never the code.
@@ -621,7 +676,7 @@ vectors: `src/test/resources/app/hatchlock/web/challenge-v2-vectors.txt`.
   verified): a master slot, whether it needs a key file, the numbers of passkey and device
   slots, a recovery slot, and slots of a kind only a newer version knows. This version
   unlocks with the master only; the recovery slot opens the recover flow ("Forgot your master
-  passphrase?", shown only when `recovery` is true and the vault is not read-only).
+  passphrase?", shown only when `recovery` is true and the vault is not read-only); each slot with its label: `GET /api/slots`.
 - `TOO_NEW`: the open vault was created or updated by a newer Hatchlock (its
   format is higher than this version reads; DESIGN.md 9.11). Nothing was
   written to it, and nothing can be: creating, unlocking and every entry or key
@@ -716,6 +771,53 @@ chooses it) unless the user explicitly removes it.
 `409 RECOVERY_CODE_EXPIRED`. Cancelling is `POST /api/lock`: nothing changed, the old code and
 master still work.
 
+### Key slots
+
+The ways to unlock the vault (docs/vault-format-7.md, section 4): the master passphrase, the recovery code,
+passkeys, and device slots of the native apps (Touch ID or Face ID, docs/concepts/device-slot.md). This version
+lists them all and removes device slots; it never creates or opens one.
+
+#### `GET /api/slots` → `200 [Slot, …]`
+Vault must be unlocked (`423` when locked); no re-entry, it shows no secret. Sorted: master, passkeys, recovery,
+devices, slots of kinds only a newer version knows; within a kind the oldest first.
+
+```json
+{ "id": "0101010101010101…", "shortId": "01010101", "kind": "device", "kindCode": 4, "newer": false,
+  "label": "Work Mac", "created": "2026-12-01T09:00:00Z", "platform": "macOS",
+  "protection": "passcode", "protectionUnknown": false, "model": "Mac", "modelUnknown": false,
+  "construction": "se-hybrid-1", "constructionUnknown": false, "removable": true }
+```
+
+- `id`: 32 hex digits; `shortId`: its first 8, as the native apps show them.
+- `kind`: `master`, `passkey`, `recovery`, `device`, or `unknown` (a kind only a newer version knows; `kindCode` is
+  the number). `newer`: written by a newer version (an unknown kind, or parameters this version does not understand);
+  such a slot makes the vault read-only and is never removed.
+- `label` (`""` if none) and `created` (null if absent) come from the slot's meta record. The label is text another
+  app wrote: a client shows it as plain text, without control or formatting characters, and cuts a long one.
+- Device slots only (null, and the flags false, for every other kind): `platform` (`macOS` or `iOS`);
+  `protection` (`biometry` or `passcode`, otherwise null with `protectionUnknown` true: missing, not a string or a
+  value this version does not know, never shown as biometric); `model` (the device family the app wrote, at most 64
+  UTF-16 code units shown; null if absent or not a string, `modelUnknown` true for the latter); `construction`
+  (`se-hybrid-1`, otherwise null; `constructionUnknown` true when present with another value or type). The native
+  app wrote these values under the vault's record key: they are informational, as true as that app was genuine.
+- `removable`: a device slot this version can remove (`POST /api/slots/remove`).
+
+#### `POST /api/slots/remove` – remove a device slot
+For a lost, stolen or unused device. Vault must be unlocked and writable. Body: secret frame with four fields:
+
+1. – 3. a re-entry (see "Re-entry");
+4. the slot id, 32 hex digits (`400 MALFORMED_REQUEST` otherwise).
+
+Checked in this order: the slot exists (`409 SLOT_NOT_FOUND`), it is a device slot of this version (`409
+SLOT_NOT_REMOVABLE` with `kind`: never the master, the recovery code, a passkey or a slot of a newer version), the
+vault is writable (`409 VAULT_READ_ONLY`), then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400
+KEY_FILE_REQUIRED`; one Argon2id run). One transaction removes the slot; every other slot stays as it is. → `200
+Slot`, the slot removed.
+
+From then on the device no longer unlocks the vault file, nor any copy made later. **Copies made before still open
+with that device**, and a lost iPhone usually holds one: if the device may be in someone else's hands, re-key the
+vault too (`POST /api/vault/rekey/new`). The web app says so before the removal and offers the re-key after it.
+
 ### `POST /api/unlock`
 Body: unlock body. A vault that is read-only (`readOnly` in `GET /api/state`) is unlocked
 read-only; nothing is written.
@@ -790,6 +892,75 @@ without `--keyfile`, or another choice byte: `400`. **No password changes**: the
 the same, only the master slot is new (one transaction). → `204` · `409 VAULT_READ_ONLY` ·
 `423` locked. Takes about 3 s (two Argon2id runs; one when only the key file changes). The
 command line (`hatch master`, `hatch keyfile on|off`) does the same.
+
+### Re-key and rotation
+A re-key (concept [unlock-and-recovery](concepts/unlock-and-recovery.md), section 9; DESIGN.md 9.20) gives
+the vault a new random data key, a new token salt, a new master slot and a new recovery slot, and seals every
+record anew, in **one** transaction. Every password stays readable and identical: the former data key goes into
+the keyring under the former token salt. Passkey and device slots are removed (this version cannot re-wrap
+them; the request must consent). The state gets a rotation list: every entry of the vault at the re-key.
+
+#### `POST /api/vault/rekey/new` – check everything and offer the new recovery code
+Vault must be unlocked and writable. Body: secret frame with seven fields:
+
+1. – 3. a re-entry (see "Re-entry");
+4. – 6. the master slot spec as for `PUT /api/vault/master`: key file choice (`0x00` none, `0x01` field 5,
+   `0x02` the key file given at start), key file text, the **new** master passphrase;
+7. consent, one byte: `0x01` the vault's passkey and device slots may be removed, `0x00` not.
+
+Checked in this order, nothing written: `minMasterLength` (`400`), the key file choice (`400`), a new master
+that is the re-entry's after NFC (`400 SAME_MASTER`, before any Argon2id run), passkey or device slots without
+consent (`409 REKEY_REMOVES_SLOTS`), room in the keyring for the former data key (`409 REKEY_KEYRING_FULL`),
+then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). → `200` with a new
+recovery code exactly as `POST /api/slots/recovery/new` (the code as `text/plain`, `X-Recovery-Groups`,
+`X-Recovery-Sequence`); it replaces any code offered before. · `409 VAULT_READ_ONLY` · `423`.
+
+#### `POST /api/vault/rekey` – re-key
+Body: the seven fields of `POST /api/vault/rekey/new`, then (8) and (9) the two groups of the offered code as
+typed. The new master, the key file and the consent must be those the code was offered for (`409
+REKEY_OFFER_MISMATCH`, nothing changed). Everything is checked again (the re-entry too: one Argon2id run), the groups before any key derivation
+(`400 RECOVERY_CODE_CONFIRMATION`; `409 RECOVERY_CODE_EXPIRED` without an offer), the heap before anything is
+read (`409 MEMORY_LOW`). Then the re-key runs as one SQLite transaction; any failure leaves the file as it was
+(`500 RECOVERY_CODE_NOT_SAVED`, also when a chunk does not open: the code shown opens nothing, the old master and
+code stay valid). Pause sync clients of the vault folder during a re-key (DESIGN.md 9.20). → `200`:
+
+```json
+{ "since": "2026-12-12T10:00:00.123456Z", "open": 214, "removedPasskeys": 0, "removedDevices": 0,
+  "recoverySequence": 3 }
+```
+
+The vault stays unlocked under the new key. The browser bridge ends every session opened before (a new unlock
+number, as a lock does); pairings stay (concept browser-extension 4.1). Takes a few seconds: three Argon2id
+runs (re-entry, new master, recovery code) and every record sealed anew.
+
+#### `GET /api/rotation` – the rotation list
+Vault must be unlocked. → `200`, the open entries sorted by title, never a secret:
+
+```json
+{ "since": "2026-12-12T10:00:00.123456Z",
+  "items": [ { "id": "…", "kind": "login", "title": "GitHub", "username": "octo", "url": "https://github.com/login",
+               "password": true, "generated": true, "rotated": false, "trashed": false, "readOnly": false } ] }
+```
+
+An entry is open if it existed at the re-key (`created` not after `since`) and has not been checked off since
+(docs/vault-format-7.md, 12.2 and 16). `rotated`: its current password was set after the re-key (rotated in
+the vault, still to change at the site). `readOnly`: written by a newer Hatchlock; it cannot be rotated or
+checked off here. · `409 NO_ROTATION` · `423`.
+
+#### `POST /api/rotation/{id}/done` → `204` – "Changed at the site"
+Checks the entry off: its `ext` gets `rotationDone` with the time, `rev` + 1. Nothing happens for an entry
+that is not open. · `404 ENTRY_NOT_FOUND` · `409 ENTRY_READ_ONLY` · `409 NO_ROTATION` · `409 VAULT_READ_ONLY`.
+Rotating (`POST /api/entries/{id}/rotate`), copying and deleting use the ordinary endpoints.
+
+#### `POST /api/rotation/forget` – forget the passwords from before the re-key
+Body: secret frame with a re-entry (three fields; it removes passwords for good, like an export).
+Only when no writable entry is open (`409 ROTATION_OPEN` with `open`); then the re-entry (`401 WRONG_MASTER`,
+`401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). Removes the previous passwords of every
+entry from before the re-key (their secret records deleted), the check marks, and the rotation list from the
+state, in one transaction; the keyring keeps only the keys a current password still needs. Irreversible: the
+frontend asks first. → `200 {"previousRemoved": 9, "stillOld": 1, "keysKept": 0}`: `stillOld` entries still use
+a password set before the re-key; `keysKept` keys stay in the keyring because a current password needs them
+(the former data key, or a key of a token made outside the vault).
 
 ### `GET /api/vault/backups` – copies that open with an earlier master passphrase
 Vault must be unlocked. → `200 {"files": ["/…/backups/vault-20261201T101500Z.db"]}`: the
@@ -895,8 +1066,8 @@ Only for `STORED` entries. Body: the new password as raw UTF-8 bytes
 ### Import
 
 #### `POST /api/import/csv?mode=preview` and `?mode=import`
-Body: the file as raw bytes (`application/octet-stream`, at most 5 MiB, or 16 MiB for this app's own complete
-export, recognised by its field `hatchlock-kind`, and for a ZIP archive): a CSV export, a JSON export
+Body: the file as raw bytes (`application/octet-stream`, at most 5 MiB, or 16 MiB for a ZIP archive, or for this
+app's own complete export, recognised by its field `hatchlock-kind`, 16 MiB of entries plus 48 MiB of attachments): a CSV export, a JSON export
 (Bitwarden's unencrypted JSON, or this app's complete export, `POST /api/export/json`), a Proton Pass ZIP archive
 or a 1Password 1PUX file, recognised by the content (a JSON file starts with `{`, a ZIP archive with `PK`; a 1PUX
 file has `export.data`). JSON: see "JSON import" below; the rest of this section describes
@@ -1142,8 +1313,8 @@ are decrypted only into arrays of the server that are wiped; preview and import 
 (`age -p`), or a password-protected Bitwarden export. Body: secret frame with two fields:
 1. the export passphrase or password (UTF-8, taken exactly as typed: not normalised,
    not trimmed, as age and Bitwarden do),
-2. the file (at most 5 MiB of content; this app's complete export and a Proton Pass export, the ZIP archive or
-   a single `.pgp` file, at most 16 MiB).
+2. the file (at most 5 MiB of content; a Proton Pass export, the ZIP archive or a single `.pgp` file, at most
+   16 MiB; this app's complete export 16 MiB of entries and 48 MiB of attachments, 64 MiB in all).
 
 Query, preview, response and the import itself are those of
 `POST /api/import/csv`: the server decrypts the file (scrypt, about 1.4 s; or Bitwarden's KDF),
@@ -1203,10 +1374,13 @@ Two contents, each encrypted (age) or plain:
   tag as the folder, and the custom fields `hatchlock-token` (as in the CSV), `hatchlock-tags` (all tags,
   comma separated), `hatchlock-expires`, `hatchlock-kind`, `hatchlock-urls` (websites of an entry that is
   not a login) and `hatchlock-fields` (a JSON array: kind, label, role and source of every field in order).
-  `POST /api/export/json-age`, `POST /api/export/json`.
+  An entry of a kind of a newer Hatchlock version is a login (type 1) if it has a password or a username, else a
+  secure note.
+  `POST /api/export/json-age`, `POST /api/export/json`. The encrypted forms (`json-age`, `selected`) also hold
+  the attachments, see "Attachments in the complete export" below; the plain one does not.
 - **CSV**: logins and notes for other managers, `POST /api/export/age`, `POST /api/export/csv`, below.
 
-Neither holds attachments (only a vault backup does) or entries in the trash. The CSV exports write every
+Neither holds entries in the trash; only the encrypted complete export holds attachments. The CSV exports write every
 entry with its current password (generated ones
 derived) as a CSV file in Bitwarden's format (`folder,favorite,type,name,notes,
 fields,reprompt,login_uri,login_username,login_password,login_totp`; every
@@ -1214,7 +1388,9 @@ field quoted, CRLF, UTF-8 without BOM). `type` is `note` for an entry of the kin
 else `login`; an entry without a password has an empty `login_password`. `fields` holds, one
 per line, `hatchlock-token: <token>` for a `GENERATED` entry and every field of the entry as
 `<label>: <value>`, hidden values included; a field that cannot be written on one
-line (a line break, or `": "` in the value) goes into `notes` instead. Previous passwords are not exported. The vault
+line (a line break, or `": "` in the value) goes into `notes` instead. A field of a kind of a newer Hatchlock version
+(shown as "a field of a newer Hatchlock") is in no export, neither its value nor its hidden values: this version does
+not know what they hold. It is named in `X-Export-Warnings`. Previous passwords are not exported. The vault
 must be unlocked (also a read-only one), and the request carries a re-entry with the master
 passphrase, checked first (one Argon2id run): someone at an unlocked, unattended vault must
 not get every password.
@@ -1223,16 +1399,18 @@ Response: `200` with the file as the body and the headers
 - `Content-Disposition: attachment; filename="hatchlock-<vault>-<YYYY-MM-DD>.csv.age"`
   (or `.csv`, `.json.age`, `.json`; the frontend names its download the same way with the local date),
 - `X-Export-Entries: <n>` – the number of entries,
-- `X-Export-Warnings` – complete export only, always present: a JSON array (encoded like `X-Export-Skipped`)
+- `X-Export-Warnings` – always present: a JSON array (encoded like `X-Export-Skipped`) of the fields of a newer
+  Hatchlock version that are left out (every export, `EXPORT_FIELD_OF_NEWER_VERSION`), and, for the complete export,
   of what Bitwarden's server would refuse (`"<title>: the password is longer than Bitwarden imports …"`:
   longer field values and notes are split into several custom fields instead, which this app's import joins
-  again) and a note if the file is larger than this app's import reads (16 MiB); usually `[]`,
-- `X-Export-Notices` – complete export only, always present: the same warnings with their codes, a JSON array of
+  again) and a note if the file is larger than this app's import reads (16 MiB of entries, 48 MiB of
+  attachments); usually `[]`. At most 20 warnings, then one `EXPORT_MORE_WARNINGS` with the number of the others,
+- `X-Export-Notices` – always present: the same warnings with their codes, a JSON array of
   `{ "reason", "data", "message" }` encoded the same way (see "Message codes"),
 - `X-Export-Skipped` – only if values were left out: a password, hidden or TOTP value whose secret
-  record cannot be opened (missing, damaged, not text) never fails the whole export; it is left out
-  (an empty `login_password`, the field missing) and named here as a JSON array of
-  `"<title>: <label>"` (`"<title>: password"`), percent-encoded UTF-8: read it with
+  record cannot be opened (missing, damaged, not text) or an attachment that does not open never fails the
+  whole export; it is left out (an empty `login_password`, the field missing) and named here as a JSON array of
+  `"<title>: <label>"` (`"<title>: password"`, `"<title>: attachment <name>"`), percent-encoded UTF-8: read it with
   `JSON.parse(decodeURIComponent(value))` and show it to the user,
 - `Cache-Control: no-store` like every response.
 
@@ -1251,12 +1429,45 @@ strength rule of a new master passphrase (DESIGN.md §6.2), and recommends a
 passphrase other than the master; the server enforces only the length.
 
 #### `POST /api/export/json-age` – complete, encrypted (recommended)
-As `POST /api/export/age` (same frame, checks and errors), with the complete JSON inside the age file.
+As `POST /api/export/age` (same frame, checks and errors), with the complete JSON and the attachments inside the
+age file. The response is streamed with its exact `Content-Length`: neither the JSON nor the age file is ever
+whole in the app's memory. With attachments the export first checks that the heap has room for twice their size
+(`409 MEMORY_LOW` otherwise, nothing read). An attachment that turns out damaged while the body is being sent cannot
+be left out of the declared length: the response is cut off and the download fails (download the attachment on its
+own to see which; `hatch export` leaves it out and names it).
+
+#### Attachments in the complete export
+The encrypted complete export (`json-age`, `selected`, `hatch export`) adds, after `items`, a top-level member of
+its own that Bitwarden ignores (it reads `folders` and `items` only), so the Bitwarden part stays as it was:
+
+```json
+"hatchlock-attachments": [
+  {"item": "<the id of its item>", "name": "scan.pdf", "size": 183402,
+   "sha512": "<128 lower-case hex digits of the content>", "data": "<the content in base64 with padding>"}
+]
+```
+
+One object per attachment, in the order of the entries and of their attachments; `data` is standard base64
+(RFC 4648, section 4) without line breaks; the import also accepts `\/` for a slash, as JSON writers may write
+it, and no other escape. Without attachments the member is absent and the file is
+the one of earlier versions byte for byte. The plain export (`POST /api/export/json`) never has it. Size: the 32
+MiB of attachments a vault may hold are about 43 MiB of base64, so such a file has up to about 59 MiB with 16 MiB
+of entries (the import reads 16 MiB of entries and 48 MiB of attachments).
+
+The import reads the member after the items and by streaming (the base64 is never part of the JSON tree): each
+attachment goes to the item whose `id` it names, after the checks of format 7 (at most 10 per entry, 1 MiB
+each, the room left in the vault; the attachments of a duplicate that is skipped are not read) and of its
+content: the base64 is decoded strictly to exactly `size` bytes and its SHA-512 compared with `sha512`. The
+`data` of an attachment must come after its `item`, `name`, `size` and `sha512` (as this app writes it). A preview
+checks every attachment and keeps none; the import keeps those it takes. What
+fails is left out and named (`ITEM_ATTACHMENT_LEFT_OUT`, `LOST_ATTACHMENT_FILES`; an attachment of an item that is
+not in the file: `ATTACHMENTS_WITHOUT_ITEM`), its entry is imported without it. The rest are written in the
+import's one transaction. Files of earlier versions, without the member, import as before.
 
 #### `POST /api/export/selected` – selected entries, complete, encrypted
 The complete export of chosen entries only, to give some logins to another person: the same JSON as
-`POST /api/export/json-age`, holding just these entries (with their fields, one-time codes, tags and previous
-passwords), always in an age file. `POST /api/import/encrypted` in another vault brings back exactly these
+`POST /api/export/json-age`, holding just these entries (with their fields, one-time codes, tags, previous
+passwords and attachments), always in an age file. `POST /api/import/encrypted` in another vault brings back exactly these
 entries. There is no plain variant: a file meant to be handed over should not carry secrets in plain text.
 Body: secret frame with five fields: (1)–(3) a re-entry, (4) the export passphrase (as for
 `POST /api/export/age`), (5) the ids of the entries (UTF-8, separated by commas; an id given twice counts once).
@@ -1504,13 +1715,17 @@ refused (byte limit, largest revision, a damaged secret, read-only) are skipped 
 #### `GET /api/health` – the password report
 → `200 { "checked": 42, "issues": [ { "id": "…", "title": "Shop", "username": "ann", "generated": false,
 "bits": 31, "weak": true, "reuseGroup": 0, "reuseCount": 1, "breached": 0, "setAt": "2024-03-01T09:30:00Z",
-"old": true } ], "skipped": [], "breachChecked": false }`. The login
+"old": true, "breachedEarlier": false } ], "skipped": [], "breachChecked": false }`. The login
 passwords outside the trash that are weak (below 60 bits: exact for a generated password, estimated
 otherwise) or shared by several entries (`reuseGroup` > 0, the same number for every entry that shares
 one), weakest first. Never a password or a hash of one; nothing is written (DESIGN.md 9.16).
 `skipped`: titles of entries whose password could not be opened. `breached` is 0 and `breachChecked`
 false here. `setAt`: when the password was set, `null` if not known (vault-format-7.md 12.1); `old`:
 set more than a year ago, and such an entry is listed even if its password is fine otherwise.
+`breachedEarlier`: the user's last check against a Pwned Passwords file since the unlock found this
+password and it was not changed since (also listed then), so that the report says what the browser
+extension shows (`breached` in "Browser bridge"). The report opens every password once: without room
+in the heap for it (section 10 of DESIGN.md), `409 MEMORY_LOW`, as for `POST`.
 `duplicates`: logins outside the trash that are possibly for the same account, e.g. after importing
 from several password managers: `[ { "entries": [ { "id": "…", "title": "GitHub", "username": "ann",
 "url": "https://github.com", "kind": "STORED", "updated": "2025-01-10T08:00:00Z" }, … ],
@@ -1560,7 +1775,12 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
                  "label": "Work profile", "entry": "GitHub", "host": "github.com", "what": "password" } ],
   "confirmations": [ { "id": "0a1b2c3d4e5f6071", "kind": "secret", "browser": "Chrome", "label": "Work profile",
                        "entry": "Bank", "host": "bank.example", "what": "password", "daily": false } ],
-  "browserAccess": true }
+  "browserAccess": true,
+  "pick": { "id": "5e6f708192a3b4c5", "browser": "Chrome", "label": "Work profile",
+            "origin": "https://intranet.example:8443", "host": "intranet.example", "secure": true,
+            "lookalike": null, "expires": "2026-12-10T10:02:00Z" },
+  "healthFocus": { "id": "6f708192a3b4c5d6", "entry": "0b9e7c1a-4f2d-4a8e-9c3b-5d6e7f8a9b0c",
+                   "expires": "2026-12-10T10:01:00Z" } }
 ```
 
 * `available`: the bridge socket runs; else `unavailable` says why (a folder that is not private,
@@ -1572,7 +1792,8 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
 * `pairing`: the one pending pairing with its code, which the user types into the extension; it
   is for all vaults on this computer. `label` is cleaned by the server (at most 40 characters, no
   control, format or bidirectional characters) and always shown as text.
-* `notices`: every secret released to a browser (`what`: `password`, `totp`, `copiedCode`) and every
+* `notices`: every secret released to a browser and every value the app copied for one (`what`:
+  `password`, `totp`, `copiedPassword`, `copiedCode`, `copiedUsername`) and every
   login a browser saved or generated (`saved`, `updated`, `unchanged`, `generated`, `regenerated`), kept
   until marked as seen, across locks, until the app quits; shown only while unlocked.
 * `confirmations`: requests that wait for the user. `kind`: `secret` (beyond 20 secrets per unlock,
@@ -1582,21 +1803,40 @@ below). Every endpoint needs the session token and an unlocked vault (`423` othe
   10 writes per unlock, `daily` beyond 30 per pairing and day or a generated password beyond the
   secret budgets (also `daily: true`), `entryDaily` the login's replacement of the day is used,
   `historyFull` the oldest previous password would be dropped; *Allow once* allows that one write
-  only: that pairing, origin, login, save or generate, create or update) and `writeScope` (the first write of a pairing that may not save logins yet; it is
-  asked once per unlock, and *Refuse* keeps it from asking again until the next unlock). Ended by
-  every lock.
+  only: that pairing, origin, login, save or generate, create or update), `writeScope` (the first write of a pairing that may not save logins yet; it is
+  asked once per unlock, and *Refuse* keeps it from asking again until the next unlock) and `identityScope` (the
+  first identity fill of a pairing that may not fill identities yet, asked in the same way; *Allow* turns on
+  "may fill identities"). A `secret` with `what` `card` and `reason` `card` is the confirmation every card fill
+  needs ("Cards and identities"). Ended by every lock.
+* `pick`: the one open picker of "Search in Hatchlock" ("Choosing a login in the app" below), or
+  `null`: a browser's page (`origin`: scheme, host and port, the port only if it is not the scheme's
+  default; `host` ASCII) has no login and the user asked there to choose one in the app. `secure`:
+  `https`; `lookalike`: a saved site the page may be a sister of (a weak lookalike), else `null`. It
+  closes without a choice at `expires` (2 minutes), with its session, with every lock and when the vault's
+  browser access is turned off. While it is set, the tab asks for the state every 2 seconds.
+* `healthFocus`: a browser's *Open in Hatchlock* beside a login's findings (`health.show` in "Browser
+  bridge"), or `null`: the tab opens *Check passwords* with the rows of that entry marked as the current ones
+  and tells the app with `…/health/{id}/shown`, so other tabs do not open it again; a tab that shows another
+  dialog shows a notice instead. Dropped after `expires` (1 minute), with the session that asked, when the
+  vault's browser access is turned off, and by every lock or vault switch. Only the entry's id: the browser
+  learns nothing of what the check shows.
 
 | Request | Answer |
 |---|---|
-| `GET /api/browsers` | `200 { "available", "unavailable", "pairings": [ { "id", "label", "browser", "caller", "created": "2026-12-10", "lastUsed": "2026-12-10", "write": false } ], "browserAccess": true, "activity": [ { "time", "browser", "label", "entry", "host", "what" } ] }`: every pairing of this computer (oldest first, last use to the day), the open vault's setting, the last 100 releases (memory only, newest first) |
+| `GET /api/browsers` | `200 { "available", "unavailable", "unavailableDetail", "pairings": [ { "id", "label", "browser", "caller", "created": "2026-12-10", "lastUsed": "2026-12-10", "write": false, "identities": false } ], "browserAccess": true, "activity": [ { "time", "browser", "label", "entry", "host", "what" } ] }`: every pairing of this computer (oldest first, last use to the day), the open vault's setting, the last 100 releases (memory only, newest first). `unavailable`: why the connection does not run, in English, `null` while it runs; `unavailableDetail`: the same with its code (`{"reason", "data", "message"}`, "Message codes") |
 | `DELETE /api/browsers/pairings/{id}` | `204`; `404` if there is none. Deletes the pairing's file; its sessions in every instance end at their next request (`UNPAIRED`) |
 | `PUT /api/browsers/pairings/{id}/write` | body `{ "enabled": true }` → `200 { "write": true }`; `404` if there is none. "May save logins" for this pairing (all vaults on this computer). Off: the proposals of its sessions are dropped at once |
+| `PUT /api/browsers/pairings/{id}/identities` | body `{ "enabled": true }` → `200 { "identities": true }`; `404` if there is none. "May fill identities" for this pairing (all vaults on this computer; off by default, also granted by *Allow* on the request a first identity fill raises) |
 | `POST /api/browsers/pairings/remove-all` | `200 { "removed": 2 }` |
 | `POST /api/browsers/pairing/cancel` | `204`: the pending pairing ends |
 | `POST /api/browsers/notices/seen` | body `{ "ids": ["…"] }`, or `{ "ids": null }` for all → `204` |
-| `POST /api/browsers/confirmations/{id}/allow` | `204`: "Allow once" (one secret of that entry for that pairing and origin, within 2 minutes; for `write`, that one write: pairing, origin, login, save or generate, create or update), "Allow 200 more lookups", or for `writeScope` "Allow saving logins" (the pairing's scope is turned on). `409 TOO_EARLY` within the first second after the request was first shown in a state answer; `404` for a re-prompt request |
+| `POST /api/browsers/confirmations/{id}/allow` | `204`: "Allow once" (one secret of that entry for that pairing and origin, within 2 minutes; for `write`, that one write: pairing, origin, login, save or generate, create or update), "Allow 200 more lookups", or for `writeScope` "Allow saving logins" and for `identityScope` "Allow filling identities" (the pairing's scope is turned on). `409 TOO_EARLY` within the first second after the request was first shown in a state answer; `404` for a re-prompt request |
 | `POST /api/browsers/confirmations/{id}/refuse` | `204` |
 | `POST /api/browsers/confirmations/{id}/remove-pairing` | `204`: removes the pairing that made the request |
+| `POST /api/browsers/picks/{id}/sites` | body `{ "entry": "<id of a login>" }` → `200 { "sites": ["shop.example"], "related": false }`: the sites (registrable domains, Public Suffix List) of the login's saved websites, shown beside the page, and whether the page's site is one of them. `404` as for `choose` |
+| `POST /api/browsers/picks/{id}/choose` | body `{ "entry": "<id of a login>", "addWebsite": false, "otherSite": false }` → `204`: the session that asked may fill this one login on that page ("Choosing a login in the app"); with `addWebsite`, the page's origin is added to the login's websites first, unless one of them has that origin already (a write: a read-only vault or login refuses it with its usual error, and then nothing is granted). A page whose site is none of the login's sites needs `otherSite: true` as well (the user's second, explicit yes), else `400 VALUE_REQUIRED` with `what: "otherSite"` and nothing is added or granted. `409 TOO_EARLY` within the first second after the picker was first shown in a state answer; `404` if the picker is gone (chosen, cancelled, expired, its session ended, browser access off) or the entry is not a login out of the trash; `400 VALUE_REQUIRED` without `entry` |
+| `POST /api/browsers/picks/{id}/cancel` | `204`: the picker closes; the browser gets nothing. `404` if it is gone |
+| `POST /api/browsers/health/{id}/shown` | `204`: the tab shows the password check a browser asked for (`healthFocus`); `404` if it is gone |
 | `POST /api/browsers/confirmations/{id}/reprompt` | secret frame with a re-entry ("Re-entry") → `204`: a grant for this entry, pairing and origin, valid 2 minutes for one fill (the password, and the code within the same minute), ended by any lock. Like every re-entry it also opens the app's own re-prompt window, which the bridge ignores. `401 WRONG_MASTER` |
 
 The UI enables *Allow once* only after the request has been shown for a second while the tab has
@@ -1619,7 +1859,12 @@ the focus; the server's `TOO_EARLY` holds without the UI.
                   "manifest": "/Users/me/Library/Application Support/Google/Chrome/NativeMessagingHosts/app.hatchlock.bridge.json",
                   "relay": "/Applications/Hatchlock.app/Contents/MacOS/hatchlock-bridge" } ],
   "changes": [ "Chrome: set up (/Users/me/Library/…/app.hatchlock.bridge.json)" ],
-  "notice": null }
+  "changeDetails": [ { "reason": "HOST_SET_UP",
+                       "data": { "browser": "Chrome", "manifest": "/Users/me/Library/…/app.hatchlock.bridge.json" },
+                       "message": "Chrome: set up (/Users/me/Library/…/app.hatchlock.bridge.json)" } ],
+  "refusalDetail": null,
+  "notice": null,
+  "noticeDetails": [] }
 ```
 
 * `installation`: the top folder of the installation the app runs from; `null` if it was not started
@@ -1634,6 +1879,10 @@ the focus; the server's `TOO_EARLY` holds without the UI.
   for another copy, older ids or a manifest Hatchlock did not write; `relay` names it).
 * `changes`: one line per browser for setup and remove.
 * `notice`: what the check at the app's start removed, and why.
+* `refusal`, `changes` and `notice` are English (the texts of `hatch browser`); `refusalDetail` (or `null`),
+  `changeDetails` and `noticeDetails` (one per browser the check removed) are the same with their codes,
+  `{"reason", "data", "message"}` ("Message codes", "The browser connection"). The app shows its own text for a
+  code and the English `message` for a code it does not know.
 
 ## Browser bridge
 
@@ -1785,14 +2034,19 @@ Plaintext of the extension's requests (JSON):
 
 | Request | Answer (sealed) |
 |---|---|
-| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site","reprompt","hasTotp"}]}`, at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept). Only when the list is empty: optionally `"lookalike":"<registrable domain>"` (below) |
+| `{"type":"candidates","scheme":"https","host":"example.com","port":443}` | `{"type":"candidates","vault":"<name>","candidates":[{"ref","title","username","matchedHost","match":"exact" \| "site" \| "picked","reprompt","hasTotp"}]}`, each optionally with `"health"` (below), at most 50 (DESIGN.md 9.17), best first, and only as many as fit one frame once sealed: then `"truncated": true`. `ref` is a random handle for this session and this origin (the refs of the last 4 origins are kept). Only when the list is empty: optionally `"lookalike":"<registrable domain>"` (below) |
 | `{"type":"secret","ref":"…","scheme":"https","host":"example.com","port":443,"what":"password" \| "username" \| "totp"}` | a **secret frame** (below). Answered only if the app finds the same match again for this origin |
-| `{"type":"copyTotp","ref":"…","scheme":"https","host":"example.com","port":443}` | `{"type":"ok"}`; the app copies the code to the system clipboard as `hatch totp --copy` does (cleared after 20 s if it still holds it). The code never enters the browser |
+| `{"type":"copy","ref":"…","scheme":"https","host":"example.com","port":443,"what":"username" \| "password" \| "totp"}`, for a password or code of a `site` match also `"confirmed":true` | `{"type":"copied","what":"password"}`; for `totp` also `"period":30,"remaining":17` (the code's period and the whole seconds it is still valid, never the code). The **app** copies the value to the system clipboard as `hatch totp --copy` does and clears it after 20 s if it still holds it, at once on a lock or vault switch, and when it quits; the value never crosses the bridge. Answered only if the app finds the same match again for this origin (as `secret`). A password or code of a `site` match without `"confirmed":true` (the popup's confirmation naming both hosts): `CONFIRM_SITE`. The bridge waits for the clipboard tool (at most 10 s, then it is killed); a tool that failed after it got the value counts the release and answers `UNAVAILABLE` |
+| `{"type":"copyTotp","ref":"…","scheme":"https","host":"example.com","port":443}` | `{"type":"ok"}`; the earlier form of `copy` with `totp` (the same checks and budgets), kept for extensions that send it |
 | `{"type":"unpair"}` | `{"type":"ok"}`; the pairing's file is deleted and the session ends |
 | `save` (a request frame, below) | `{"type":"proposal",…}`; nothing is written yet ("Saving and generating") |
 | `{"type":"generate","scheme","host","port","username":"…"}`, optionally `"length":20,"classes":"luds"` or `"words":6` | `{"type":"proposal",…}` |
 | `{"type":"write.confirm","token":"…","scheme","host","port"}` | `save`: `{"type":"saved","action":"created" \| "updated","title":"…"}`; `generate`: a secret frame with `what` `password` |
 | `{"type":"write.cancel","token":"…"}` | `{"type":"ok"}`; the proposal and its password are dropped |
+| `{"type":"pick","scheme":"https","host":"example.com","port":443}` (nothing else) | `{"type":"pick.pending","expires":"…"}`; the app shows a picker for this origin ("Choosing a login in the app") |
+| `{"type":"health.show","ref":"…","scheme":"https","host":"example.com","port":443}` (nothing else) | `{"type":"ok"}`; the app opens its password check at that login (below) |
+| `{"type":"items","scheme":"https","host":"shop.example","port":443,"kinds":["card","identity"]}` (nothing else) | `{"type":"items","vault":"<name>","cards":[{"ref","title","brand"?,"last4"?,"reprompt"}],"identities":[{"ref","title","reprompt"}]}`, only the kinds asked for, at most 10 of each ("Cards and identities") |
+| `{"type":"values","ref":"…","scheme":"https","host":"shop.example","port":443,"parts":["cc-number","cc-exp"]}` (nothing else) | a **secret frame** whose `what` is `card` or `identity` and whose value lists the parts ("Cards and identities") |
 
 **`lookalike`** (an optional field added within `proto=1`; an extension that does not know it ignores it):
 a page that gets no candidate but resembles a saved site gets
@@ -1812,6 +2066,34 @@ Each instance answers for its own vault: with several vaults, one may have the p
 candidate, for example an `https` login on an `http` page) while another names a lookalike; the popup then
 still shows that vault's lookalike (known, accepted).
 
+**`health`** (an optional field added within `proto=1`; an extension that does not know it ignores it): the
+findings of the app's password check ("Check passwords", `hatch health`; DESIGN.md 9.16) about a
+candidate's password, as flags only, in this order: `weak` (below 60 bits), `reused` (another login outside
+the trash without re-prompt has the same password), `old` (set more than a year ago), `breached` (found in a
+Pwned Passwords file: only after the user checked against one in the app during this unlock, and only while
+the password is unchanged since; a lookup never reads the file). For example `"health":["weak","reused"]`.
+Absent when there is no finding; always absent for a login with the re-prompt flag (`"reprompt":true`), whose
+password and what follows from it stay in the app until the master password is entered again; and absent for
+a login whose password the bridge set (`save`, `generate`) since the user last ran the check in the app,
+which until then is also no partner of another login's `reused`: else a browser could save a guess and read
+from the next lookups whether another login has it. Re-prompt logins and other kinds are never partners
+either. No password, hash, strength in bits or number of other entries crosses the bridge. The app computes
+the flags on a thread of its own after every unlock and change of entries (or takes them from the user's own
+check) and keeps only them; a lookup uses the last ready flags (none for an entry changed since) and never
+waits for a pass. When the app had no room for a pass (its budget per unlock or the heap, DESIGN.md 9.18), the
+answer carries `"healthUnavailable":true` and no flags, until the user's own check or the next unlock. The
+extension accepts only an array of at most 4 distinct strings, drops unknown flags and ignores a malformed
+value; it takes `healthUnavailable` only as `true`.
+
+**`health.show`**: the popup's *Open in Hatchlock* beside a candidate's findings. Only a `ref` of this session
+and origin that still names the same match, of a login whose candidate lists findings (`NOT_FOUND` otherwise,
+so always for a re-prompt login). At most once per 10 seconds together with `open` and `pick`
+(`RATE_LIMITED`, and nothing is set), and each one counts as a lookup (10 a minute, 200 per unlock). The app
+opens its own address in the browser and its password check at that login (`healthFocus` in
+`GET /api/state`; a tab of the app that is open already shows it at its next state, or a notice if it shows
+another dialog). The answer is a bare `ok`: nothing of the check, the entry or the vault comes back, and no
+URL carries anything.
+
 A sealed answer that begins with `{` is JSON; one that begins with `0x00` is a secret frame:
 `0x00`, then two fields of a 4-byte big-endian length and their bytes: `what` (ASCII) and the
 value (UTF-8). The app builds it in an owned byte array from the password's `char[]` or the
@@ -1825,6 +2107,100 @@ ends), that it is still the unlock the session began in (after a lock or a vault
 ends the sessions of all instances), and the vault's browser access (`NO_ACCESS`; `unpair` still
 works). Before every request of any kind it runs the auto-lock and lock-on-wake checks of the HTTP
 API and the memory checks (`MEMORY_LOW`).
+
+### Choosing a login in the app
+
+"Search in Hatchlock" (docs/concepts/browser-extension.md 5.6): when a page has no login in the popup (another
+domain, an app's login on its website, a new sign-in page; never for a page that imitates a saved site, which
+keeps its warning), the user may choose one in the app. No search query, list or search result ever crosses the
+bridge: the search runs in the app's own UI, and only the one login the user chooses there reaches the browser.
+
+1. On a click in the popup the extension sends `{"type":"pick","scheme","host","port"}` (any other field:
+   `BAD_REQUEST`). The app answers `{"type":"pick.pending","expires":"<2 minutes later>"}`, opens its own
+   address in the browser (as `open` does, counted with it) and shows the picker (`pick` in `GET /api/state`):
+   the page's origin, a search over the vault's logins, and *Add this website to the entry* (off for every
+   page). The same request again from the same session and page gets the same picker (and opens the app again
+   at most once per 10 s); any other while one is open: `PICK_BUSY`. A pairing opens at most one picker every
+   10 seconds, and after a picker it cancelled or let expire it waits 1 minute, then 2, 4, 8 and at most 16,
+   until a choice resets it (`RATE_LIMITED`). Every `pick` past these limits counts as a lookup (10 a minute,
+   200 per unlock: `RATE_LIMITED`, `CONFIRM_IN_APP`). A page that imitates a saved site: a bare `LOOKALIKE`
+   (no `host`: the extension knows the site from `candidates`), and no picker.
+2. The user chooses one login and confirms (`POST /api/browsers/picks/{id}/choose`, only after the picker
+   was shown for a second), or cancels: a cancelled or expired picker, one whose session ended, and one of a
+   vault whose browser access was turned off, gives the browser nothing. Beside the page's origin the picker
+   shows the chosen login's saved sites (`…/sites`); to add the website of a page that is none of them, the
+   user must also tick a second box naming the login ("only add it if you are sure this site belongs to …").
+3. A choice is held in memory only, bound to the session that asked (so to its pairing, connection and
+   unlock), the origin and the login. That session's next `candidates` of that origin lists the login first
+   with `"match":"picked"` and the page's host as `matchedHost` (no `lookalike` then); every other session,
+   origin and pairing sees nothing of it. Its `ref` gives the username while the choice lasts, and one password
+   and one code, through the normal `secret` and `copyTotp` path: the re-prompt flag, the budgets, notices and
+   "No browser access" apply as to any candidate. The choice lasts 5 minutes, and once its password or code was
+   released 1 minute more; it ends earlier with its session, every lock or vault switch, the pairing's removal,
+   a new choice for the session, or the login moving to the trash. With *Add this website to the entry*, the
+   login becomes an ordinary `exact` match of the page from then on, for every session and pairing, as a
+   website saved in the app always is, and is listed as such.
+
+Adding the website is a write the user makes in the app, so it does not need the pairing's scope "may save
+logins"; a read-only vault refuses it like any edit (and then nothing is granted; the user may choose again
+without the box). Browser activity shows `picked` for every choice, `websiteAdded` for an added website (also a
+notice, as every change of a login through the bridge), and `pickCancelled`, `pickExpired` and `pickRefused` (a
+strong lookalike) for pickers without a choice; a fill of the chosen login is a notice as any other.
+
+### Cards and identities
+
+Payment and address forms (docs/concepts/browser-extension.md 5.7). The extension finds the fields of the page
+by their autocomplete tokens, asks for the cards or identities the page may take, and on the user's click asks
+for the values of exactly the fields the page has. No list beyond ten of a kind, no search and no field value
+ever comes with a list.
+
+1. **`items`** with the page's origin and `kinds` (`"card"`, `"identity"` or both; anything else, a kind twice
+   or another field: `BAD_REQUEST`). Answer: `{"type":"items","vault":"<name>","cards":[…],"identities":[…]}`
+   with only the kinds asked for. A card is `{"ref","title","brand","last4","reprompt"}`: `brand` the card's
+   brand field (left out when empty or longer than 40 characters), `last4` the card number hint as the app's
+   lists show it (four digits, left out while the vault's *card number hint* is off); an identity is
+   `{"ref","title","reprompt"}` only. At most 10 of each, favourites first, then by title; with more,
+   `"cardsTruncated":true` or `"identitiesTruncated":true`. The trash is never listed. One `items` counts as
+   one lookup (10 a minute, 200 per unlock). Refused: a card for an `http` page (`NOT_SECURE`; identities are
+   allowed there), and either kind on a page that imitates a saved site, a strong lookalike (a bare
+   `LOOKALIKE`). A `ref` is a random handle for this session and this origin and this item; the refs of
+   `candidates` and `items` of one origin are kept side by side, each lookup replacing only its own kind.
+2. **`values`** with the `ref`, the origin and `parts`: 1 to 18 distinct autocomplete tokens of the ref's kind.
+   For a card `cc-name`, `cc-given-name`, `cc-family-name`, `cc-number`, `cc-exp`, `cc-exp-month`,
+   `cc-exp-year`, `cc-csc`, `cc-type`; for an identity `name`, `given-name`, `family-name`, `email`, `tel`,
+   `organization`, `street-address`, `address-line1`, `address-line2`, `address-line3`, `address-level2`,
+   `address-level1`, `postal-code`, `country-name`, `bday`, `bday-day`, `bday-month`, `bday-year`. Anything
+   else, a part of the other kind or one twice: `BAD_REQUEST`. A card's PIN and an identity's document number
+   are no part and never cross the bridge. The ref must be of this session and origin and still name an item of
+   its kind outside the trash (`NOT_FOUND`); the page's rules of `items` are checked again.
+3. The answer is a **secret frame** ("Sealed messages") whose `what` is `card` or `identity` and whose value is a list of
+   parts, each a 4-byte big-endian length and the part's name (ASCII), then a 4-byte big-endian length and its
+   value (UTF-8), in the order asked; a part the entry has no value for is left out, and if none is left the
+   answer is `NO_VALUE` (nothing released, nothing counted). Values: `cc-number` the ASCII digits of the
+   number; `cc-exp` the expiry as `YYYY-MM`, `cc-exp-month` `MM`, `cc-exp-year` `YYYY`; `cc-csc` the security
+   code; names (`cc-given-name`, `given-name`, `cc-family-name`, `family-name`) split at the last space, only for
+   a name of two words or more; `bday` `YYYY-MM-DD`, `bday-day`, `bday-month`, `bday-year` from the birth date;
+   the address parts from the identity's address field, one item per line, only when a postal line is recognised
+   after a street line ("8001 Zürich", "D-10115 Berlin", "Springfield, IL 62701"): the lines before it are the
+   street (`street-address` joined by line breaks, `address-line1` to `-3`), the line after it, if any, the last
+   is `country-name` and the one before that `address-level1`; otherwise no address part. A value of more than
+   500 characters is left out.
+4. A `values` is **one secret** of the budgets, whatever the number of parts: 1 a second, 20 per unlock, 60 per
+   pairing and day, then `CONFIRM_IN_APP` and *Allow once* (which names the item and `card` or `identity`). A
+   `values` that finds none of its parts (`NO_VALUE`) counts as a lookup and as the second's secret.
+5. **Every card fill needs the user's click in the app**: a card's `values` answers `CONFIRM_IN_APP` (a `secret`
+   confirmation with `what` `card` and `reason` `card`, naming the card and the page) until the user's *Allow
+   once* for this card, pairing and origin, which allows one fill within 2 minutes, whatever the card's flags and
+   the budgets say. A card with the re-prompt flag answers `REPROMPT` instead, until the user entered the master
+   passphrase in the app; that grant (this card, pairing and origin, **one** fill) is its confirmation. The web UI
+   and the importers create cards with the re-prompt flag on (the user may turn it off per card).
+6. **Identities need the scope "may fill identities"** of the pairing, off by default: without it an identity's
+   `values` answers `NO_IDENTITIES` and the app asks the user (once per unlock; *Refuse* keeps it from asking
+   again until the next unlock); *Allow filling identities* or the switch under *Browsers*
+   (`PUT /api/browsers/pairings/{id}/identities`) turns it on. Stored as `identities=1` in the pairing's file. An
+   identity with the re-prompt flag needs the grant as a card does.
+7. Every released `values` is a notice and a line of *Browser activity*, `what` `card` or `identity`. "No browser
+   access" refuses both requests.
 
 ### Saving and generating
 
@@ -1909,18 +2285,20 @@ pairing's file; a file of an earlier version has no scope (and such a version dr
 rewrites the file).
 
 **Visibility.** Every write is a notice and a line of *Browser activity* (`what`: `saved`,
-`updated`, `unchanged`, `generated`, `regenerated`).
+`updated`, `unchanged`, `generated`, `regenerated`), as every released secret and every `copy` is
+(`password`, `totp`, `copiedPassword`, `copiedCode`, `copiedUsername`, and `card` and `identity` for `values`).
 
 ### Limits
 
 | What | Limit | Beyond it |
 |---|---|---|
-| secrets (`password`, `totp`, `copyTotp`; `username` is free) | 1 per second | `RATE_LIMITED` |
+| secrets (`secret` and `copy` with `password` or `totp`, `copyTotp`, `values`; `secret` with `username` is free) | 1 per second | `RATE_LIMITED` |
 | secrets per unlock (all pairings together) | 20 | `CONFIRM_IN_APP`; *Allow once* in the app for each further secret |
 | secrets per pairing and calendar day (all instances, file `pairings/<id>.day`, updated under a lock; a count that does not parse, or that could not be written, counts as reached) | 60 | `CONFIRM_IN_APP`, whatever the unlock budget says |
-| lookups (`candidates`) | 10 per minute | `RATE_LIMITED` |
+| lookups (`candidates`, `items`; `copy` with `username`, which changes the clipboard) | 10 per minute | `RATE_LIMITED` |
+| pickers (`pick`) | one open at a time (all pairings); one every 10 seconds per pairing, after one without a choice 1, 2, 4, 8, 16 minutes until a choice; each counts as a lookup | `PICK_BUSY`, `RATE_LIMITED`, as lookups |
 | lookups per unlock | 200 | `CONFIRM_IN_APP`; *Allow 200 more lookups* |
-| an entry with the re-prompt flag (`password`, `totp`, `copyTotp`) | a grant after a re-entry in the app | `REPROMPT` |
+| an entry with the re-prompt flag (`password`, `totp`, `copyTotp`, also as `copy`, and `values` of a card or identity; not `username`, which the list shows) | a grant after a re-entry in the app | `REPROMPT` |
 | proposals (`save`, `generate`) | count as lookups: 10 a minute, 200 per unlock | as lookups |
 | writes (`write.confirm`) | one every 2 seconds | `RATE_LIMITED` (the proposal stays) |
 | writes per unlock (all pairings together) | 10 | `CONFIRM_IN_APP`; *Allow once* in the app for each further write |
@@ -1964,6 +2342,7 @@ The extension's messages are those of its popup.
 | `REPROMPT` | The entry has the re-prompt flag: the master passphrase must be entered in the app first (a write to such an entry is refused: it is changed in the app only) | Sealed; the session stays | "This login is protected: confirm it with your master passphrase in the Hatchlock app, then click again." with *Open Hatchlock* |
 | `RATE_LIMITED` | Too many requests in a short time (see "Limits"; `status` and `hello` 10 a second, `open` one per 10 s, `pair.begin` one per 30 s; the relay's `open`) | Sealed for lookups and secrets, the session stays; in clear otherwise, no session | "Too many requests at once. Wait a moment and try again." |
 | `NOT_FOUND` | The `ref` is unknown, of another session or origin, or the entry no longer matches; a write's `token` is unknown, expired, cancelled, of another origin, or the vault changed since the proposal | Sealed; the session stays | "This login changed in Hatchlock. Open Hatchlock again." |
+| `CONFIRM_SITE` | A `copy` of the password or code of a `site` match without `"confirmed":true` | Sealed; the session stays | Never seen: the popup confirms a `site` match naming both hosts before it copies; otherwise "Hatchlock could not do this (CONFIRM_SITE)." |
 | `NO_PASSWORD` | The login has no password | Sealed; the session stays | "This login has no password." |
 | `NO_TOTP` | The login has no one-time code | Sealed; the session stays | "This login has no one-time code." |
 | `PAIRING_BUSY` | Another browser has a pairing pending | No session; the other pairing goes on | Closes the port. "Another browser is connecting right now. Try again in two minutes." |
@@ -1973,12 +2352,15 @@ The extension's messages are those of its popup.
 | `MEMORY_LOW` | The app has too little free memory; nothing was done | In clear, before the request is read: the app keeps its session, the extension ends it | Closes the port. "Hatchlock is low on memory. Restart Hatchlock." |
 | `NO_WRITE` | The pairing may not save logins; the app asks the user (once per unlock) | Sealed; the session stays | "Allow this browser to save logins in the Hatchlock app, then click again." with *Open Hatchlock* |
 | `READ_ONLY` | The open vault is read-only, or the login was written by a newer version | Sealed; the session stays | "This vault is read-only. Nothing was saved." |
-| `NOT_SECURE` | A new login for an `http` page | Sealed; the session stays | "Hatchlock saves new logins only for https pages." |
-| `LOOKALIKE` | The page imitates a saved site (`host` names it) | Sealed; the session stays | "This page imitates <host>. Nothing was saved." |
+| `NOT_SECURE` | A new login for an `http` page; a card for an `http` page (`items`, `values`) | Sealed; the session stays | "Hatchlock saves new logins only for https pages." (a card is never asked for there) |
+| `LOOKALIKE` | The page imitates a saved site (`host` names it; bare for `pick`, `items` and `values`) | Sealed; the session stays | "This page imitates <host>. Nothing was saved." |
 | `AMBIGUOUS` | Several logins of this origin have this username | Sealed; the session stays | "Several logins match. Change it in the Hatchlock app." |
 | `GENERATED_ENTRY` | The target's password is generated; a typed password or a passphrase is not saved into it | Sealed; the session stays | "This login has a generated password. Change it in the Hatchlock app." |
 | `INVALID_VALUE` | A value is not plain text, empty or too long, or the generator options are invalid | Sealed; the session stays | "Hatchlock cannot save this value from the page." |
-| `UNAVAILABLE` | The app cannot do it: the bridge is not ready (`hello`, `pair.begin`), the pairing file cannot be written (`pair.confirm`, `unpair`), no clipboard (`copyTotp`) | At `hello` and in a pairing: no session, nothing stored. Sealed: the session stays, the pairing is kept | "Hatchlock could not do this (UNAVAILABLE)."; after *Disconnect*, "This browser forgot its connection. Hatchlock could not be told …" (the key is deleted here all the same) |
+| `PICK_BUSY` | The app shows a picker for another browser or page | Sealed; the session stays | "Hatchlock is waiting for a choice for another page. Choose or cancel it there first." with *Open Hatchlock* |
+| `NO_IDENTITIES` | `values` of an identity from a pairing that may not fill identities; the app asks the user (once per unlock) | Sealed; the session stays | "Allow this browser to fill identities in the Hatchlock app, then click again." with *Open Hatchlock* |
+| `NO_VALUE` | The card or identity has none of the parts `values` asked for | Sealed; the session stays | "This entry has none of the details this form asks for." |
+| `UNAVAILABLE` | The app cannot do it: the bridge is not ready (`hello`, `pair.begin`), the pairing file cannot be written (`pair.confirm`, `unpair`), no clipboard tool (`copy`, `copyTotp`; nothing is counted), or the tool failed or hung after it got the value (counted, fail closed) | At `hello` and in a pairing: no session, nothing stored. Sealed: the session stays, the pairing is kept | "Hatchlock could not do this (UNAVAILABLE)."; after *Disconnect*, "This browser forgot its connection. Hatchlock could not be told …" (the key is deleted here all the same) |
 
 The relay answers these itself, in clear (see "The relay"):
 

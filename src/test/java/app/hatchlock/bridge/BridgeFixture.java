@@ -100,6 +100,12 @@ public final class BridgeFixture implements AutoCloseable {
         int activity;
         int opened;
         final List<String> copied = new ArrayList<>();
+        /** No clipboard: {@link #copy} writes nothing, as the app's does without a clipboard tool. */
+        boolean noClipboard;
+        /** The clipboard tool fails after it got the value (it hung and was killed, say). */
+        boolean clipboardFails;
+        /** How often a lock or switch cleared the copies. */
+        int clears;
         final List<Runnable> later = new ArrayList<>();
 
         @Override
@@ -113,8 +119,20 @@ public final class BridgeFixture implements AutoCloseable {
         }
 
         @Override
-        public void copy(char[] text) {
+        public boolean copy(char[] text) {
+            if (noClipboard) {
+                return false;
+            }
             copied.add(new String(text));
+            if (clipboardFails) {
+                throw new IllegalStateException("The clipboard could not be written (tool did not finish).");
+            }
+            return true;
+        }
+
+        @Override
+        public void clearCopies() {
+            clears++;
         }
 
         @Override
@@ -152,6 +170,7 @@ public final class BridgeFixture implements AutoCloseable {
         this.files = files;
         this.store = new PairingStore(files);
         vault = new SqliteVault(dir.resolve("vault.db"), new FastTestKdf(), new SecureRandom());
+        TestVaults.manualHealth(vault); // the password check's passes run when a test asks (healthReady)
         try (Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
             TestVaults.create(vault, master);
         }
@@ -168,6 +187,53 @@ public final class BridgeFixture implements AutoCloseable {
                List<FieldDraft> fields) {
         return vault.createStoredLogin(new EntryContent("login", title, username, urls, "", List.of(), false, null,
                 reprompt), fields, password.toCharArray()).id();
+    }
+
+    /** A card with the built-in fields of the app's form (docs/vault-format-7.md 9.6); null values are left out. */
+    UUID card(String title, String holder, String number, String expiry, String cvv, String pin, String brand,
+              boolean reprompt) {
+        List<FieldDraft> fields = new ArrayList<>();
+        if (holder != null) {
+            fields.add(FieldDraft.text("Cardholder", "card.holder", holder));
+        }
+        if (number != null) {
+            fields.add(FieldDraft.hidden("Number", "card.number", number.toCharArray()));
+        }
+        if (expiry != null) {
+            fields.add(FieldDraft.date("Expiry", "card.expiry", expiry));
+        }
+        if (cvv != null) {
+            fields.add(FieldDraft.hidden("Security code", "card.cvv", cvv.toCharArray()));
+        }
+        if (pin != null) {
+            fields.add(FieldDraft.hidden("PIN", "card.pin", pin.toCharArray()));
+        }
+        if (brand != null) {
+            fields.add(FieldDraft.text("Brand", "card.brand", brand));
+        }
+        return vault.createEntry(new EntryContent("card", title, "", List.of(), "", List.of(), false, null, reprompt),
+                fields).id();
+    }
+
+    /** An identity; {@code fields} alternate role and value ({@code id.document} becomes a hidden field). */
+    UUID identity(String title, boolean reprompt, String... fields) {
+        List<FieldDraft> drafts = new ArrayList<>();
+        for (int i = 0; i < fields.length; i += 2) {
+            String role = fields[i];
+            String value = fields[i + 1];
+            drafts.add(switch (role) {
+                case "id.document" -> FieldDraft.hidden("Passport", role, value.toCharArray());
+                case "id.birthdate" -> FieldDraft.date("Birth date", role, value);
+                default -> FieldDraft.text(role, role, value);
+            });
+        }
+        return vault.createEntry(new EntryContent("identity", title, "", List.of(), "", List.of(), false, null,
+                reprompt), drafts).id();
+    }
+
+    /** Runs the vault's pending pass of the password check: the flags of the candidates are ready. */
+    void healthReady() {
+        TestVaults.awaitHealth(vault);
     }
 
     void advance(Duration duration) {

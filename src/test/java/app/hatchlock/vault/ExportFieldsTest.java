@@ -2,7 +2,12 @@ package app.hatchlock.vault;
 
 import app.hatchlock.FastTestKdf;
 import app.hatchlock.crypto.Secret;
+import app.hatchlock.importer.BitwardenJsonExport;
 import app.hatchlock.importer.CsvExport;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Notice;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.token.TokenCodec;
@@ -38,9 +43,17 @@ class ExportFieldsTest {
     }
 
     private static String csv(VaultService vault) {
+        return csv(vault, List.of());
+    }
+
+    /** The CSV export; {@code newer} the fields of later kinds it names ("title: label"), nothing is skipped. */
+    private static String csv(VaultService vault, List<String> newer) {
         List<String> skipped = new ArrayList<>();
-        byte[] bytes = CsvExport.build(vault, vault.entries(), skipped);
+        List<Notice> warnings = new ArrayList<>();
+        byte[] bytes = CsvExport.build(vault, vault.entries(), skipped, warnings);
         assertEquals(List.of(), skipped);
+        assertEquals(newer, warnings.stream().map(w -> w.data().get("title") + ": " + w.data().get("labels")).toList());
+        assertTrue(warnings.stream().allMatch(w -> w.code() == Code.EXPORT_FIELD_OF_NEWER_VERSION), warnings.toString());
         return new String(bytes, UTF_8);
     }
 
@@ -102,9 +115,13 @@ class ExportFieldsTest {
             vault.add(new EntryDraft("fine.example", "me", "", ""), PasswordPolicy.DEFAULT);
 
             List<String> skipped = new ArrayList<>();
-            String csv = new String(CsvExport.build(vault, vault.entries(), skipped), UTF_8);
-            assertEquals(List.of("Broken login: password", "Damaged: Bytes", "Damaged: Code", "Damaged: Key"), skipped.stream()
+            List<Notice> warnings = new ArrayList<>();
+            String csv = new String(CsvExport.build(vault, vault.entries(), skipped, warnings), UTF_8);
+            assertEquals(List.of("Broken login: password", "Damaged: Bytes", "Damaged: Code"), skipped.stream()
                     .sorted().toList());
+            // the field of a later kind is not opened at all: named as such, not as damaged
+            assertEquals(List.of(Map.of("title", "Damaged", "count", 1, "labels", "\"Key\"")),
+                    warnings.stream().map(Notice::data).toList());
             assertTrue(csv.contains("still here"), "the rest of the damaged entry");
             assertTrue(csv.contains("2468"));
             assertTrue(csv.contains("fine.example"));
@@ -134,14 +151,116 @@ class ExportFieldsTest {
                     .replace("\"fields\":[]", "\"fields\":[" + text("dough", "Oven", "", "220 C") + "]").getBytes(UTF_8),
                     Map.of());
 
-            String csv = csv(vault);
+            String csv = csv(vault, List.of("Bread: \"Oven\""));
             assertEquals(5, csv.split("\r\n").length, "header and four rows: nothing failed\n" + csv);
             assertTrue(csv.contains("\"\",\"\",\"login\",\"github.com\",\"\",\"hatchlock-token: "
                     + TokenCodec.encode(login.token()) + "\",\"0\",\"https://github.com\",\"octo\",\"" + password + "\",\"\""));
             assertTrue(csv.contains("\"\",\"\",\"note\",\"Shopping list\",\"milk\",\"\",\"0\",\"\",\"\",\"\",\"\""), csv);
             assertTrue(csv.contains("\"\",\"\",\"login\",\"Card\",\"Address:\nStreet 1\nTown\n\nAnswer:\na: b\","
                     + "\"Holder: Jane\nNumber: 4242 4242 4242 4242\nValid until: 2029-03\",\"0\",\"\",\"\",\"\",\"\""), csv);
-            assertTrue(csv.contains("\"\",\"\",\"login\",\"Bread\",\"\",\"Oven: 220 C\",\"0\",\"\",\"\",\"\",\"\""), csv);
+            // a field of a later kind: its value is not exported
+            assertTrue(csv.contains("\"\",\"\",\"login\",\"Bread\",\"\",\"\",\"0\",\"\",\"\",\"\",\"\""), csv);
+            assertFalse(csv.contains("220 C"), csv);
         }
+    }
+
+    /**
+     * An entry of a later kind (username, password) with fields of later kinds whose value and secret records are
+     * valid UTF-8, and a known hidden field; and an entry of a later kind with only a username.
+     */
+    private static void insertLaterEntry(SqliteVault vault) {
+        UUID password = UUID.randomUUID();
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        UUID sealed = UUID.randomUUID();
+        UUID pin = UUID.randomUUID();
+        String fields = "[{\"id\":\"" + UUID.randomUUID() + "\",\"kind\":\"passkey\",\"label\":\"Key\",\"role\":\"\","
+                + "\"value\":\"LATER-VALUE\",\"secrets\":[\"" + first + "\",\"" + second + "\"],\"ext\":{},\"crit\":[]},"
+                + "{\"id\":\"" + UUID.randomUUID() + "\",\"kind\":\"sealed\",\"label\":\"Vault code\",\"role\":\"\","
+                + "\"secret\":\"" + sealed + "\",\"ext\":{},\"crit\":[]}," + hidden("PIN", "", pin, "") + "]";
+        vault.insertRawEntryForTest(Format7VaultTest.entryJson("recipe", "Later", null, ",\"ext\":{},\"crit\":[]")
+                        .replace("\"username\":\"\"", "\"username\":\"chef\"")
+                        .replace("\"secret\":null", "\"secret\":\"" + password + "\"")
+                        .replace("\"fields\":[]", "\"fields\":" + fields).getBytes(UTF_8),
+                Map.of(password, "later password".getBytes(UTF_8), first, "LATER-SECRET-1".getBytes(UTF_8),
+                        second, "LATER-SECRET-2".getBytes(UTF_8), sealed, "LATER-SECRET-3".getBytes(UTF_8),
+                        pin, "2468".getBytes(UTF_8)));
+        // a later kind with a username and no password
+        vault.insertRawEntryForTest(Format7VaultTest.entryJson("recipe", "Later account", null, ",\"ext\":{},\"crit\":[]")
+                .replace("\"username\":\"\"", "\"username\":\"cook\"").getBytes(UTF_8), Map.of());
+    }
+
+    private static void assertNothingOfLaterFields(String export) {
+        for (String value : List.of("LATER-VALUE", "LATER-SECRET-1", "LATER-SECRET-2", "LATER-SECRET-3")) {
+            assertFalse(export.contains(value), value + " in\n" + export);
+        }
+    }
+
+    private static void assertNamed(List<Notice> warnings) {
+        List<Notice> newer = warnings.stream().filter(w -> w.code() == Code.EXPORT_FIELD_OF_NEWER_VERSION).toList();
+        // one warning per entry, with the number and the labels of its fields of later kinds
+        assertEquals(List.of(Map.of("title", "Later", "count", 2, "labels", "\"Key\", \"Vault code\"")),
+                newer.stream().map(Notice::data).toList());
+        assertEquals("Later: 2 fields of a newer Hatchlock version are not exported (\"Key\", \"Vault code\"). Open the"
+                + " vault with that version to export them.", newer.getFirst().message());
+    }
+
+    /** CSV: neither value nor secrets of a field of a later kind; named in the warnings, not as damaged. */
+    @Test
+    void theCsvExportLeavesOutFieldsOfLaterKindsAndNamesThem() throws Exception {
+        try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
+             Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
+            TestVaults.create(vault, master);
+            insertLaterEntry(vault);
+            List<String> skipped = new ArrayList<>();
+            List<Notice> warnings = new ArrayList<>();
+            String csv = new String(CsvExport.build(vault, vault.entries(), skipped, warnings), UTF_8);
+            assertNothingOfLaterFields(csv);
+            assertNamed(warnings);
+            assertEquals(List.of(), skipped);
+            assertTrue(csv.contains("\"PIN: 2468\",\"0\",\"\",\"chef\",\"later password\""), csv);
+            assertTrue(csv.contains("\"Later account\",\"\",\"\",\"0\",\"\",\"cook\""), csv);
+        }
+    }
+
+    /**
+     * The complete export, plain and as it is encrypted (with attachments): neither value nor secrets of a field of
+     * a later kind, named in the warnings; an entry of a later kind keeps its username and password (a login).
+     */
+    @Test
+    void theCompleteExportLeavesOutFieldsOfLaterKindsAndKeepsTheUsername() throws Exception {
+        try (SqliteVault vault = new SqliteVault(file(), kdf, RANDOM);
+             Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
+            TestVaults.create(vault, master);
+            insertLaterEntry(vault);
+            for (boolean encrypted : new boolean[]{false, true}) {
+                List<String> skipped = new ArrayList<>();
+                List<Notice> warnings = new ArrayList<>();
+                byte[] bytes = BitwardenJsonExport.build(vault, vault.entries(), skipped, warnings, encrypted);
+                String json = new String(bytes, UTF_8);
+                assertNothingOfLaterFields(json);
+                assertNamed(warnings);
+                assertEquals(List.of(), skipped);
+                JsonNode items = new ObjectMapper().readTree(bytes).get("items");
+                JsonNode later = item(items, "Later");
+                assertEquals(1, later.get("type").asInt(), "a login: Bitwarden's secure note has no username");
+                assertEquals("chef", later.get("login").get("username").asText());
+                assertEquals("later password", later.get("login").get("password").asText());
+                assertTrue(json.contains("2468"), "the known hidden field");
+                JsonNode account = item(items, "Later account");
+                assertEquals(1, account.get("type").asInt());
+                assertEquals("cook", account.get("login").get("username").asText());
+                assertTrue(account.get("login").get("password").isNull());
+            }
+        }
+    }
+
+    private static JsonNode item(JsonNode items, String name) {
+        for (JsonNode item : items) {
+            if (item.get("name").asText().equals(name)) {
+                return item;
+            }
+        }
+        throw new AssertionError(name + " not in " + items);
     }
 }

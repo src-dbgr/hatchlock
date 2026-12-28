@@ -126,6 +126,8 @@ class BrowsersApiTest {
         assertEquals(200, list.statusCode());
         JsonNode browsers = JSON.readTree(list.body());
         assertEquals(1, browsers.path("pairings").size());
+        assertTrue(browsers.path("unavailable").isNull());
+        assertTrue(browsers.path("unavailableDetail").isNull(), "no reason while the bridge runs");
         JsonNode pairing = browsers.path("pairings").path(0);
         assertEquals(id, pairing.path("id").asText());
         assertEquals("Laptop", pairing.path("label").asText());
@@ -175,6 +177,24 @@ class BrowsersApiTest {
         assertEquals(400, send("PUT", "/api/settings/browser-access", "{}").statusCode());
     }
 
+    /** "Search in Hatchlock": the flow itself is in BridgePickTest (a pick here would open a real browser). */
+    @Test
+    void aChoiceNeedsAnOpenPickerAndALogin() throws Exception {
+        assertNull(bridgeState().path("pick").asText(null), "no picker");
+        assertEquals(404, send("POST", "/api/browsers/picks/0123456789abcdef/choose",
+                "{\"entry\":\"" + java.util.UUID.randomUUID() + "\",\"addWebsite\":true}").statusCode());
+        assertEquals(404, send("POST", "/api/browsers/picks/0123456789abcdef/cancel", null).statusCode());
+        assertEquals(404, send("POST", "/api/browsers/picks/0123456789abcdef/sites",
+                "{\"entry\":\"" + java.util.UUID.randomUUID() + "\"}").statusCode());
+        HttpResponse<String> noEntry = send("POST", "/api/browsers/picks/0123456789abcdef/choose", "{}");
+        assertEquals(400, noEntry.statusCode());
+        assertEquals("VALUE_REQUIRED", JSON.readTree(noEntry.body()).path("reason").asText());
+        assertEquals(400, send("POST", "/api/browsers/picks/0123456789abcdef/choose", "{\"entry\":\"x\"}")
+                .statusCode());
+        vaults.lockVault();
+        assertEquals(423, send("POST", "/api/browsers/picks/0123456789abcdef/cancel", null).statusCode());
+    }
+
     @Test
     void unknownConfirmationsAndALockedVaultAreRefused() throws Exception {
         assertEquals(404, send("POST", "/api/browsers/confirmations/0123456789abcdef/allow", null).statusCode());
@@ -211,6 +231,8 @@ class BrowsersApiTest {
         JsonNode status = JSON.readTree(send("GET", "/api/browsers/hosts", null).body());
         assertEquals(installation.top().toString(), status.path("installation").asText());
         assertTrue(status.path("refusal").isNull());
+        assertTrue(status.path("refusalDetail").isNull());
+        assertEquals(0, status.path("noticeDetails").size());
         assertFalse(status.path("placeholderIds").asBoolean());
         assertEquals("NOT_SET_UP", status.path("browsers").get(0).path("state").asText());
         assertEquals("Chrome", status.path("browsers").get(0).path("browser").asText());
@@ -218,10 +240,15 @@ class BrowsersApiTest {
         JsonNode setUp = JSON.readTree(send("POST", "/api/browsers/hosts/setup", null).body());
         assertEquals("SET_UP", setUp.path("browsers").get(0).path("state").asText());
         assertTrue(setUp.path("changes").get(0).asText().startsWith("Chrome: set up"));
+        JsonNode change = setUp.path("changeDetails").get(0);
+        assertEquals("HOST_SET_UP", change.path("reason").asText(), "the same with its code");
+        assertEquals("Chrome", change.path("data").path("browser").asText());
+        assertEquals(setUp.path("changes").get(0).asText(), change.path("message").asText());
         assertTrue(Files.exists(home.resolve(".config/google-chrome/NativeMessagingHosts/app.hatchlock.bridge.json")));
 
         JsonNode removed = JSON.readTree(send("POST", "/api/browsers/hosts/remove", null).body());
         assertEquals("Chrome: removed", removed.path("changes").get(0).asText());
+        assertEquals("HOST_REMOVED", removed.path("changeDetails").get(0).path("reason").asText());
         vaults.lockVault();
         assertEquals(423, send("POST", "/api/browsers/hosts/setup", null).statusCode());
         assertEquals(423, send("GET", "/api/browsers/hosts", null).statusCode());
@@ -234,6 +261,7 @@ class BrowsersApiTest {
         assertTrue(setUp.path("installation").isNull());
         // this version ships placeholder extension ids: setup refuses before it looks at the installation
         assertTrue(setUp.path("refusal").asText().contains("not published yet"), setUp.toString());
+        assertEquals("HOSTS_NOT_PUBLISHED", setUp.path("refusalDetail").path("reason").asText());
         assertTrue(setUp.path("placeholderIds").asBoolean());
         assertEquals(0, setUp.path("changes").size());
     }

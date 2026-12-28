@@ -58,9 +58,12 @@ public record PasswordHealth(int checked, List<Issue> issues, List<String> skipp
      * @param setAt      when the password was set; null if not known (set before Hatchlock recorded it, imported,
      *                   or changed by an older version)
      * @param old        set more than {@link #OLD_AFTER} ago
+     * @param breachedEarlier found by the user's last check with a Pwned Passwords file in this unlock, and not
+     *                   changed since: for a report without the file, so that it says what the browser shows
      */
     public record Issue(UUID id, String title, String username, boolean generated, int bits, boolean weak,
-                        int reuseGroup, int reuseCount, long breached, java.time.Instant setAt, boolean old) {
+                        int reuseGroup, int reuseCount, long breached, java.time.Instant setAt, boolean old,
+                        boolean breachedEarlier) {
     }
 
     /**

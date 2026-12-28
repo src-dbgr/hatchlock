@@ -73,6 +73,11 @@ export const server = {
   "server.MASTER_REQUIRED": "This token was created outside the vault; enter the master passphrase to import it.",
   "server.MASTER_RE_ENTRY_ONLY": "This version confirms sensitive actions with the master passphrase only.",
   "server.NO_MASTER": "This vault is unlocked with a passkey. Use the Hatchlock version that added passkeys, or a newer one, or your recovery code.",
+  "server.SLOT_NOT_FOUND": "The vault has no such device any more (it may have been removed meanwhile). Nothing was changed.",
+  "server.SLOT_NOT_REMOVABLE.master": "The master passphrase is not removed here: set a new one instead. Nothing was changed.",
+  "server.SLOT_NOT_REMOVABLE.recovery": "The recovery code is never removed, only replaced by a new one. Nothing was changed.",
+  "server.SLOT_NOT_REMOVABLE.passkey": "This version does not remove passkeys. Nothing was changed.",
+  "server.SLOT_NOT_REMOVABLE.newer": "This way to unlock the vault was added by a newer Hatchlock; this version keeps it as it is. Nothing was changed.",
   "server.SLOT_POLICY.unknownSlot": "The vault has a way to unlock it that this version does not know.",
   "server.SLOT_POLICY.tooMany": "The vault would have too many ways to unlock it of one kind.",
   "server.SLOT_POLICY.noRecovery": "The vault needs a recovery code and a master passphrase.",
@@ -84,9 +89,9 @@ export const server = {
 
   // ---- errors: recovery code ----
   "server.RECOVERY_CODE_TYPO.LENGTH": "A recovery code has 55 characters (11 groups of 5); this one has {length}.",
-  "server.RECOVERY_CODE_TYPO.CHARACTER": "A recovery code has only the digits 0–9 and the letters A–Z without I, L, O and U.",
+  "server.RECOVERY_CODE_TYPO.CHARACTER": "A recovery code has only the digits 0–9 and the letters A–Z except U.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.group":
-    "A recovery code has only the digits 0–9 and the letters A–Z without I, L, O and U. Check group {group}.",
+    "A recovery code has only the digits 0–9 and the letters A–Z except U. Check group {group}.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.letterU": "U is not used in recovery codes.",
   "server.RECOVERY_CODE_TYPO.CHARACTER.letterU.group": "U is not used in recovery codes. Check group {group}.",
   "server.RECOVERY_CODE_TYPO.CHECKSUM": "This recovery code has a typo. Check it group by group.",
@@ -186,6 +191,14 @@ export const server = {
   "server.INVALID_TOKEN.parameters": "The token has parameters this version does not support.",
   "server.TOKEN_OWN_SALT": "This token cannot be imported: its salt is one of the vault’s own keys.",
   "server.NO_KEY_FOR_TOKEN": "The vault has no key for this token.",
+  "server.REKEY_OFFER_MISMATCH":
+    "The re-key asks for another new master passphrase, key file or removal of slots than the recovery code was offered for. Nothing was changed; start the re-key again.",
+  "server.NO_ROTATION": "There is no rotation list: the vault has not been re-keyed, or its list was closed.",
+  "server.REKEY_KEYRING_FULL":
+    "The vault cannot keep the key of the passwords from before the re-key: its keyring is full ({max} keys). Finish the rotation of the previous re-key (“Forget passwords from before the re-key”), or delete entries with tokens made outside the vault, then re-key.",
+  "server.REKEY_REMOVES_SLOTS":
+    "A re-key removes the {passkeys} passkey(s) and {devices} device(s) that open this vault; this version cannot keep them. Confirm that they are removed (add them again afterwards).",
+  "server.ROTATION_OPEN": "{open} entries are still on the rotation list: change their passwords at the sites and check them off first.",
   "server.KEYRING_FULL":
     "The vault cannot hold the keys of more than {max} different tokens made outside it. Delete entries that use such tokens, or add the password with a new token.",
   "server.TAG_EMPTY.tag": "Choose the tag to rename.",
@@ -359,6 +372,12 @@ export const server = {
   "server.ITEM_ATTACHMENT_LEFT_OUT.tooLarge": "{where}: an attachment larger than 1 MiB not imported.",
   "server.ITEM_ATTACHMENT_LEFT_OUT.beyond": "{where}: an attachment beyond the 10 an entry may have not imported.",
   "server.ITEM_ATTACHMENT_LEFT_OUT.vaultFull": "{where}: an attachment beyond the 32 MiB a vault may hold not imported.",
+  "server.ITEM_ATTACHMENT_LEFT_OUT.damaged":
+    "{where}: an attachment whose content does not match its size or SHA-512 not imported (the file is damaged or was changed).",
+  "server.ATTACHMENTS_WITHOUT_ITEM": {
+    one: "{count} attachment of no entry in the file not imported.",
+    other: "{count} attachments of no entry in the file not imported.",
+  },
   "server.ITEM_ATTACHMENTS.protonPass": { one: "{where}: {count} attachment not imported.", other: "{where}: {count} attachments not imported." },
   "server.ITEM_UNKNOWN_FIELD_TYPE": "{where}: a custom field of a type this version does not know not imported.",
   "server.ITEM_ATTACHMENTS": { one: "{where}: {count} attachment not imported (an export file does not contain them).", other: "{where}: {count} attachments not imported (an export file does not contain them)." },
@@ -389,7 +408,15 @@ export const server = {
   "server.ITEM_NOTES_AS_BODY": "{where}: the notes are longer than {max} characters, imported as the secret text of the note.",
   "server.ITEM_NOTES_AS_FIELDS": "{where}: the notes are longer than {max} characters, imported as hidden fields “Notes”.",
 
-  // ---- warnings of a complete export ----
+  // ---- warnings of an export ----
+  "server.EXPORT_FIELD_OF_NEWER_VERSION": {
+    one: "{title}: 1 field of a newer Hatchlock version is not exported ({labels}). Open the vault with that version to export it.",
+    other: "{title}: {count} fields of a newer Hatchlock version are not exported ({labels}). Open the vault with that version to export them.",
+  },
+  "server.EXPORT_MORE_WARNINGS": {
+    one: "1 more warning ({total} in all); the command line export (hatch export) shows them all.",
+    other: "{count} more warnings ({total} in all); the command line export (hatch export) shows them all.",
+  },
   "server.EXPORT_TOO_LARGE_TO_IMPORT":
     "The export has {size} MiB, more than Hatchlock imports ({max} MiB): it cannot be imported into Hatchlock as one file. Keep a backup of the vault file to restore it.",
   "server.EXPORT_TITLE_TOO_LONG": "{title}: the title is longer than Bitwarden imports.",
@@ -457,8 +484,78 @@ export const server = {
   "server.LOST_ATTACHMENT_FILES.tooLarge": "Attachments larger than 1 MiB",
   "server.LOST_ATTACHMENT_FILES.beyond": "Attachments beyond 10 per entry",
   "server.LOST_ATTACHMENT_FILES.vaultFull": "Attachments beyond the 32 MiB a vault may hold",
+  "server.LOST_ATTACHMENT_FILES.damaged": "Attachments whose content does not match its size or SHA-512",
   "server.LOST_ATTACHMENTS.protonPass": "Attachments (Proton Pass exports them as separate files, not imported)",
   "server.LOST_ALIASES": "Alias settings (only the alias address is kept; the alias stays at Proton)",
   "server.LOST_ANDROID_APPS": "Linked Android apps",
   "server.LOST_UNKNOWN_FIELD_TYPE": "Custom fields of a type this version does not know",
+
+  // ---- the browser connection (GET /api/browsers, /api/browsers/hosts) ----
+  "server.BRIDGE_NOT_STARTED": "The browser connection has not started.",
+  "server.BRIDGE_PAIRINGS_FOLDER": "The browser connection is off: the folder for browser pairings cannot be used.",
+  "server.BRIDGE_INSTANCE_FOLDER": "The browser connection is off: the instance folder cannot be used.",
+  "server.BRIDGE_START_INSTANCE_FOLDER": "The browser connection could not start: the instance folder cannot be used.",
+  "server.BRIDGE_FOLDER_NOT_PRIVATE": "The browser connection is off: the folder {folder} is not private.",
+  "server.BRIDGE_INSTANCE_FOLDER_NOT_PRIVATE":
+    "The browser connection is off: the folder {folder} is not private (it is a link, it belongs to another user, or others may change it). The hatch commands work.",
+  "server.BRIDGE_NO_RUNTIME_FOLDER":
+    "The browser connection is off: the path of the instance folder is too long for a socket, and there is no private runtime folder.",
+  "server.BRIDGE_PATH_TOO_LONG": "The browser connection is off: no folder has a short enough path for its socket.",
+  "server.BRIDGE_FILE_NOT_WRITTEN": "The browser connection could not start: its file could not be written.",
+  "server.BRIDGE_START_FAILED": "The browser connection could not start ({exception}).",
+  "server.BRIDGE_SOCKET_LOST": "The browser connection stopped: its socket could not be bound again.",
+  "server.BRIDGE_STOPPED": "The browser connection has stopped.",
+  "server.HOSTS_NOT_PUBLISHED":
+    "The Hatchlock browser extension is not published yet, so this version registers no browser: its extension ids are still placeholders, and a placeholder add-on id could be claimed by someone else's add-on.",
+  "server.HOSTS_NOT_PUBLISHED_DEVELOPMENT":
+    "The Hatchlock browser extension is not published yet. The browsers marked as such are set up for its development build (hatch browser setup --dev); the normal setup registers no browser until the extension is published, because a placeholder add-on id could be claimed by someone else's add-on.",
+  "server.HOSTS_NOT_INSTALLED":
+    "Browsers can be set up only from an installed Hatchlock (the .dmg, .msi, .zip, .deb or .tar.gz package), not from the jar or a development build.",
+  "server.HOSTS_INSTALLATION_REFUSED.mac": "{cause} Move Hatchlock to Applications first, then set up again.",
+  "server.HOSTS_INSTALLATION_REFUSED.windows":
+    "{cause} Move Hatchlock to %LOCALAPPDATA%\\Programs\\Hatchlock (or install it with the .msi), then set up again.",
+  "server.HOSTS_INSTALLATION_REFUSED.linux":
+    "{cause} Install the .deb, or unpack the .tar.gz into ~/.local/opt/hatchlock, then set up again.",
+  "server.INSTALLATION_PATH.notAbsolute": "{path} is not an absolute path.",
+  "server.INSTALLATION_PATH.notInApplications": "{path} is not in /Applications or ~/Applications.",
+  "server.INSTALLATION_PATH.relayMissing": "{path} is missing (the relay).",
+  "server.INSTALLATION_PATH.cannotCheck": "{path} cannot be checked.",
+  "server.INSTALLATION_PATH.notRealFolder": "{path} is not a real folder.",
+  "server.INSTALLATION_PATH.notRealFile": "{path} is not a real file.",
+  "server.INSTALLATION_PATH.missing": "{path} is missing.",
+  "server.INSTALLATION_PATH.link": "{path} is a link or junction.",
+  "server.INSTALLATION_PATH.tooManyFiles": "{path} has too many files.",
+  "server.INSTALLATION_PATH.specialFile": "{path} is a junction or special file.",
+  "server.INSTALLATION_PATH.linkLeaves": "{path} is a link that leaves the installation.",
+  "server.INSTALLATION_PATH.owner": "{path} is owned by {owner}.",
+  "server.INSTALLATION_PATH.everyoneWrites": "{path} is writable by everyone.",
+  "server.INSTALLATION_PATH.groupWrites": "{path} is writable by the group {groupName}.",
+  "server.INSTALLATION_PATH.acl": "{path} has an access control list (setfacl) that may let others write.",
+  "server.INSTALLATION_PATH.othersRename": "{path} lets others rename what it contains.",
+  "server.INSTALLATION_PATH.noSecurityInfo": "{path} has no security information.",
+  "server.INSTALLATION_PATH.otherAccount": "{path} is owned by another account.",
+  "server.INSTALLATION_PATH.othersChange": "{path} lets others change it.",
+  "server.INSTALLATION_PATH.othersReplace": "{path} lets others rename it or change its permissions.",
+  "server.INSTALLATION_PATH.othersRemove": "{path} lets others remove what it contains.",
+  "server.INSTALLATION_PATH.noAccessList": "{path} lets everyone change it (no access list).",
+  "server.INSTALLATION_PATH.unknownAccessEntry": "{path} has an access entry that cannot be checked.",
+  "server.HOST_SET_UP": "{browser}: set up ({manifest})",
+  "server.HOST_SET_UP_DEVELOPMENT": "{browser}: set up for the development build ({manifest})",
+  "server.HOST_NOT_SET_UP": "{browser}: not set up. {cause}",
+  "server.HOST_SETUP_FAILED": "{browser}: could not be set up ({detail})",
+  "server.HOSTS_NO_BROWSER":
+    "No supported browser was found for this user (Chrome, Edge, Brave, Chromium, Firefox). Start the browser once, then set up again.",
+  "server.HOST_REMOVED": "{browser}: removed",
+  "server.HOST_REMOVE_FAILED": "{browser}: could not be removed ({detail})",
+  "server.HOSTS_NOTHING_REGISTERED": "Nothing was registered.",
+  "server.HOST_REMOVED_AT_START.unreadable": "Hatchlock removed its registration for {browser}: its manifest cannot be read.",
+  "server.HOST_REMOVED_AT_START.notRelay":
+    "Hatchlock removed its registration for {browser}: {relay} is not the relay of a Hatchlock installation.",
+  "server.HOST_REMOVED_AT_START.foreignManifest":
+    "Hatchlock removed its registration for {browser}: its manifest is not one that Hatchlock writes (other extension ids or other fields).",
+  "server.HOST_REMOVED_AT_START.placeholderIds":
+    "Hatchlock removed its registration for {browser}: its manifest allows the placeholder extension ids.",
+  "server.HOST_REMOVED_AT_START.refused": "Hatchlock removed its registration for {browser}: {cause}",
+  "server.HOST_REMOVED_AT_START.checkFailed":
+    "Hatchlock removed its registration for {browser}, or tried to: it could not be checked or removed ({detail}).",
 } as const satisfies Record<string, Message>;

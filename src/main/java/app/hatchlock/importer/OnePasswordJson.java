@@ -483,7 +483,8 @@ public final class OnePasswordJson {
             }
             boolean favorite = item.get("favIndex") instanceof Num(String literal) && !literal.startsWith("-")
                     && !literal.matches("0+(\\.0*)?");
-            EntryContent entry = new EntryContent(kind, title, username, urls, notes, tags(names), favorite, null, false);
+            EntryContent entry = new EntryContent(kind, title, username, urls, notes, tags(names), favorite, null,
+                    EntryContent.CARD.equals(kind)); // an imported card asks for the master first, as a new one
             if (!pendingFiles.isEmpty() && (file.skippedDuplicates == null
                     || !file.skippedDuplicates.matches(ImportItem.draftOf(entry)))) {
                 pendingFiles.forEach(this::attachment); // a duplicate the import skips: its files are never read

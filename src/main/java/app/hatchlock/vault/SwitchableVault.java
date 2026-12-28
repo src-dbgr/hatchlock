@@ -204,6 +204,40 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized RecoveryCodeOffer offerRekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile,
+                                                     boolean removeOtherSlots)
+            throws WrongMasterException, WrongKeyFileException {
+        return current.offerRekey(reEntry, newMaster, newKeyFile, removeOtherSlots);
+    }
+
+    @Override
+    public synchronized RekeyOutcome rekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile,
+                                           boolean removeOtherSlots, RecoveryConfirmation confirmation)
+            throws WrongMasterException, WrongKeyFileException {
+        return current.rekey(reEntry, newMaster, newKeyFile, removeOtherSlots, confirmation);
+    }
+
+    @Override
+    public synchronized Optional<RotationList> rotation() {
+        return current.rotation();
+    }
+
+    @Override
+    public synchronized Optional<RotationList.Summary> rotationSummary() {
+        return current.rotationSummary();
+    }
+
+    @Override
+    public synchronized void rotationDone(UUID id) {
+        current.rotationDone(id);
+    }
+
+    @Override
+    public synchronized ForgetOutcome forgetBeforeRekey(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        return current.forgetBeforeRekey(reEntry);
+    }
+
+    @Override
     public synchronized void commitRecoveryCode(RecoveryConfirmation confirmation) {
         current.commitRecoveryCode(confirmation);
     }
@@ -257,6 +291,16 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     @Override
     public synchronized SlotSummary slots() {
         return current.slots();
+    }
+
+    @Override
+    public synchronized List<SlotInfo> slotList() {
+        return current.slotList();
+    }
+
+    @Override
+    public synchronized SlotInfo removeDeviceSlot(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
+        return current.removeDeviceSlot(reEntry, id);
     }
 
     @Override
@@ -406,6 +450,21 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized List<BridgeItem> bridgeItems(String kind, int limit) {
+        return current.bridgeItems(kind, limit);
+    }
+
+    @Override
+    public synchronized BridgeItem bridgeItem(UUID id, String kind) {
+        return current.bridgeItem(id, kind);
+    }
+
+    @Override
+    public synchronized BridgeFields bridgeFields(UUID id, String kind, java.util.Set<String> roles, boolean granted) {
+        return current.bridgeFields(id, kind, roles, granted);
+    }
+
+    @Override
     public synchronized boolean bridgeHistoryFull(UUID id) {
         return current.bridgeHistoryFull(id);
     }
@@ -426,6 +485,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized BridgeCode bridgeTotp(UUID id, boolean granted, java.time.Instant at) {
+        return current.bridgeTotp(id, granted, at);
+    }
+
+    @Override
     public synchronized boolean cardNumberHint() {
         return current.cardNumberHint();
     }
@@ -438,6 +502,26 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     @Override
     public synchronized PasswordHealth passwordHealth(app.hatchlock.health.BreachList breaches) {
         return current.passwordHealth(breaches);
+    }
+
+    @Override
+    public synchronized int bridgeHealth(UUID id) {
+        return current.bridgeHealth(id);
+    }
+
+    @Override
+    public synchronized boolean bridgeHealthUnavailable() {
+        return current.bridgeHealthUnavailable();
+    }
+
+    @Override
+    public synchronized void markBridgeWritten(UUID id) {
+        current.markBridgeWritten(id);
+    }
+
+    @Override
+    public synchronized long healthPassCost() {
+        return current.healthPassCost();
     }
 
     @Override
@@ -458,6 +542,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     @Override
     public synchronized byte[] attachment(UUID id, UUID attachmentId) {
         return current.attachment(id, attachmentId);
+    }
+
+    @Override
+    public synchronized int attachmentInto(UUID id, UUID attachmentId, byte[] buffer) {
+        return current.attachmentInto(id, attachmentId, buffer);
     }
 
     @Override

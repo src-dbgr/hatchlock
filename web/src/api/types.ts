@@ -73,6 +73,8 @@ export interface StateInfo {
   slots: SlotSummary;
   /** While unlocked: the vault's recovery code, never the code itself; null otherwise. */
   recoveryCode: RecoveryCodeInfo | null;
+  /** While unlocked after a re-key: the open rotation list (since when, how many entries open); else null. */
+  rotation?: RotationState | null;
   /** The browser bridge (docs/API.md "Browsers"); absent in states of servers without it. */
   bridge?: BridgeInfo;
 }
@@ -97,7 +99,7 @@ export interface BrowserNotice {
   label: string;
   entry: string;
   host: string;
-  /** "password", "totp", "copiedCode"; for logins the browser saved: "saved", "updated", "unchanged", "generated", "regenerated". */
+  /** "password", "totp", "copiedCode", "copiedPassword", "copiedUsername"; for logins the browser saved: "saved", "updated", "unchanged", "generated", "regenerated". */
   what: string;
 }
 
@@ -109,7 +111,7 @@ export interface BrowserNotice {
  */
 export interface BrowserConfirmation {
   id: string;
-  kind: "secret" | "lookups" | "reprompt" | "write" | "writeScope";
+  kind: "secret" | "lookups" | "reprompt" | "write" | "writeScope" | "identityScope";
   browser: string;
   label: string;
   entry: string | null;
@@ -120,7 +122,27 @@ export interface BrowserConfirmation {
   /** "write": "create" (a new login) or "update" (replaces the password of `entry`); null for other kinds. */
   action?: "create" | "update" | null;
   /** "write": why it needs a click: "unlock", "daily", "entryDaily" (the login's replacement of the day was used), "historyFull" (the oldest previous password would be dropped). */
-  reason?: "unlock" | "daily" | "entryDaily" | "historyFull" | null;
+  reason?: "unlock" | "daily" | "entryDaily" | "historyFull" | "card" | null;
+}
+
+/**
+ * "Search in Hatchlock" (docs/API.md "Choosing a login in the app"): a browser's page has no login, and the user
+ * asked there to choose one here. Only the choice reaches the browser, never the search or the list.
+ */
+export interface BrowserPick {
+  id: string;
+  browser: string;
+  label: string;
+  /** The page as scheme, host and port (the port only if it is not the scheme's default): https://example.com. */
+  origin: string;
+  /** ASCII (A-labels), as the browser reported it. */
+  host: string;
+  /** https: the website is added to the chosen login by default; http: not. */
+  secure: boolean;
+  /** A saved site the page may be a sister of (a weak lookalike), or null. */
+  lookalike: string | null;
+  /** ISO-8601: the picker closes without a choice then. */
+  expires: string;
 }
 
 /** What GET /api/state tells about the bridge; pairing, notices, confirmations and browserAccess only while unlocked. */
@@ -135,6 +157,22 @@ export interface BridgeInfo {
   confirmations: BrowserConfirmation[];
   /** The open vault's setting; null while locked. */
   browserAccess: boolean | null;
+  /** The open picker, or null (absent in servers without it). */
+  pick?: BrowserPick | null;
+  /** A browser asked to see the password check of one login (absent in servers without it). */
+  healthFocus?: BrowserHealthFocus | null;
+}
+
+/**
+ * "Open in Hatchlock" beside a login's findings in the browser extension's popup: the password check opens at
+ * that entry. Only the entry's id; the browser learns nothing of what the check shows.
+ */
+export interface BrowserHealthFocus {
+  id: string;
+  /** The entry's id. */
+  entry: string;
+  /** ISO-8601: dropped then if no tab showed it. */
+  expires: string;
 }
 
 /** A paired browser profile (one per profile, for all vaults on this computer). */
@@ -148,6 +186,8 @@ export interface BrowserPairing {
   lastUsed: string;
   /** "May save logins": the browser may save logins and generate passwords into unlocked vaults (off by default). */
   write: boolean;
+  /** "May fill identities": the browser may fill identities into web forms (off by default). */
+  identities: boolean;
 }
 
 /** One release in Browser activity (memory only, the last 100). */
@@ -163,7 +203,9 @@ export interface BrowserActivity {
 /** GET /api/browsers. */
 export interface BrowsersInfo {
   available: boolean;
+  /** Why the connection does not run, in English; the app shows `unavailableDetail` (the same with its code). */
   unavailable: string | null;
+  unavailableDetail?: ServerNotice | null;
   pairings: BrowserPairing[];
   browserAccess: boolean;
   activity: BrowserActivity[];
@@ -185,14 +227,18 @@ export interface BrowserHostStatus {
 export interface BrowserHostsReport {
   /** The installation the app runs from; null if it was not started from a package. */
   installation: string | null;
-  /** Why setup is not possible; null if it is. */
+  /** Why setup is not possible, in English; null if it is. The app shows `refusalDetail` (the same with its code). */
   refusal: string | null;
+  refusalDetail?: ServerNotice | null;
   placeholderIds: boolean;
   browsers: BrowserHostStatus[];
-  /** What the last setup or remove did, one line per browser. */
+  /** What the last setup or remove did, one line per browser, in English; `changeDetails` the same with codes. */
   changes: string[];
-  /** What the check at the app's start removed, and why; null if nothing. */
+  changeDetails?: ServerNotice[];
+  /** What the check at the app's start removed, and why, in English; null if nothing. */
   notice: string | null;
+  /** The same with codes, one notice per browser it removed. */
+  noticeDetails?: ServerNotice[];
 }
 
 export interface RecoveryCodeInfo {
@@ -228,6 +274,75 @@ export interface ReEntry {
  * The key file of a new master slot (PUT /api/vault/master): none, this key file (trimmed text
  * bytes, zeroed by the caller), or the one the app was started with (--keyfile).
  */
+/** GET /api/state "rotation": the open rotation list of the last re-key. */
+export interface RotationState {
+  /** ISO-8601: when the re-key was made. */
+  since: string;
+  open: number;
+}
+
+/**
+ * One key slot of the vault (GET /api/slots), never a secret. Device fields are null (flags false) for other kinds; a
+ * value the native app wrote that this version does not know is null with its flag set. Label and model are text
+ * another app wrote: shown through `printable`.
+ */
+export interface SlotInfo {
+  id: string;
+  shortId: string;
+  kind: "master" | "passkey" | "recovery" | "device" | "unknown";
+  kindCode: number;
+  newer: boolean;
+  label: string;
+  created: string | null;
+  platform: "macOS" | "iOS" | null;
+  protection: "biometry" | "passcode" | null;
+  /** The protection is missing, not a string or not one this version knows: shown as unknown, never as biometric. */
+  protectionUnknown: boolean;
+  model: string | null;
+  /** `model` is present but not a string. */
+  modelUnknown: boolean;
+  construction: string | null;
+  constructionUnknown: boolean;
+  removable: boolean;
+}
+
+/** What a re-key did (POST /api/vault/rekey). */
+export interface RekeyOutcome {
+  since: string;
+  open: number;
+  removedPasskeys: number;
+  removedDevices: number;
+  recoverySequence: number;
+}
+
+/** One open entry of the rotation list (GET /api/rotation); never a secret. */
+export interface RotationItem {
+  id: string;
+  kind: string;
+  title: string;
+  username: string;
+  url: string;
+  /** a login with a password: rotate it in the vault, then at the site */
+  password: boolean;
+  generated: boolean;
+  /** its password was set after the re-key: still to change at the site */
+  rotated: boolean;
+  trashed: boolean;
+  readOnly: boolean;
+}
+
+export interface RotationList {
+  since: string;
+  items: RotationItem[];
+}
+
+/** What the forget step did (POST /api/rotation/forget). */
+export interface ForgetOutcome {
+  previousRemoved: number;
+  stillOld: number;
+  keysKept: number;
+}
+
 export type KeyFileChoice = { kind: "none" } | { kind: "file"; bytes: Uint8Array } | { kind: "preloaded" };
 
 export interface VaultList {
@@ -314,6 +429,8 @@ export interface HealthIssue {
   reuseCount: number;
   /** How often the password appears in the Pwned Passwords file; 0 if not, or not checked. */
   breached: number;
+  /** Found by the user's last check against a Pwned Passwords file in this unlock, password unchanged since (a report without the file). */
+  breachedEarlier?: boolean;
   /** When the password was set (ISO instant); null if not known. */
   setAt: string | null;
   /** Set more than a year ago. */

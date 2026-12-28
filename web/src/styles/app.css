@@ -274,9 +274,32 @@ html:has(.topbar) {
 }
 
 /* Search */
+/* The search and the order of the list, side by side; the order wraps below on narrow screens. */
+.list-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+}
+
 .search {
   position: relative;
-  margin-bottom: 16px;
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.sort-select {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.sort-select select.input {
+  width: auto;
+  max-width: 100%;
+  min-height: 44px;
 }
 
 .search-icon {
@@ -2019,7 +2042,8 @@ html:has(.topbar) {
   font-size: 15px;
 }
 
-.browser-pairings {
+.browser-pairings,
+.device-slots {
   display: grid;
   gap: 8px;
   margin: 0 0 10px;
@@ -2027,7 +2051,8 @@ html:has(.topbar) {
   list-style: none;
 }
 
-.browser-pairings li {
+.browser-pairings li,
+.device-slots li {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2035,6 +2060,11 @@ html:has(.topbar) {
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+}
+
+.device-slots li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .browser-hosts {
@@ -2151,4 +2181,82 @@ html:has(.topbar) {
   width: 100%;
   height: 0.5rem;
   accent-color: var(--accent);
+}
+
+/* "Search in Hatchlock": the picker for a browser's page (BrowserRequests.tsx) */
+.pick-origin {
+  display: block;
+  margin-top: 6px;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+
+.pick-list {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.pick-list ul {
+  display: grid;
+  gap: 2px;
+  max-height: 18rem;
+  margin: 6px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.pick-list .check-label {
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+
+.pick-title {
+  font-weight: 600;
+}
+
+/* Re-key: the banner while the rotation list is open, and the list itself */
+.rotation-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  font-size: 14px;
+}
+
+.rotation-banner p {
+  margin: 0;
+  flex: 1;
+}
+
+.rotation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rotation-item {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+}
+
+.rotation-item p {
+  margin: 4px 0;
+}
+
+.rotation-actions {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.choice-list {
+  border: 0;
+  margin: 0 0 12px;
+  padding: 0;
+}
+
+.choice-list .check {
+  margin: 8px 0;
 }

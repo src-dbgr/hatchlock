@@ -138,6 +138,70 @@ describe("server messages in German", () => {
     expectNoEnglish(toasts().join(" "), "the title is longer than Bitwarden imports");
   });
 
+  it("the Browsers dialog: why the connection does not run, and the check at start", async () => {
+    const mock = installMock({ bridge: "off" });
+    mock.server.bridge.hostNotices = [
+      {
+        reason: "HOST_REMOVED_AT_START",
+        data: {
+          browser: "Chrome",
+          problem: "refused",
+          cause: { reason: "INSTALLATION_PATH", path: "/Applications/Hatchlock.app", problem: "everyoneWrites" },
+        },
+        message: "Chrome: /Applications/Hatchlock.app is writable by everyone.",
+      },
+    ];
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: t("security.browsers.title") }));
+    const dialog = await screen.findByRole("dialog", { name: t("security.browsers.title") });
+    await within(dialog).findByRole("region", { name: t("security.browsers.hosts.heading") });
+    expect(dialog.textContent).toContain(
+      "Die Browser-Verbindung ist aus: Der Ordner /home/me/.local/state/hatchlock/instances ist nicht privat",
+    );
+    expect(dialog.textContent).toContain(
+      "Hatchlock hat seine Registrierung für Chrome entfernt: /Applications/Hatchlock.app ist für alle beschreibbar.",
+    );
+    expect(dialog.textContent).toContain(t("security.browsers.hosts.noticeAdvice"));
+    expectNoEnglish(dialog.textContent, "The browser connection", "is not private", "removed its browser registration", "writable by");
+  });
+
+  it("the Browsers dialog: a refused setup", async () => {
+    const mock = installMock();
+    mock.server.bridge.hostRefusal = {
+      reason: "HOSTS_INSTALLATION_REFUSED",
+      data: { os: "mac", cause: { reason: "INSTALLATION_PATH", path: "/Users/me/Downloads/Hatchlock.app", problem: "notInApplications" } },
+      message:
+        "/Users/me/Downloads/Hatchlock.app is not in /Applications or ~/Applications. Move Hatchlock to Applications first, then set up again.",
+    };
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: t("security.browsers.title") }));
+    const dialog = await screen.findByRole("dialog", { name: t("security.browsers.title") });
+    const section = await within(dialog).findByRole("region", { name: t("security.browsers.hosts.heading") });
+    expect(section.textContent).toContain(
+      "/Users/me/Downloads/Hatchlock.app liegt nicht in /Applications oder ~/Applications. Verschieben Sie Hatchlock zuerst in «Programme»",
+    );
+    expectNoEnglish(section.textContent, "is not in /Applications", "Move Hatchlock");
+  });
+
+  it("the Browsers dialog: what setup and remove did", async () => {
+    installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: t("security.browsers.title") }));
+    const dialog = await screen.findByRole("dialog", { name: t("security.browsers.title") });
+    const hosts = await within(dialog).findByRole("region", { name: t("security.browsers.hosts.heading") });
+    await user.click(within(hosts).getByRole("button", { name: t("security.browsers.hosts.setUp") }));
+    await waitFor(() => expect(toasts().some((toast) => toast.includes("Chrome: eingerichtet ("))).toBe(true));
+    await user.click(within(hosts).getByRole("button", { name: t("security.browsers.hosts.remove") }));
+    await waitFor(() => expect(toasts().some((toast) => toast.includes("Chrome: entfernt"))).toBe(true));
+    expectNoEnglish(toasts().join(" "), "set up (", "removed");
+  });
+
   it("a typo in the recovery code names the group", async () => {
     const mock = installMock({ initial: "locked" });
     const user = userEvent.setup();

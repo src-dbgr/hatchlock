@@ -361,7 +361,9 @@ garbage collector.** What remains is listed at the end of this section.
     most ~1.1 GiB, measured with 100 passwords of 128 characters, so the heap
     of 3 GiB is never exhausted.
   * `-XX:+DisableAttachMechanism`: no `jcmd`/`jmap` heap dump by other
-    processes of the same user (tested: attaching fails).
+    processes of the same user (tested: attaching fails), and
+    `-XX:-EnableDynamicAgentLoading`: no agent loaded into the running JVM
+    (the JDK still allows it by default, with a warning).
   * `-XX:-CreateCoredumpOnCrash` and `-XX:-UsePerfData`: no core dump, no
     shared performance file.
   * `-XX:+SuppressFatalErrorMessage`: no fatal-error report after a JVM crash,
@@ -371,6 +373,103 @@ garbage collector.** What remains is listed at the end of this section.
 
   The flags are defined only in `HardenedJvm`, so `java -jar` is hardened as
   well.
+* **Java option variables cannot undo the flags.** A JVM also takes options
+  from the environment: `JAVA_TOOL_OPTIONS` (read by the JVM, before the
+  command line), `_JAVA_OPTIONS` (read by the JVM, *after* the command line, so
+  it wins over every flag: `-XX:-DisableAttachMechanism` there re-enables
+  `jcmd`/`jmap` heap dumps) and `JDK_JAVA_OPTIONS` (read by the `java`
+  launcher, before its own options). Any of them can also add an agent
+  (`-javaagent`, `-agentlib`, `-agentpath`), other code (below) or a heap
+  dump on `OutOfMemoryError`. So:
+  * The relaunch removes all three from the hardened process's environment.
+    If one was set, the launcher prints one note on standard error with the
+    names only, never the values (a trust store password could be among them).
+    The launcher's own JVM still applies them, and prints the JVM's own
+    "Picked up ..." line with the value; it reads no input and holds no
+    secret.
+  * The hardened process does not trust its command line: before it reads any
+    input it reads the options in effect (`HotSpotDiagnosticMXBean`, module
+    `jdk.management`) and checks (`JvmOptions`) every `-XX` flag and `-D`
+    property of `FLAGS`, no heap dump (`HeapDumpOnOutOfMemoryError`,
+    `HeapDumpBefore/AfterFullGC`), no `OnError`/`OnOutOfMemoryError` command,
+    none of the options that load code or open the JVM among all its input
+    arguments (those of the variables included): agents (`-javaagent`,
+    `-agentlib`, `-agentpath`, `-Xrun`), `-Xbootclasspath`, `--patch-module`
+    and `-Djdk.module.*`, `--module-path`, `--upgrade-module-path`,
+    `-Djava.system.class.loader`, `-Djava.security.properties`,
+    `-Dorg.sqlite.*` (`org.sqlite.lib.path` would load a native library of
+    one's choosing into the vault process), `-Dcom.sun.management.*` (JMX),
+    `-Djava.util.logging.config.*` (names classes), `-XX:StartFlightRecording`
+    and `-XX:FlightRecorderOptions`; in a packaged JVM (`jpackage.app-version`
+    set) a class path that is exactly the app's jar, the code source of the
+    check itself (a `-Djava.class.path` in `_JAVA_OPTIONS` could put a jar
+    ahead of it that shadows classes such as the SQLite driver's); and
+    `sun.net.useExclusiveBind` not `false` (on Windows that would let another
+    process bind the app's loopback address and port as well). If anything is
+    weaker it refuses to start (exit code 1), naming the settings and the
+    variables that are set, never their values; it does not relaunch again,
+    which would end the same way. If the options cannot be read at all, that
+    counts as weaker. This list of code-loading options is a denylist: it
+    covers the ways known to us, not every option a future JDK may add.
+    Running the jar directly needs a HotSpot JDK with `jdk.management`
+    (OpenJ9 or a trimmed runtime without it is refused).
+  * The packaged launchers (`Hatchlock`, `hatch`) start the hardened JVM
+    directly, without a relaunch (the flags are built into them). They are
+    jpackage launchers, which call `JLI_Launch` without the `java` launcher's
+    `JDK_JAVA_OPTIONS` handling: that variable has no effect on them (checked
+    on macOS with an app image). The JVM still applies `JAVA_TOOL_OPTIONS` and
+    `_JAVA_OPTIONS`, so the same check of the options in effect decides: a
+    weakened JVM refuses to start, a variable that leaves the hardening intact
+    (say a `-D` option) gets one note on standard error.
+  * The relay of the browser bridge (`hatchlock-bridge`, 9.19) is a jpackage
+    launcher as well, started by the browser with the browser's environment.
+    It runs the same check against its own flags (`Relay.JVM_FLAGS`: no
+    Epsilon and no server limits, which it does not set) before it reads
+    anything, since it may carry `K_p` in clear: if weaker, one line on
+    standard error (the browser's log; never standard output, the browser's
+    pipe) and exit code 4.
+  * Whoever can set the environment of your programs can usually run code as
+    you anyway; the point is that a stray or old setting (a proxy or debug
+    option in a shell profile, an IDE's agent) never silently runs the vault
+    with attach or heap dumps enabled. The app makes no outbound connection
+    (its only HTTP client talks to an instance of itself on loopback, without
+    a proxy), so it needs no proxy or trust store option.
+* **No core dump from the operating system either** (`CoreDumps`, through the
+  Foreign Function API). `-XX:-CreateCoredumpOnCrash` only stops the JVM from
+  asking for a dump of its own crashes (it handles `SIGQUIT` itself, as a
+  thread dump, and a `SIGSEGV` goes into its crash handler). Signals it leaves
+  to the default action would still leave a core file with every key in
+  memory: `SIGABRT` (also `abort()` in native code, such as SQLite's heap
+  checks), `SIGSYS`, `SIGTRAP`, `SIGXCPU`, or a crash inside the JVM's own
+  error handler. So the
+  hardened JVM, before it reads any input, and the relay (9.19), first thing,
+  call:
+  * Linux: `prctl(PR_SET_DUMPABLE, 0)`: no core dump whatever the signal or the
+    `core_pattern` (systemd-coredump included), and other processes of the same
+    user without `CAP_SYS_PTRACE` can no longer `ptrace` it or read
+    `/proc/<pid>/mem`. Then `setrlimit(RLIMIT_CORE, {0, 0})`.
+  * macOS: `setrlimit(RLIMIT_CORE, {0, 0})`, no core file in `/cores`.
+    `ptrace(PT_DENY_ATTACH)` is not used: it has nothing to do with core dumps,
+    leaves the task port open and is easy to get around; keeping other
+    processes out of the memory is the hardened runtime of a signed app.
+  * Windows: nothing. There is no per-process switch a program may set for
+    itself; dumps come from Windows Error Reporting only where an administrator
+    configured them, its one exclusion (`WerAddExcludedApplication`) is a
+    lasting registry setting for every process of that name, and other
+    processes of the same user can read this one's memory there anyway (process
+    DACLs are deferred).
+
+  Both limits, soft and hard, go to 0, so nothing in the process can raise them
+  again (the hard limit also holds where `fs.suid_dumpable` is 2); programs it
+  starts inherit the limit, among them the browser on Linux when the app opens
+  it with `xdg-open` and none is running yet, which then writes no core dump
+  either. Each step is read back
+  (`PR_GET_DUMPABLE`, `getrlimit`). A failure (no native access, a missing
+  symbol, an error number) stops nothing: the process prints one warning line
+  on standard error and goes on. Tested in a fresh JVM with the JVM options of
+  each launcher: not dumpable and both limits 0 on Linux, both limits 0 on
+  macOS, no restricted-method warning, and a visible failure without native
+  access.
 * Library behaviour, checked in the sources:
   * One memory pool for both memory-hard functions (`crypto/KdfMemory`):
     Argon2id and scrypt use the same 1 KiB blocks, one run at a time (a
@@ -426,7 +525,11 @@ identities and other entries with fields, one-time codes and small attachments, 
 in a local SQLite database, by default
 `~/.hatchlock/vault.db`. The directory gets permissions `700` and the
 file `600`. Every query is a prepared statement. `secure_delete` overwrites
-deleted rows. This section describes the vault format, format 7 (`PRAGMA user_version = 7`);
+deleted rows. Every connection that may write uses `synchronous = FULL` and, for macOS, `fullfsync` and
+`checkpoint_fullfsync`: a sync then reaches the disk itself, not only its cache, so a power cut cannot lose
+or reorder a commit (or the rollback journal) that SQLite took as durable. Measured on an Apple silicon Mac
+(SSD): an ordinary write transaction of the vault takes about 16 ms instead of under 1 ms; other systems
+ignore the two pragmas. This section describes the vault format, format 7 (`PRAGMA user_version = 7`);
 [docs/vault-format-7.md](docs/vault-format-7.md) specifies it byte for byte, independently of
 the code, and known-answer vectors and fixtures pin it (`format7-vectors.json`,
 `format6-vectors.json` for the key slots and the record encryption, `fixtures/format7/`). Why the
@@ -512,8 +615,8 @@ sequences of slot operations against a model of these sets (`SlotPolicyPropertyT
   copy of the vault file from before the change *and* the old master
   passphrase still gets `DK`, which opens the current file as well. Changing
   the master protects copies made after the change. If the old master
-  passphrase is compromised and an old copy of the file may exist, create a
-  new vault and move the entries (new `DK`, rotate the passwords).
+  passphrase is compromised and an old copy of the file may exist, re-key the
+  vault and rotate the passwords (9.20).
 
 ### 9.2 Record encryption
 
@@ -540,7 +643,7 @@ record     = version || nonce || ciphertext || tag
 | attachment header | `attachment/` entry id `/` attachment id | JSON: name, size, number of chunks, SHA-512 of the content (9.15) |
 | chunk | `chunk/` attachment id `/` n `/` chunks | up to 16 000 bytes of an attachment (9.15) |
 | keyring | `vault-keyring` | binary keys of imported tokens (9.5) |
-| state | `vault-state` | JSON: what the vault remembers besides entries and slots (the card number hint setting, reserved keys this version only checks and keeps; later the rotation list of a re-key). Keys this version does not know are kept when it rewrites the record, with the literal text of their numbers |
+| state | `vault-state` | JSON: what the vault remembers besides entries and slots (the card number hint setting, reserved keys this version only checks and keeps; the rotation list of a re-key, 9.20). Keys this version does not know are kept when it rewrites the record, with the literal text of their numbers |
 | manifest | `vault-manifest` | 9.7 |
 
 * **Unique keys:** every record has its own encryption and MAC key, so no
@@ -885,8 +988,7 @@ the Epsilon GC.
 ### 9.5 Imported tokens and the keyring
 
 The keyring holds the keys of tokens that `DK` does not derive. These are
-imported tokens and, after a re-key (a later phase of
-docs/concepts/unlock-and-recovery.md), the tokens of the former data key.
+imported tokens and, after a re-key (9.20), the tokens of the former data key.
 
 A token imported into the vault, for example one made with `hatch token`, has
 its own salt and parameters. Its password needs
@@ -1105,8 +1207,92 @@ kind, label, role and source of every field in its order. With it the import giv
 kinds, fields (order, labels, kinds, roles, values), websites, notes, tags, favourite, expiry, re-prompt,
 previous passwords (as saved ones) and, in the same vault, the token (tested for every kind and field
 kind). The JSON is built in a wiping byte buffer with its own
-escaping, so no password or hidden value becomes a `String`. Not in it: attachments, entries in the trash,
-values that cannot be opened (named, as in the CSV).
+escaping, so no password or hidden value becomes a `String`. Not in it: entries in the trash, values that
+cannot be opened (named, as in the CSV), and in the plain form the attachments (below).
+
+*Attachments.* The encrypted complete export (`/api/export/json-age`, `/api/export/selected`, `hatch export`
+without `--plain`) carries the attachments of its entries in a top-level member of its own after `items`:
+`"hatchlock-attachments": [{"item", "name", "size", "sha512", "data"}, …]`, the id of the item, the name, the
+size, the SHA-512 of the content (128 lower-case hex digits, as the header's `digest` of format 7, 14.2) and the
+content in standard base64 with padding. Decisions:
+
+* *A separate member, not a field per item.* Bitwarden's importer reads `folders` and `items` and ignores other
+  members, so the Bitwarden part of the file is untouched (a member `attachments` in an item would collide with
+  Bitwarden's own attachment metadata of its ZIP export). It also lets the import keep the base64 out of the JSON
+  tree: the tree is read with the member skipped by the parser (`SecretJson`), and a second, streaming pass
+  (`importer/ExportAttachments`) finds each `data` string in the file's bytes and decodes only the attachments
+  that will be imported, straight into one array of their size. The tree costs 16 bytes per byte of JSON (below);
+  42.7 MiB of base64 in it would have cost about 700 MiB.
+* *Encrypted only.* A plain file on disk with the content of attachments (scans of passports, keys) is what the
+  vault exists to avoid; the plain export stays a file for leaving Hatchlock, and stays as it was. Without
+  attachments the member is absent and the encrypted export is byte for byte the one of earlier versions, so old
+  and new files import alike.
+* *SHA-512 and size per attachment, checked on import.* age already authenticates the encrypted file; the digest
+  catches a plain file that was damaged or edited, and binds `data` to `size`. The import decodes strictly
+  (canonical base64, exactly `size` bytes; of the escapes only `\/`, which JSON writers may produce), compares the SHA-512
+  in constant time, and checks the limits of format 7 before it decodes anything: 10 per entry, 1 MiB each, the
+  room left in the vault (32 MiB with the trash; the attachments of a duplicate the import skips are not read and
+  take none), a name the entry does not have yet. What fails is left out and named in the preview
+  (`ITEM_ATTACHMENT_LEFT_OUT` with `problem`, `LOST_ATTACHMENT_FILES`; an `item` that is no item of the file:
+  `ATTACHMENTS_WITHOUT_ITEM`), and its entry comes over without it. The rest are written in the import's one
+  transaction (`importAll`), as for a 1PUX file.
+* *Export, streamed.* Under the Epsilon GC every array allocated stays, so the encrypted complete export is never
+  whole in memory, neither as JSON nor as age file. The entries are built first in the wiping buffer (at most 16 MiB
+  for an import, usually kilobytes; their warnings and skipped values go into the HTTP headers, which precede the
+  body). The attachments are then only listed: the exact length of the JSON follows from their sizes and names, the
+  age header is made (one scrypt run), and with it the exact length of the file, which the response declares
+  (`Content-Length`). Then the JSON is written through `AgeFile.Encryptor` (one plaintext and one sealed chunk of 64
+  KiB, reused) into the response or, for `hatch export`, into the new file: each attachment is read into one reused
+  buffer of at most 1 MiB (`VaultService.attachmentInto`: chunks and digest checked by the vault), its SHA-512 and
+  base64 (48 KiB at a time) written, the buffer wiped. An attachment that turns out damaged while the body is being
+  sent cannot be left out of a declared length: the response is cut off and the download fails (the vault names the
+  attachment when it is downloaded on its own); `hatch export` leaves it out and names it. The last chunk is sealed
+  only after the whole content was written: a write that fails half-way aborts the stream (`AgeFile.Stream.abort`:
+  key, buffers and cipher state wiped, nothing sealed), so a failure never yields a shorter file that decrypts, and
+  an encryptor opens one stream only (its file key and payload nonce are never used twice). The heap check before the
+  first attachment asks for twice their size and 4 MiB (`EXPORT_BYTES_PER_ATTACHMENT_BYTE`, `EXPORT_BUFFER_BYTES`).
+* *Import, streamed.* `POST /api/import/encrypted` reads its frame from the request stream: the passphrase into
+  memory, the file straight into a temporary file only the owner can read (`rw-------`, ciphertext only, deleted
+  when the request ends; a file a crash left behind is deleted by the next start, once it is an hour old, so that
+  another instance's running import is not touched). An age file is opened once (`AgeFile.decryptor`: header, work factor, size, file key and
+  header MAC) and decrypted twice as a stream (`ImportFile.Opened`): pass 1 keeps the content with the attachments
+  replaced by `[]` (`ExportJsonStream.withoutAttachments`; a CSV as it is), which is parsed as before; pass 2 reads
+  the attachments (`ExportJsonStream.attachments`) and decodes each one that will be imported straight into an
+  array of its size. A preview keeps none: it checks each in one reused buffer of 1 MiB. Every chunk is verified
+  before its plaintext is used, and nothing is written to the vault before both passes went through to the end of
+  the file. Holding the decrypted file for the two passes would have cost its size; spilling plaintext to disk is
+  never an option; one more scrypt run per pass is avoided by unwrapping the file key once. `hatch import` streams
+  an age file the same way from where it lies. The other encrypted formats (Bitwarden, Proton Pass: at most 16 MiB,
+  no attachments) are read from the temporary file and decrypted in memory as before; a plain JSON body is read
+  whole (it is how a decrypted export would come, and the plain export has no attachments).
+* *Writing the attachments.* `importAll` sealed each chunk and copied the manifest's sorted set of chunk ids for
+  every chunk: with thousands of chunks that cost about 90 MiB per 32 MiB imported, and every upload paid its part.
+  The chunks of an attachment are now added to the manifest at once (`Manifest.withChunks`).
+
+*Memory with attachments*, measured as the bytes the working threads allocate (which the Epsilon heap keeps; the
+tests assert budgets: `ImportMemoryTest` for the streams as `hatch` uses them, `CompleteExportApiTest` for the
+request threads of the server), for a vault holding the full 32 MiB (32 files of 1 MiB, a 42 MiB age file):
+
+| step | before streaming | streamed (`hatch`) | streamed (HTTP, server threads) |
+|---|---|---|---|
+| encrypted export | 156 MiB | 38 MiB | 38 MiB |
+| preview of the import | 75 MiB (+ 84 MiB body and frame) | 2 MiB | 2 MiB |
+| import | 198 MiB (+ 84 MiB body and frame) | 71 MiB | 71 MiB |
+
+What remains is what cannot be streamed: the export allocates the sealed chunk records SQLite hands out (one array
+per chunk, the driver has no way to read into a given array), the import the decoded attachments and their sealed
+chunks, which `importAll` writes in one transaction. A full round of export, preview and import costs about 110 MiB
+of the roughly 1.4 GiB above the Argon2id pool and below the memory budget of 85 %: about a dozen rounds per run of
+the app before the heap checks refuse (`409 MEMORY_LOW`, nothing changed). Every step is guarded before it
+allocates: the import (2 MiB of buffers, then the content without attachments as it grows, the parse at 16 bytes
+per byte of entries, each attachment kept at its size, `importAll` at the attachments it seals) and the export.
+
+*Size.* The import reads at most 16 MiB of entries (`BitwardenJson.MAX_OWN_EXPORT_BYTES`, as before) and 48 MiB
+of the member `hatchlock-attachments` (`MAX_ATTACHMENTS_SECTION_BYTES`): 32 MiB of attachments are 42.7 MiB of
+base64, the rest leaves room for the names, sizes and digests of thousands of small files. A file has at most
+64 MiB, an age file 64 MiB + 128 KiB. The 16 MiB of 9.10 were raised only for this app's own export: ZIP archives
+and OpenPGP messages (Proton Pass, 1PUX) keep 16 MiB, every other content 5 MiB. An export larger than the import
+reads is named in its warnings (`EXPORT_TOO_LARGE_TO_IMPORT`).
 
 *Bitwarden's limits.* Bitwarden's server refuses a whole import if one encrypted value is longer than it
 takes (an EncString of 1 000 characters for a name, username, one-time code and card or identity value,
@@ -1121,8 +1307,8 @@ refuses the whole file, Hatchlock imports it"; web: `X-Export-Warnings`). Tested
 long labels: every value fits Bitwarden's limits and the import gives back the same entries.
 
 *Size.* Every import reads at most 5 MiB of content, except this app's complete export (recognised by its
-field `hatchlock-kind` in the first 64 KiB), which a large vault can make larger: up to 16 MiB (about 25 000
-logins), plain or in an age file. A larger export is named in the export's warnings, with the advice to keep
+field `hatchlock-kind` in the first 64 KiB), which a large vault can make larger: up to 16 MiB of entries (about
+25 000 logins), plain or in an age file, and 48 MiB of attachments (below). A larger export is named in the export's warnings, with the advice to keep
 a backup of the vault file instead.
 
 **Import of a JSON export** (`importer/BitwardenJson`, entry point `importer/ImportFile`, which
@@ -1264,8 +1450,8 @@ as a typed code is (11.1 of the format: an `otpauth://totp/` URI, or a bare base
 that is refused (HOTP, a key too short) or would make the entry too large is left out with a warning
 that never names the value, and the login is imported without it. No import ever takes `ext` or `crit`
 from a file, and every import gives new ids. The complete export brings back every entry with its
-fields; attachments come back only from a vault backup (9.4), so an export is still no substitute
-for one.
+fields, and the encrypted one its attachments; still an export is no substitute for a vault backup (9.4):
+it has no trash, no ids, no history of changes and no keyring.
 
 **Why age.** A documented, versioned format with independent implementations
 (the reference `age` in Go, `rage` in Rust, and others), so an export opens
@@ -1518,7 +1704,7 @@ show that a code exists, its number and when it was created, never the code.
 **What a new code or a recovery does not do.** `DK` stays the same (9.1): copies of the file
 made before still open with the old code and the old master. Both flows therefore end with the
 list of copies Hatchlock knows and the offer to move them to the trash (9.9); a re-key, not a
-new code, closes a leak for good.
+new code, closes a leak for good (9.20).
 
 ### 9.13 Entries of format 7
 
@@ -1710,6 +1896,10 @@ is asked for and never stored:
   year predates that year's leaks and is worth a look. Entries written without the key (by such a
   writer, or by an import) have no known time and are not listed: `created` would claim an age
   nobody knows.
+* **In the browser.** While the vault is unlocked, the findings per login (weak, shared, when the
+  password was set, leaked) are kept in memory as flags only, for the browser bridge's candidates
+  (9.18); nothing more of the report is kept, and nothing is written. A report without the file lists
+  the passwords the user's last check with it found in this unlock (`breachedEarlier`).
 
 ### 9.17 Logins by origin
 
@@ -1895,8 +2085,25 @@ some were left out; no answer is ever larger than a frame), and, only when there
 `lookalike` domain (9.17); `secret` recomputes the match for the origin in the request and answers only if the
 same entry matches the same way. A password comes from `VaultService.bridgePassword` as `char[]`, a
 code from `bridgeCode` as digits (`Totp.digits`, never a `String`), and both go into a secret
-frame in an owned array that is sealed and wiped. `copyTotp` hands the digits to the system
-clipboard as `hatch totp --copy` does (`cli/BackgroundCopy`, cleared after 20 s if unchanged).
+frame in an owned array that is sealed and wiped. `copy` (and its earlier form `copyTotp`, a code)
+hands the username, the password's `char[]` or the digits to the system clipboard as
+`hatch totp --copy` does (`cli/BackgroundCopy`, cleared after 20 s if unchanged, on a daemon thread;
+the clipboard tool reads the value from its standard input) and answers only what was copied and,
+for a code, its period and the seconds left: the value never crosses the bridge. A copied password
+or code is a secret of the limits below (budget, re-prompt grant, activity) exactly like a fill; a
+copied username is a lookup, since it is listed anyway but each copy changes the clipboard. Every
+copy is a notice and a line of *Browser activity*. A password or code of a `site` match needs the
+popup's confirmation (`"confirmed": true`, else `CONFIRM_SITE`). The period comes from the same
+decryption as the code (`VaultService.bridgeTotp`). Without a clipboard tool the answer is
+`UNAVAILABLE` and nothing is counted; a tool that fails or hangs after it got the value is killed after
+10 s (`destroyForcibly`), the clipboard is cleared as far as that still works, and the release is
+counted (fail closed). The tools run by absolute path (`/usr/bin/pbcopy`, `%SystemRoot%\System32\clip.exe`
+and the system PowerShell; on Linux the first of `/usr/bin`, `/bin`, `/usr/local/bin`), never from
+`PATH`. Each copy registers its shutdown hook before its clearing thread starts; a lock or vault switch
+(seen by the bridge within a second) interrupts every waiting clearer, which clears at once if the
+clipboard is unchanged; a crash or SIGKILL leaves the value. The clipboard tool runs under the
+bridge's lock, so a hanging tool holds other bridge requests for up to 10 s (accepted: it bounds
+itself and fails closed).
 
 **Limits** (`BridgeService`): one secret a second; 20 per unlock (all pairings), then each further
 one needs *Allow once* in the app; 60 per pairing and calendar day across unlocks and instances;
@@ -1942,6 +2149,95 @@ passphrase), and an allowance (bound to pairing, origin, login, save or generate
 is used up only after every check and the heap check passed. Every write is a notice and a line of
 *Browser activity*.
 
+**Choosing a login in the app** (concept 5.6; docs/API.md "Choosing a login in the app"). `pick` carries
+only the page's origin (any other field: `BAD_REQUEST`) and is answered only `pick.pending`: the app opens
+its UI (throttled as `open`) and shows a picker (`pick` in `GET /api/state`), and the search runs there, over
+the UI's own list of logins; no query or result crosses the bridge. One picker at a time (`PICK_BUSY`); per
+pairing one every 10 seconds, set before the other checks, and after a picker without a choice 1 minute,
+doubling up to 16, until a choice; each `pick` is a lookup of the lookup budget; none on a strong lookalike (a
+bare `LOOKALIKE`). It closes after 2 minutes, with its session, when browser access is turned off and at every
+lock. The choice (`POST /api/browsers/picks/{id}/choose`, accepted a second after the picker was first shown,
+as *Allow once*) is a grant in memory bound to the session object (and so to pairing, connection and unlock),
+the origin and one login out of the trash; the `Ref` it hands out is marked `picked`. That session's
+`candidates` of that origin list it first as `match: "picked"`, and its `ref` passes the ordinary `secret` path
+(re-prompt, budgets, notices) for the username while it lasts and one password and one code: 5 minutes, then 1
+minute from the first fill; a new choice, the session's end and every lock end it. *Add this website to the
+entry* is off by default and an ordinary `editEntry` in the app before the grant (skipped if a website of the
+login has that origin already); for a page whose site (`Origin.site()`, the registrable domain) is none of the
+login's, it needs the user's second confirmation (`otherSite`), checked by the server. It is the user's own edit,
+not the pairing's write, so it needs no write scope, and a read-only vault refuses it with nothing granted; the
+login is then an ordinary `exact` match of the page. An added website is a notice; choices, added websites and
+pickers without a choice are lines of *Browser activity*.
+
+**The password check beside a candidate** (docs/API.md `health`, `health.show`). Each candidate of
+`candidates` may carry the findings of the password report of 9.16 as flags: `weak`, `reused`, `old` and
+`breached`; never the password, a hash, the strength in bits or how many entries share it
+(`vault/HealthFlag`). After every unlock and change of entries the vault runs the report on a thread of its
+own (`hatchlock-health`, one for the process; `SqliteVault.computePendingHealth`), as the user's *Check
+passwords* does (every password opened in memory, compared through a key that exists only for that pass,
+wiped after), and keeps only a map from entry id to a 2-bit mask (`weak`, `reused`) and when each password was
+set, so that `old` is decided at each lookup; the user's own check renews them too. A lookup
+(`SqliteVault.bridgeHealth`) takes the last ready flags, none for an entry changed since, and never runs or
+waits for a pass (the pass holds the vault's lock like any vault operation, about 30 ms for 2 000 logins);
+it costs a map access per candidate, and `health` is written from 16 prepared strings
+(`BridgeService.HEALTH_RAW`). The bridge's `reused` counts only logins it may flag: out of the trash, without
+re-prompt, and whose password the bridge did not set since the user's last check (`markBridgeWritten`, for
+every `save` and `generate` whether the password changed or not); those carry no flag at all until that
+check. So a compromised extension cannot save a guessed password and read from the next lookups whether
+another login has it; after the user's check, a saved guess counts as any password (row 33 of the concept's
+attacker review). `breached` is never looked up by the bridge: the ids that the user's last check *with* a
+Pwned Passwords file found are kept for the unlock, and an id is dropped when its entry is removed or its
+password changes (another secret record or token), so a new password is not called leaked and a leaked one is
+not called safe because the dialog's next check ran without the file; that check lists them as
+`breachedEarlier`, so the report opened from the popup says the same. Under the Epsilon GC a pass is not free
+(about 5 KB per login, more for long passwords and tokens of other vaults, `vault/BridgeHealthTest`): each
+pass reserves 6 KiB per entry plus 16 bytes per byte of its sealed password and 8 per byte of the keyring for
+a token of another vault (`healthPassCost`; measured 10.5 MB for 2 000 short passwords against a reserve of
+15.8 MB, 19.2 MB for 200 passwords of 4 096 characters and 400 tokens of 40 other vaults against 30.5 MB),
+with the heap check of section 10, and all passes of an unlock together at most 64 MiB (4 passes over 2 000
+logins); beyond that, or without room in the heap, the answer says `healthUnavailable` and carries no flags
+until the user's own check or the next unlock. `GET` and `POST /api/health` reserve the same before their
+report (`MEMORY_LOW`). A login with the re-prompt flag never carries flags: what the check says about it is
+derived from the password that the browser may only use after the master password was entered again in the
+app (5.4 of the concept). "No browser access" refuses the request as every other. `health.show` (type, `ref`
+and the origin, nothing else) opens the app's UI as `open` does at the password check of the ref's login
+(`healthFocus` in `GET /api/state`, 1 minute, ended by the UI's `…/health/{id}/shown`, its session, turning
+off browser access and every lock or vault switch); the ref is checked as for `secret` (this session and
+origin, the same match still, or the picked login while its choice lasts) and must list findings (else
+`NOT_FOUND`, so never for a re-prompt login); it is throttled with `open` and `pick` (once in 10 s,
+`RATE_LIMITED` and nothing set) and counts as a lookup; the answer is a bare `ok`. The UI opens the check only
+if no other dialog is open, else it shows a notice.
+
+**Cards and identities** (concept 5.7; docs/API.md "Cards and identities"). `items` (type, the origin and
+`kinds`: `card`, `identity` or both, nothing else) lists at most 10 cards and 10 identities outside the trash,
+favourites first, then by title (`SqliteVault.bridgeItems`, `vault/BridgeItem`): a card's title, re-prompt flag,
+brand (at most 40 characters) and the card number hint of 9.3.1 of the format (empty while the vault's hint is
+off), an identity's title and flag; never a field's value. A card for an `http` page is refused (`NOT_SECURE`),
+both kinds on a page that imitates a saved site (a strong lookalike, `LOOKALIKE`); one `items` is one lookup.
+Its refs are kept beside the logins' refs of the same origin (a lookup of either kind replaces only its own).
+`values` (type, `ref`, the origin and `parts`, at most 18 distinct autocomplete tokens of the ref's kind) checks
+the ref as `secret` does (this session and origin, an item of the same kind still outside the trash) and the
+page's rules again, then opens only the roles the parts need (`SqliteVault.bridgeFields`, `vault/BridgeFields`:
+text and date values as they are, hidden ones into owned arrays) and computes the parts (`bridge/FormParts`):
+the card number's ASCII digits and the security code in `char[]`; the expiry as `YYYY-MM`, `MM` or `YYYY`; names
+split at the last space only when they have two words; an address split into street lines, postal code, city,
+region and country only when a postal line is recognised ("8001 Zürich", "D-10115 Berlin", "Springfield, IL
+62701") after a street line, else none of its parts. `card.pin` and `id.document` are no part. A value over 500
+characters is left out. The answer is one secret frame (`valuesFrame`) whose `what` is the kind and whose value
+lists the parts as length-prefixed name and UTF-8 value, built in one owned array with every UTF-8 copy wiped;
+none of the parts asked for: `NO_VALUE`, nothing released, but a lookup and the second's secret (no free oracle).
+A `values` is one secret of the budgets above (one a second, 20 per unlock, 60 a day, *Allow once* beyond), a
+notice and a line of *Browser activity* (`card`, `identity`). Every card's `values` needs an allowance of its own
+(the confirmation `secret`/`card` with `reason` `card`, naming the card and the page; *Allow once* is for this card,
+pairing and origin, one fill within 2 minutes), whatever the card's flags and the budgets say; a card with the
+re-prompt flag needs the grant of 5.4 instead (one fill), which is its confirmation. New cards (web UI) and imported
+ones (Bitwarden, Proton Pass, 1Password) get the re-prompt flag. An identity's `values` needs the pairing's scope
+"may fill identities" (`identities=1` in its file, `PairingStore.setIdentities`), off by default and asked once
+per unlock like the write scope (`Kind.IDENTITY_SCOPE`, `NO_IDENTITIES`); an identity with the re-prompt flag
+needs the grant as well. `items` filters and orders the entries before it builds the first 11
+(`bridgeItems(kind, limit)`); `BridgeAllocationTest` measures the largest `items` (about 80 KB) and `values` with
+all 18 parts at their longest (about 120 KB) against the request budget.
+
 **Visibility.** Every released secret becomes a notice in `GET /api/state` until the user marks it
 as seen, across locks, in memory until the app quits (shown only while unlocked); *Browser
 activity* keeps the last 100 in memory. No log file is written.
@@ -1950,10 +2246,14 @@ activity* keeps the last 100 in memory. No log file is written.
 absent = on) turns the bridge off for one vault: `NO_ACCESS` for every request and every pairing.
 
 **Memory.** Measured with the thread's allocated bytes around one request (`BridgeAllocationTest`,
-a vault of 2 060 logins): about 12 KiB for a lookup with one candidate, about 100 KiB for one with
-50, about 16 KiB for a secret. The budget is 160 KiB per request (32 KiB for a secret in the test);
-with the per-unlock limits, the 200 lookups of an unlock allocate about 20 MiB at most. The JDK's own
-socket buffers are not counted; the endpoint's direct buffers are allocated once per connection.
+a vault of 2 060 logins): about 13 KiB for a lookup with one candidate, about 110 KiB for one with
+50 (each with the flags of the password check), about 14 KiB for a secret, and about 210 KiB for the
+largest lookup, an answer of one whole frame (titles and usernames of 200 characters in 3-byte UTF-8, the
+longest host). An answer is written once into an array of its exact length (its size measured first, written
+nowhere), and its base64 straight into the envelope, so plaintext, ciphertext and envelope exist once each. The
+budget is 256 KiB per request (32 KiB for a secret in the test); with the per-unlock limits, the 200 lookups of
+an unlock allocate about 42 MiB at most, plus the passes of the password check (at most 64 MiB, above). The
+JDK's own socket buffers are not counted; the endpoint's direct buffers are allocated once per connection.
 
 **What remains.** The pairing code is an owned `char[]` (six digits computed from one random number,
 never formatted into a `String`), wiped when the pairing is confirmed, fails three times, expires (within
@@ -1979,8 +2279,15 @@ neither the `hs_err_pid*.log` with registers and stack of a process that may jus
 banner, which would go to standard output), no performance-data file, and the JVM's own output and
 log on standard error (`-XX:+DisplayVMOutputToStderr`, `-Xlog:all=warning:stderr`), since standard
 output is the browser's pipe; packaging/Package.java reads them from the jar). It is not hardened like the app (7.2): it holds no key and no vault, and the only secret it
-ever carries in clear is `K_p` in the one `paired` answer. Steps:
+ever carries in clear is `K_p` in the one `paired` answer; like the app it turns core dumps off for
+itself at start (`CoreDumps`, 7.2), a failure as one line on standard error. Steps:
 
+0. The JVM options in effect (`JvmOptions`, 7.2) against `Relay.JVM_FLAGS`, before anything else: a
+   flag undone or code loaded (typically by `_JAVA_OPTIONS` or `JAVA_TOOL_OPTIONS` in the browser's
+   environment) ends it with one line on standard error, naming the settings and the variables set but
+   no value, and exit code 4, nothing sent. The extension sees a host that exited before any answer
+   (`HOST_EXITED`) and shows "The connection to Hatchlock stopped." with its general advice to set up
+   the browsers again; the cause is in the browser's log of native hosts.
 1. The canonical caller `O` from the browser's arguments (`chrome-extension://<id>/`, Firefox's
    manifest path and add-on id); any other form ends it with exit code 2.
 2. Started from an installation, the installation check below on itself; if it fails, a line on
@@ -2185,6 +2492,107 @@ decision elsewhere; macOS keeps decisions per code identity, so an earlier run o
 signature can let a later quarantined copy run; only an Apple silicon Mac and the parent being a
 plain process (not a browser) were tested.
 
+### 9.20 Re-key and the rotation list
+
+A re-key (concept unlock-and-recovery, section 9) is the remedy when a copy of the vault file may be in other
+hands together with a secret that opens it, or when `DK` itself may have leaked (malware while unlocked). A master
+change or a new recovery code (9.1, 9.12) keeps `DK`; a re-key replaces it. The web app (*Security*, "Something
+leaked?") first asks what became known: if only a slot secret was seen and no copy of the file can have left the
+computer, it sends the user to the master change or the new recovery code instead.
+
+**What it writes, in one transaction** (`SqliteVault.rekey`, `VaultRepository.rekey`):
+
+```
+DK'  = 64 random bytes; RK' = HKDF-Expand(DK', "…/vault/record-key", 64); token salt' = 32 random bytes
+keyring' = the keys of imported tokens still needed || (token salt, m, t, p, DK)   sealed under RK'
+every entry, secret, tombstone, header and chunk record: open(RK, aad) → seal(RK', aad), same plaintext
+slots'   = a new master slot (a new master passphrase, the key file kept, replaced or removed as chosen)
+           + a new recovery slot (a new code, shown and two groups confirmed before the commit)
+state'   = state with rotation = {"since": T, "entries": []};  manifest' = generation + 1, under RK'
+T        = 1 ms after the latest of now, every entry's created and every rotationDone mark
+```
+
+* **Passwords stay identical.** A vault token carries its salt; the former tokens now carry the *former* token
+  salt, which is no longer the vault's, so their key is looked up in the keyring, where `DK` sits under exactly that
+  salt and the vault's parameters (9.5). The derivation `Encode(HKDF-Expand(DK, "…/password\0" || body))` is the
+  same. Imported tokens keep their keys; stored passwords and every other value are the same bytes under `RK'`.
+  `rev` and `updated` do not change (docs/vault-format-7.md 9.8, 19). New tokens use `DK'` and the new salt.
+* **Re-entry and checks first.** The request brings the current master (one Argon2id run), the new master (which
+  must not be the current one: a leak may include it) and the confirmed groups. The code is offered for one choice:
+  the offer keeps SHA-512 over a random nonce, the new master, the new key file's id and the consent with the
+  numbers of slots it removes (wiped with the offer), and the re-key must bring the same (`REKEY_OFFER_MISMATCH`). Before any key derivation: the new
+  master differs, passkey and device slots are removed only with consent (`REKEY_REMOVES_SLOTS`; this version cannot
+  touch a passkey, and device slots enrol again, concept 17.11), and the keyring has room for the former `DK`
+  (`REKEY_KEYRING_FULL`: imports stop at 159 keys, so a first re-key always fits; a further one needs a place, freed
+  by the forget step below). In all three Argon2id runs: re-entry, new master, recovery code.
+* **Atomic and crash safe.** One SQLite transaction (`BEGIN IMMEDIATE`, the manifest compared as in every write,
+  journal mode `DELETE`, `synchronous = FULL`, `fullfsync`): every row is replaced in place and the manifest written
+  last. The transaction sets `cache_size` to twice the file plus 8 MiB and `cache_spill = OFF`, so the re-sealed
+  pages stay in SQLite's page cache (native memory, not the Java heap, freed with the connection) and nothing reaches
+  the vault file before the commit. What happens:
+  * a failure or an exception half-way: rolled back; the file was never touched;
+  * a crash or a kill before the commit: the file is byte for byte as before (`RekeyCrashTest` kills a re-key in
+    another process after 4 MiB of re-sealed chunks and checks the file before it is opened again); a journal left
+    behind holds only original pages, and the next open rolls it back or ignores it;
+  * a power cut during the commit: SQLite's rollback journal, synced with `F_FULLFSYNC` on macOS before the file is
+    written, lets the next open restore the former file; after the commit returned, the re-keyed file is durable;
+  * killed after the commit: the new master opens everything.
+
+  No backup under the former key is made: it would be one more copy that the former secrets open, which is what
+  the re-key is for. **Sync clients** (a vault folder in a cloud drive) should be paused during a re-key and resumed
+  after it: while the commit writes the file, a sync could upload a file and journal that belong together only on
+  this computer, and the cloud's version history keeps copies from before the re-key in any case (the user guide
+  says so).
+* **Failures are reported as they are.** If the transaction did not commit, the offered code is discarded and the
+  answer says that nothing changed and that the code written down opens nothing (`RECOVERY_CODE_NOT_SAVED`). The
+  repository sets a flag at the commit: a failure after it (closing the connection) is not reported as "nothing
+  changed"; the memory follows the re-keyed file, or, if that fails, the vault is locked and the message says to
+  unlock with the new master.
+* **Memory.** Under the Epsilon GC nothing is freed, so the chunks are never in memory together: each is read,
+  opened into one reused plaintext buffer, sealed into one reused record array (`RecordCipher.sealInto`) and
+  written before the next is read. Measured (`RekeyMemoryTest`, bytes the thread allocates): **54 MiB** for 2,000
+  entries and the full 32 MiB of attachments (2,112 chunks): about 34 MiB are the arrays SQLite hands out, one per
+  chunk record, and about 4 KiB per other record (read, opened, sealed, hashed for the manifest). The heap check
+  (`409 MEMORY_LOW`) asks before the transaction for twice the attachments and 8 KiB per record.
+* **What the former `DK` opens afterwards.** Nothing of the file: every record, the keyring (which holds it) and the
+  state are sealed under `RK'`, and `RecordCipher` is key-committing (9.2). `RekeyTest` opens every record of the new
+  file with the former `DK` and `RK` (each fails) and with `RK'` (each opens). The old master and recovery code open
+  no slot. Freed pages are overwritten (`secure_delete`); the rollback journal is deleted after the commit, but its
+  blocks, like any copy from before, may remain on the disk.
+* **Sessions.** The vault stays unlocked under `DK'`, with a new unlock number: the browser bridge ends every
+  session (its keys wiped) within a second, as at a lock; pairings stay (concept browser-extension 4.1, they are
+  not derived from `DK`). The re-prompt window closes.
+* **What it does not do.** Copies of the file from before (backups, sync history, a lost disk) still open with the
+  secrets of their time and give `DK`, and the passwords in them stay valid at the sites until they are changed
+  there. So the re-key ends with a backup reminder (*Make a backup now*), the list of backups Hatchlock knows with
+  the offer to move them to `.trash/` (9.9; nothing is deleted), and the rotation list.
+
+**The rotation list.** Every entry of the vault at the re-key, whatever the clocks of the devices that wrote it: `T`
+lies after every `created` and every earlier check mark (an entry from a clock that ran ahead, or a mark of an
+earlier rotation, is still listed); entries added after the re-key by a clock that runs behind may be listed too,
+which is harmless. That is: logins (generated, stored, imported), and the other
+kinds, whose notes and hidden values were readable in the same way. It is *derived*, not stored: the state record
+holds `rotation = {"since": …, "entries": []}`, and an entry is open if it was created before `since` and its `ext`
+has no `rotationDone` at or after `since` (docs/vault-format-7.md 12.2, 16). A list of ids would not fit into the
+16 320 bytes of the state record for more than about 400 entries. The checklist (web app, `hatch rotation`): open
+the site, **Rotate** (a new password from `DK'`; the old one stays one click away in the history, still derived from
+the former `DK` in the keyring), change it at the site, **Changed at the site** (checks it off: `rotationDone`,
+`rev` + 1), or delete the entry ("no longer used"). Entries in the trash are listed too. Entries a newer Hatchlock
+wrote (read-only) are listed but cannot be checked off here, and do not block the next step.
+
+**Forget.** Once no writable entry is open, "Forget passwords from before the re-key" (with a re-entry, like an export:
+it removes passwords for good) removes, in one transaction,
+the previous passwords of every entry from before the re-key (their secret records deleted), the check marks and
+`rotation`; the keyring then keeps only keys a current password needs (`Change.pruneKeyring`). If every login was
+rotated, the former `DK` leaves the keyring with it and the file holds nothing derived from it; otherwise the
+outcome names how many entries still use a password from before (`stillOld`, `keysKept`). It removes all previous
+passwords of those entries, also intermediate ones set after the re-key: the history has no dates, and once every
+site has the new password the previous ones are no longer needed. It is irreversible and asked for explicitly.
+
+**Command line.** `hatch rekey` (a terminal is needed: it shows the new recovery code) for vaults with a master
+and no passkey or device slots (concept 8; the others are pointed to the web app), `hatch rotation [done <entry> |
+forget]` for the list.
+
 ## 10. Local web app
 
 The frontend is a static React app inside the jar. The browser talks only to
@@ -2198,9 +2606,11 @@ the Java backend on `127.0.0.1`. docs/API.md specifies the API.
 | Script injection | strict CSP (`default-src 'none'`, `script-src 'self'`), no inline scripts |
 | Clickjacking | `frame-ancestors 'none'`, `X-Frame-Options: DENY` |
 | Other users on the machine | loopback only, random port; the token never appears in the process list (the browser opens a private `600` redirect file that is deleted again) |
+| Another process binding the same port (Windows) | the JDK binds with `SO_EXCLUSIVEADDRUSE` by default; the system property `sun.net.useExclusiveBind` turns it off. The app's JVM gets `-Dsun.net.useExclusiveBind=true` on its command line (`HardenedJvm.FLAGS`: the hardened restart and the packaged launchers, `hatch` included), which wins over `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`; `_JAVA_OPTIONS` is applied after the command line and wins over it. So, as a second line, the browser app does not start on Windows when the JDK would read the property as off (any value but empty or `true`, case ignored), before the vault is opened. The `hatch` commands bind no port and are not affected; other systems ignore the property |
 | Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
 | Forgotten open session | auto-lock after 5 minutes without requests, measured on the wall clock as well, and lock on wake from sleep (below); the tab asks for the state when it becomes visible again; Lock and Quit buttons |
-| Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server. Moving an attachment (upload, download, 9.15) is refused before anything is read if the used heap plus four times its size would pass 80 % (`vault/HeapCheck`, concept entry-model-2 7.4); request bodies are limited to 64 KiB (`Http.MAX_BODY_BYTES`), except the CSV and age imports (5 MiB) and the upload of an attachment (1 MiB + 4 KiB) |
+| Java option variables (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`) undoing a hardening flag or loading an agent | the relaunch removes them from the app's environment; the app checks the JVM options in effect, not its command line, and refuses to start if a flag was undone, an agent loaded or a heap dump enabled (7.2) |
+| Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server. Moving an attachment (upload, download, 9.15) is refused before anything is read if the used heap plus four times its size would pass 80 % (`vault/HeapCheck`, concept entry-model-2 7.4); request bodies are limited to 64 KiB (`Http.MAX_BODY_BYTES`), except the imports (5 MiB; 16 MiB for a ZIP archive; 64 MiB + 128 KiB for this app's complete export with attachments; the plain import after a heap check for four times the declared length, the encrypted one streamed into a private temporary file) and the upload of an attachment (1 MiB + 4 KiB) |
 | Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
 | A local process flooding the server | requests without the token pass a token bucket (64 at once, 16 per second), so they never block the user's own requests. It cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |
 | Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 24 MiB: the largest accepted body, 16 MiB, and 8 MiB more) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |

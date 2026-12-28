@@ -28,13 +28,15 @@ describe("entry kinds", () => {
     await user.type(within(dialog).getByLabelText(/^Number/), "4111 1111 1111 1111");
     await user.type(within(dialog).getByLabelText(/^Expiry/), "03/29");
     await user.type(within(dialog).getByLabelText(/^Security code/), "987");
+    // a new card asks for the master passphrase first by default (also before a browser fills it)
+    expect((within(dialog).getByLabelText(/^Ask for the master passphrase/) as HTMLInputElement).checked).toBe(true);
     await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     const [call] = mock.callsTo("POST", "/api/entries/kinds");
     const [json, number, cvv] = parseSecretFrame(call!.body, 3).map(text);
     const body = JSON.parse(json!);
-    expect(body).toMatchObject({ kind: "card", title: "Visa Gold", urls: [] });
+    expect(body).toMatchObject({ kind: "card", title: "Visa Gold", urls: [], reprompt: true });
     expect(body.fields).toEqual([
       { kind: "text", label: "Cardholder", role: "card.holder", value: "Jane Doe" },
       { kind: "hidden", label: "Number", role: "card.number", value: null },
@@ -68,6 +70,7 @@ describe("entry kinds", () => {
     expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Keep editing" }));
     await user.click(within(dialog).getByRole("button", { name: "Switch and clear" }));
     expect(within(dialog).queryByLabelText(/^Expiry/)).toBeNull();
+    expect((within(dialog).getByLabelText(/^Ask for the master passphrase/) as HTMLInputElement).checked).toBe(false);
     await user.type(within(dialog).getByLabelText("Title"), "Door codes");
     await user.type(within(dialog).getByLabelText(/^Notes/), "Front 1234");
     await user.type(within(dialog).getByLabelText("Main website"), "https://example.com");

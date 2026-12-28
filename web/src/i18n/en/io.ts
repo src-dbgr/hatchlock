@@ -19,11 +19,12 @@ export const io = {
   "io.import.how.other": "a CSV with a header row containing name/site, url, username and password columns",
   "io.import.jsonNote":
     "A JSON export brings every kind of entry (logins, notes, cards, identities, SSH keys) with its fields, " +
-    "folders as tags, favourites and previous passwords. Attachments and passkeys are not part of it.",
+    "folders as tags, favourites and previous passwords. Passkeys are not part of it, attachments only of an encrypted complete export of Hatchlock.",
 
   // import: file check and texts
   "io.import.fileEmpty": "The file is empty.",
   "io.import.fileTooLarge": "The file is larger than 5 MiB.",
+  "io.import.fileTooLargeAge": "The file is larger than 64 MiB, more than Hatchlock imports at once.",
   "io.import.fileTooLargeProton": "The file is larger than 16 MiB. Export again from Proton Pass without file attachments.",
   "io.import.fileTooLargeOnePassword":
     "The file is larger than 16 MiB, more than Hatchlock imports at once. Move large attachments out of 1Password, or export one vault at a time.",
@@ -78,7 +79,7 @@ export const io = {
     "Choose an export of Hatchlock or Bitwarden ({json}, also password-protected), of Proton Pass ({zip}, also PGP-encrypted), of 1Password ({pux}, with attachments), a KeePass or KeePassXC database ({kdbx}, with attachments), an encrypted export of Hatchlock ({age}), or a CSV export of another password manager or browser.",
   "io.import.plainWarning": "An unencrypted export contains your passwords in plain text. Delete it (and empty the trash) after the import.",
   "io.import.fileLabel": "File to import",
-  "io.import.fileHint": "At most 5 MiB (a Proton Pass or 1Password export 16 MiB, a KeePass database 40 MiB). Nothing is saved before you confirm the preview.",
+  "io.import.fileHint": "At most 5 MiB (a Proton Pass or 1Password export 16 MiB, a KeePass database 40 MiB, an encrypted export of Hatchlock 64 MiB). Nothing is saved before you confirm the preview.",
   "io.import.reading": "Reading {fileName}…",
   "io.import.notTakenOver": "Not taken over",
   "io.import.itemsLabel": "Entries in the file",
@@ -90,7 +91,7 @@ export const io = {
   "io.import.skipDuplicates": "Skip duplicates",
   "io.import.importDuplicates": "Import duplicates too",
   "io.import.savedNote":
-    "Imported passwords are saved encrypted in the vault and marked “saved”. Entries exported from this vault with a generated password come back as generated entries. Only a 1Password export (.1pux) brings attachments; other export files have none.",
+    "Imported passwords are saved encrypted in the vault and marked “saved”. Entries exported from this vault with a generated password come back as generated entries. Only a 1Password export (.1pux), a KeePass database (.kdbx) and an encrypted complete export of Hatchlock bring attachments; other export files have none.",
   "io.import.importing": "Importing…",
   "io.import.deleteReminder": "Now delete the exported file – it contains your passwords in plain text.",
 
@@ -100,11 +101,12 @@ export const io = {
     other: "Exported {count} entries to {fileName} (in your downloads).",
   },
   "io.export.title": "Export entries",
-  "io.export.description": "Every entry with its current password. Attachments are not exported: they are kept in vault backups only.",
+  "io.export.description":
+    "Every entry with its current password. Attachments are in the encrypted complete export only: the plain export and the CSV leave them out.",
   "io.export.content": "Content",
   "io.export.json": "Complete (JSON, recommended)",
   "io.export.jsonHint":
-    "Every entry of every kind with its fields, tags, favourites and previous passwords, in Bitwarden’s JSON format: import it here again without losing anything, or into Bitwarden.",
+    "Every entry of every kind with its fields, tags, favourites, previous passwords and (encrypted only) attachments, in Bitwarden’s JSON format: import it here again without losing anything, or into Bitwarden (without the attachments).",
   "io.export.csv": "Logins and notes (CSV)",
   "io.export.csvHint":
     "For 1Password, Proton Pass, browsers and other managers that read Bitwarden’s CSV. Cards and identities become logins, previous passwords and tags are left out.",
@@ -139,7 +141,7 @@ export const io = {
   },
   "io.exportSelected.listName": "Selected entries",
   "io.exportSelected.contains":
-    "With all fields, one-time codes, tags and previous passwords. Not included: attachments and every other entry. Always encrypted: a file to hand over should not show its passwords to whoever gets hold of it.",
+    "With all fields, one-time codes, tags, previous passwords and attachments. Not included: every other entry. Always encrypted: a file to hand over should not show its passwords to whoever gets hold of it.",
   "io.exportSelected.reprompt": {
     one: "{count} of them asks for the master passphrase before showing secrets: the master passphrase below confirms it.",
     other: "{count} of them ask for the master passphrase before showing secrets: the master passphrase below confirms them.",
@@ -168,6 +170,7 @@ export const io = {
   "io.health.leaked": "Leaked ({count})",
   "io.health.leakedHint": "Found in known data leaks: attackers try these first, however strong they look.",
   "io.health.seen": { one: "seen {count} time", other: "seen {count} times" },
+  "io.health.seenEarlier": "found by your last check against the file since unlocking",
   "io.health.weak": "Weak ({count})",
   "io.health.weakHint": "Guessable with ordinary hardware: a common password, a pattern, or too few characters.",
   "io.health.bits": "{bits} bits",

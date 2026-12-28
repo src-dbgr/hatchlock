@@ -61,15 +61,22 @@ public final class Commands {
                     hatch recovery-code new      a new code that replaces it (asks for the master passphrase;
                                                  the old one stays valid until you confirm the new one)
                       --trash-backups   new: move the copies made before to the trash folder without asking"""),
-            vaultCommand("list", Set.of("--tag", "--favorites", "--expiring"), """
-                    hatch list [<word> ...] [--tag <tag>] [--favorites] [--expiring]
+            vaultCommand("list", Set.of("--tag", "--favorites", "--expiring", "--sort"), """
+                    hatch list [<word> ...] [--tag <tag>] [--favorites] [--expiring] [--sort <order>]
                       Lists the entries, or those that contain all the words (site, username, URL
                       or notes, ignoring case); favourites first. MARKED shows favourites, an
                       expiry date that has passed or comes within 30 days, and the tags.
-                      --tag <tag>   only entries with this tag (ignoring case)
-                      --favorites   only favourites
-                      --expiring    only entries that have expired or expire within 30 days,
-                                    the earliest first"""),
+                      --tag <tag>      only entries with this tag (ignoring case)
+                      --favorites      only favourites
+                      --expiring       only entries that have expired or expire within 30 days,
+                                       the earliest first
+                      --sort <order>   name or -name (A-Z or Z-A, in the language of the system,
+                                       "Bank 2" before "Bank 10"), created or -created (oldest or
+                                       newest first), changed or -changed (by the last change).
+                                       Favourites still come first, each group in this order; it
+                                       also replaces the order of --expiring. Without it: by
+                                       name, character by character ignoring case. There is no
+                                       "last used": it would write the vault on every copy."""),
             vaultCommand("health", Set.of("--breached"), """
                     hatch health [--breached <file>]
                       Lists weak passwords, passwords that several entries share, passwords not
@@ -224,7 +231,9 @@ public final class Commands {
                       Readable only by you, never overwrites a file.
                       --format json  complete (default): every kind of entry with its fields,
                                      tags, previous passwords and tokens, as Bitwarden JSON;
-                                     Bitwarden and hatch import read it. No attachments.
+                                     Bitwarden and hatch import read it. With the
+                                     attachments (hatch import only); --plain leaves
+                                     them out.
                       --format csv   Bitwarden CSV: logins and notes, for other managers
                                      (the default for a file named .csv or .csv.age)
                       --plain        in plain text instead (asks you to type the vault name)
@@ -249,6 +258,29 @@ public final class Commands {
                       Changes the master passphrase. No password changes. Copies of the vault made
                       before still open with the old one: it lists them and offers to move them to
                       the trash folder (--trash-backups: without asking)."""),
+            vaultCommand("rekey", Set.of("--new-keyfile", "--no-keyfile", "--trash-backups"), """
+                    hatch rekey [--new-keyfile <file> | --no-keyfile] [--trash-backups]
+                      Something leaked and a copy of the vault file may be elsewhere (sync, backups, a
+                      lost laptop), or malware ran while it was unlocked: a new data key, a new master
+                      passphrase and a new recovery code, in one step. Every password stays the same;
+                      every entry goes on a rotation list (hatch rotation) of passwords to change at
+                      their sites. Copies from before still open with the old secrets. The key file
+                      stays, unless --new-keyfile replaces it or --no-keyfile removes it. Vaults with
+                      passkeys: re-key in the web app.
+                      --trash-backups   move the copies made before to the trash folder without asking"""),
+            vaultCommand("slots", Set.of("--yes"), """
+                    hatch slots                  the ways to unlock the vault: master passphrase, recovery code,
+                                                 passkeys and devices (Touch ID or Face ID of the native apps)
+                    hatch slots remove <id>      remove a device that is lost, stolen or no longer used (asks for
+                                                 the master passphrase; <id>: the 8 hex digits hatch slots shows)
+                      --yes   remove: do not ask for confirmation
+                      The device can no longer unlock the vault; copies made before still open with it.
+                      If it may be in someone else's hands, also re-key the vault."""),
+            vaultCommand("rotation", Set.of("--yes"), """
+                    hatch rotation                 the entries still to rotate after a re-key
+                    hatch rotation done <entry>    check one off: its password was changed at the site
+                    hatch rotation forget [--yes]  once none is open: remove the previous passwords from
+                                                   before the re-key, for good, and close the list"""),
             vaultCommand("keyfile", Set.of("--trash-backups"), """
                     hatch keyfile               show whether the vault uses a key file
                     hatch keyfile new <file>    write a new key file (works without a vault)

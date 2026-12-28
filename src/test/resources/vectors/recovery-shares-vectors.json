@@ -1,0 +1,970 @@
+{
+  "about" : "Known-answer vectors of the recovery shares (docs/vault-format-7.md, 4.4.2). Byte values are lower-case hex, text as it is; positions count the shares as entered, from 1. Written by RecoverySharesVectorsTest (Java), recomputed by check_recovery_shares_vectors.py (Python standard library).",
+  "gf256" : {
+    "mul" : [ {
+      "a" : 87,
+      "b" : 131,
+      "product" : 193
+    }, {
+      "a" : 83,
+      "b" : 202,
+      "product" : 1
+    }, {
+      "a" : 0,
+      "b" : 0,
+      "product" : 0
+    }, {
+      "a" : 0,
+      "b" : 255,
+      "product" : 0
+    }, {
+      "a" : 1,
+      "b" : 1,
+      "product" : 1
+    }, {
+      "a" : 1,
+      "b" : 167,
+      "product" : 167
+    }, {
+      "a" : 255,
+      "b" : 255,
+      "product" : 19
+    }, {
+      "a" : 128,
+      "b" : 2,
+      "product" : 27
+    }, {
+      "a" : 2,
+      "b" : 128,
+      "product" : 27
+    }, {
+      "a" : 27,
+      "b" : 27,
+      "product" : 94
+    }, {
+      "a" : 202,
+      "b" : 83,
+      "product" : 1
+    }, {
+      "a" : 87,
+      "b" : 19,
+      "product" : 254
+    } ],
+    "inverse" : "00018df6cb527bd1e84f29c0b0e1e5c774b4aa4b992b605f583ffdccff40eeb23a6e5af1554da8c9c10a98153044a2c22c45926cf3396642f235206f77bb59191dfe37672d31f569a764ab135425e909ed5c05ca4c2487bf183e22f051ec6117165eafd349a63643f44791df3393213b79b7978510b5ba3cb670d006a1fa8182837e7f809673be569b9e95d9f702b9a4de6a326dd88a84722a149f88f9dc899afb7c2ec38fb8654826c8124acee7d2620ce01fef11757871a58e763dbdbc86570b282fa3dad4e40fa92753041bfcace67a07ae63c5dbe2ea948bc4d59df8906bb10dd6ebc60ecfad084ed7e35d501eb35b2338346846038cdd9c7da0cd1a411c"
+  },
+  "splits" : [ {
+    "name" : "concept example: 3 of 5",
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "digest" : "c62a0c",
+    "value" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2c62a0c",
+    "setId" : 4660,
+    "setIdText" : "4HM",
+    "threshold" : 3,
+    "count" : 5,
+    "coefficients" : [ "1cb02e5d4d834e5d9c81b62558110ed7d76a5ee39037d0673ac994fde3f7764e551ab6", "6266fbe8b549b00fb03f809da4e7405e20be71248906ea4fb97b970b11b67298504615" ],
+    "shares" : [ {
+      "index" : 1,
+      "y" : "27b06d650fa75e3b4e974d9bfc07626b8b7cf2a7c59c73816a9de2a361546824c376af",
+      "check" : 285043,
+      "text" : "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK"
+    }, {
+      "index" : 2,
+      "y" : "f29e25e78f4fcaefb7cc3a2b16622b3449b2be2df5db77404f51b8980a0e5338371d2f",
+      "check" : 943177,
+      "text" : "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29"
+    }, {
+      "index" : 3,
+      "y" : "8c48f052778534bd9b720c93ea9465bdbe6691eaecea4d68cce3bb6ef84f57ee32418c",
+      "check" : 750896,
+      "text" : "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G"
+    }, {
+      "index" : 4,
+      "y" : "53aa29bd7dab76f6d1c64da4d54778043b0eefb7e21106b264d7343c3971ce92fe4ea9",
+      "check" : 876420,
+      "text" : "spms1:4HM34-AEN2K-FBXND-VFDME-69PJD-AHVR0-GXGXV-XQW88-GDCK4-TWT3R-EBHST-9FWKN-9TQW4"
+    }, {
+      "index" : 5,
+      "y" : "2d7cfc08856188a4fd787b1c29b1368dccdac070fb203c9ae76537cacb30ca44fb120a",
+      "check" : 158647,
+      "text" : "spms1:4HM35-5NYFR-245C6-4A9ZB-RFCE2-KC9PH-Q6DNG-3GZCG-3S6Q7-CMVWN-JSGS9-2FP4G-A4TXQ"
+    } ],
+    "codeText" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1"
+  }, {
+    "name" : "2 of 2, secret of zeros",
+    "secret" : "0000000000000000000000000000000000000000000000000000000000000000",
+    "digest" : "96867d",
+    "value" : "000000000000000000000000000000000000000000000000000000000000000096867d",
+    "setId" : 0,
+    "setIdText" : "000",
+    "threshold" : 2,
+    "count" : 2,
+    "coefficients" : [ "e438684f0bf91647d2000b54761f1b3d505bf4bace8913dcaf2f2c87b779105d299bb2" ],
+    "shares" : [ {
+      "index" : 1,
+      "y" : "e438684f0bf91647d2000b54761f1b3d505bf4bace8913dcaf2f2c87b779105dbf1dcf",
+      "check" : 195413,
+      "text" : "spms1:00021-WGW6G-KRBZ4-B4FMG-01DA7-C7RV7-N85QX-5TST4-H7Q5F-5WP8F-DVS21-EVY7E-F5YTN"
+    }, {
+      "index" : 2,
+      "y" : "d370d09e16e92c8ebf0016a8ec3e367aa0b6f36f870926a3455e581575f220bac4ab02",
+      "check" : 957288,
+      "text" : "spms1:00022-TDRD1-7GPX4-P8XFR-02TME-RFHPF-AGBDW-VFGW4-JD8T5-BSC1A-XFJ42-XC9AR-2X6V8"
+    } ],
+    "codeText" : "spmr1:00000-00000-00000-00000-00000-00000-00000-00000-00000-00000-0CVAG"
+  }, {
+    "name" : "2 of 16, secret of ones, highest set id",
+    "secret" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "digest" : "790dcf",
+    "value" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff790dcf",
+    "setId" : 32767,
+    "setIdText" : "ZZZ",
+    "threshold" : 2,
+    "count" : 16,
+    "coefficients" : [ "526441ccc6df7011389d070493761035778185136b8103410d2723588cad38a7e65415" ],
+    "shares" : [ {
+      "index" : 1,
+      "y" : "ad9bbe3339208feec762f8fb6c89efca887e7aec947efcbef2d8dca77352c7589f59da",
+      "check" : 315188,
+      "text" : "spms1:ZZZ21-NPDVW-CSS42-7YXHV-2Z3XP-S2FFS-A47WY-QCJHZ-FSFQJ-V3EAE-WTJRX-C9YPE-T9KSM"
+    }, {
+      "index" : 2,
+      "y" : "5b377d7c685a1fdd8fdef1f7c213df9511e6eed929e6f97de5b1b94ffcbe8faaaea5e5",
+      "check" : 807039,
+      "text" : "spms1:ZZZ22-BCVQT-Z38B8-FXV3Y-YY7VW-44YZJ-M8YDV-PS57K-FJZF5-P6WMZ-Z5YHY-NAX9F-5RM3Z"
+    }, {
+      "index" : 3,
+      "y" : "09533cb0ae856fccb743f6f35165cfa066676bca4267fa3ce8969a177013b70d48f1f0",
+      "check" : 844681,
+      "text" : "spms1:ZZZ23-159KS-C5EGN-QWSDT-3YVSN-2SEFM-1K6ET-YA89K-ZMF78-JTD1E-W0KPW-6MHWF-GSRW9"
+    }, {
+      "index" : 4,
+      "y" : "ac74e0e2caae24bb1fbde3ef853cbf2b38cdddb348cdf3e0cb637384f97d1f55cc469b",
+      "check" : 734633,
+      "text" : "spms1:ZZZ24-NHTE1-RPANR-JBP7X-XWFQR-AF5Z5-CWCVQ-DK936-Z7R6B-CDSR9-YBX3X-AWRHM-VPDD9"
+    }, {
+      "index" : 5,
+      "y" : "fe10a12e0c7154aa2720e4eb164aaf1e4f4c58a0234cf0a1c64450dc75d027f22a128e",
+      "check" : 108274,
+      "text" : "spms1:ZZZ25-ZR8A2-BGCE5-AAM9S-0WKNH-CJNF3-S7MRP-504D6-F18E6-8H8DR-XEG4Z-S2M4M-E39QJ"
+    }, {
+      "index" : 6,
+      "y" : "08bc62615d0bc4996f9cede7b8d09f41d6d4cc959ed4f562d12d3534fa3c6f001beeb1",
+      "check" : 22454,
+      "text" : "spms1:ZZZ26-12Y64-RAX1F-29JVW-WXQKV-HM4Z8-7BD9K-4NKVA-FARPH-5MTK9-YHWDW-01QVN-H0NXP"
+    }, {
+      "index" : 7,
+      "y" : "5ad823ad9bd4b4885701eae32ba68f74a1554986f555f623dc0a166c769157a7fdbaa4",
+      "check" : 598117,
+      "text" : "spms1:ZZZ27-BBC27-BCVTJ-T8GNR-1XBHJ-Q9MFE-JGNAJ-C6YNA-ZC8YW-18B6R-XMHAY-KZVEN-4J835"
+    }, {
+      "index" : 8,
+      "y" : "59f2c1c5955d5277247bc7df0b627f4c6a9bbb678a9be7c197dcfc09f3e024b0089b67",
+      "check" : 721712,
+      "text" : "spms1:ZZZ28-B7SC3-HCNBN-97E93-VRZFG-PRKZ9-HN9QE-V7HAD-YFGCQ-VKY0K-WZ04J-R0H6V-7P0SG"
+    }, {
+      "index" : 9,
+      "y" : "0b968009538222661ce6c0db98146f791d1a3e74e11ae4809afbdf517f4d1c17eecf72",
+      "check" : 872663,
+      "text" : "spms1:ZZZ29-1EB80-2AKG8-H6C77-6R3DS-G53FF-4EHMF-KMW4D-E904T-ZFFN2-ZTD3G-BYXKV-JTM6Q"
+    }, {
+      "index" : 10,
+      "y" : "fd3a434602f8b255545ac9d7368e5f268482aa415c82e1438d92bab9f0a154e5df334d",
+      "check" : 668114,
+      "text" : "spms1:ZZZ2A-ZMX46-HG2Z2-S5AN2-TS7BK-D3JZ4-T285A-J1BJ1-E2GWD-JAXBK-W51AK-JXYCT-DMCEJ"
+    }, {
+      "index" : 11,
+      "y" : "af5e028ac427c2446cc7ced3a5f84f13f3032f523703e20280b599e17c0c6c42396758",
+      "check" : 968122,
+      "text" : "spms1:ZZZ2B-NXF05-2P44Z-148V6-7SV9T-BY2F2-FSG6B-TJ6W1-Y40M0-PPCY2-Z0CDH-13JST-RXHDT"
+    }, {
+      "index" : 12,
+      "y" : "0a79ded8a00c8933c439dbcf71a13f98ada9992b3da9ebdea3407072f562c41abdd033",
+      "check" : 364888,
+      "text" : "spms1:ZZZ2C-19WXX-P501J-4K7H1-SVF7Q-389ZK-2PTK6-9B7PM-YQQN3-81R75-XB2RG-DBVM1-KB4AR"
+    }, {
+      "index" : 13,
+      "y" : "581d9f1466d3f922fca4dccbe2d72fadda281c385628e89fae67532a79cffcbd5b8426",
+      "check" : 1014805,
+      "text" : "spms1:ZZZ2D-B0ESY-536TF-WJ5Z5-4VK5Y-5NSFN-QD2G7-1RARM-EH7XE-CX9JM-YEFZJ-YNQ11-6YZ0N"
+    }, {
+      "index" : 14,
+      "y" : "aeb15c5b37a96911b418d5c74c4d1ff243b0880debb0ed5cb90e36c2f623b44f6a7819",
+      "check" : 500042,
+      "text" : "spms1:ZZZ2E-NTRNR-PSQN5-MH3D0-RTQ3M-RK8ZY-91V12-0DXER-ETQ5S-1RVC5-XH3PH-7PMY0-SF8AA"
+    }, {
+      "index" : 15,
+      "y" : "fcd51d97f17619008c85d2c3df3b0fc734310d1e8031ee1db429159a7a8e8ce88c2c0c",
+      "check" : 272582,
+      "text" : "spms1:ZZZ2F-ZKAHV-5ZHER-CG134-5TB1X-YERFR-WT323-8YG0R-YW7DM-54ASM-YMEHK-M8RB0-C8A66"
+    }, {
+      "index" : 16,
+      "y" : "a8e5838b2ba0bef452ec8fbf0cdee482ce3777d41537cf832fb9f908e7c152619b3a84",
+      "check" : 587528,
+      "text" : "spms1:ZZZ2G-N3JR7-2SBM2-ZF8MQ-CHYZG-SQQ4G-B73EX-YM2MV-WZ0SF-Q7WGH-SY1A9-GSPEM-4HXR8"
+    } ],
+    "codeText" : "spmr1:ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZWDM5"
+  }, {
+    "name" : "16 of 16",
+    "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "digest" : "ef1ec0",
+    "value" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9ef1ec0",
+    "setId" : 11068,
+    "setIdText" : "ASW",
+    "threshold" : 16,
+    "count" : 16,
+    "coefficients" : [ "8d39f44fc30ede6623d413446c3cf274c287b633bb5dc3bc11c3f317b884c7a37c06bb", "58c6e6e8918c2f97d586a876168cf41328653786c16d994b6e533d6321724da1ab6a18", "ca311e2401e922d050835cc1312153082df940add74c4625f513fc9593d6ee8c14872c", "e0618ab278529f7f50512f8a0d09e9ffdcab659a23cda5c969ef3d478cc5f62ce0b61b", "d2c1a78e058abd12f62b7a94e9df7f6a1f3f1895a0de951e5676475eb5202af163b9f0", "be9d2902a2aab754447518214b5c82511fd01c54e7d0c140997a4f1e45c00f833a0c0d", "9bf9ee99c6a188d657f02c3bd9033563ddcedea0f0b6040d892ebac4dc30b3ab02fb25", "37c621d6537f5e9a5a06ee47ab4a2660b7105364f3305eca2743f862433b299761259d", "8b1c3baf9da30803ec39010b527fb1f8f56ef042e2083a3fb20f763ffad4e61b8c6307", "4a122f2c0fc90621758106846dc770c821cea210d8422e27d84f742e255d4b3244d971", "dadb33d383ed66e26ff91bbcd469eaad65bc1ab8301ec3652fd598eaf926127d99b312", "c52d10d612c93eaad71abaa7d38185d710d33c1ae725cf23e107c6b00dc74abc75c801", "7fec7684d2b100ed7ae9c4fe599bf3fbfdeddfa7065e60231db00523e869205e2b89e2", "2765a6a816469d8255ac053b3624e801530ce78f4e69fca58a84b405d6a79834a13646", "7a7c5a12f44f9bc2a089348ef31939b12fc7f6798d797a538cf4408123251649d4bdad" ],
+    "shares" : [ {
+      "index" : 1,
+      "y" : "7c830aa16978039b11baa4e3cc835fa788ed43cfe0cb833f1a4a1ac4cda6e7ee8ceb7d",
+      "check" : 118342,
+      "text" : "spms1:ASWG1-FJ1GN-8B9F0-1SP4D-TMKHW-S0TZM-Y4ETG-YFW35-R6FRT-98DC9-KD6WZ-Q8STV-X3KJ6"
+    }, {
+      "index" : 2,
+      "y" : "f4cebbe8e6009b19d37aa530a730d6df030ef19d89e1e1508d2efdb3136e15ca6e2806",
+      "check" : 684907,
+      "text" : "spms1:ASWG2-YK7BQ-T7602-DHKMV-TMMRA-EC6PV-W1GXW-CXH7G-Y2M4D-5VYV6-4VE2Q-56WA0-6MWVB"
+    }, {
+      "index" : 3,
+      "y" : "808cfe25e7b48cb7dfbd216ada04fa8360723dbf5d63cdff453710a5fab5af66f3487b",
+      "check" : 447720,
+      "text" : "spms1:ASWG3-G26FW-9F7PJ-6BFQX-X45ND-M17TG-DG74F-DZBNH-WVZT5-6W8AB-YNNNX-KF6J3-VDN78"
+    }, {
+      "index" : 4,
+      "y" : "febc79d6fc6a095e2deabd981e6ba7784437bc15cbc3801ff4413afa322c0b312cb19a",
+      "check" : 649341,
+      "text" : "spms1:ASWG4-ZTY7K-NQWD8-4NWBF-AQPC1-WTX7F-123FF-0NSF1-R07ZM-84XFM-CHC1C-RJSCC-TKT3X"
+    }, {
+      "index" : 5,
+      "y" : "683c8a27df29984847648085f0b3cc021b5bbab75c48d2e332cb93474d05db67093af1",
+      "check" : 8546,
+      "text" : "spms1:ASWG5-D0Y8M-9YZ56-C4GHV-4G22Z-1CYC0-8DNQE-NQBH4-D5RSJ-SE9ME-K85VD-KGJEQ-H08B2"
+    }, {
+      "index" : 6,
+      "y" : "b9f71c0dde94c80972bf7d8415188f41a638580cc0031b472f242ed2ed8b373ad93cbb",
+      "check" : 996089,
+      "text" : "spms1:ASWG6-Q7VHR-3EYJK-40JWN-ZFP21-A64F8-6K3GP-0CR01-HPHSF-4GQD5-VCB6W-XDJF5-VYCQS"
+    }, {
+      "index" : 7,
+      "y" : "d64725a4fe0583f9d25716c0a0c71d9896b14c9b167a35043c57936b5c8e6de39471cc",
+      "check" : 714047,
+      "text" : "spms1:ASWG7-TS3JB-97Y0P-1ZKMJ-Q2V0A-1HRXK-2BB2K-4V2SX-3A11W-AY9PP-Q4EDQ-HS8WE-CNS9Z"
+    }, {
+      "index" : 8,
+      "y" : "1e0d4ae09ca1fd80d96144aa1bee87705011f1c4ff674355edceb0ae7158d39c73ed6b",
+      "check" : 730969,
+      "text" : "spms1:ASWG8-3R6MN-R4WM7-YR1PB-18JN1-QVM7E-1813W-E4ZXK-M6NFD-STRAW-WARTE-E77VB-BP9TS"
+    }, {
+      "index" : 9,
+      "y" : "4cca9a7229d9da56ed8a2abf2a4c64d856c1f8b675fde4ec83591f4cb49a018ee0c836",
+      "check" : 852544,
+      "text" : "spms1:ASWG9-9K59M-WH9V7-D5DVC-A5AZJ-MK34V-1BC3Y-5PEQY-Y9V43-B4FMS-D4T06-7E1J1-PT0J0"
+    }, {
+      "index" : 10,
+      "y" : "6de95dc42e760303fdc41270290b7582ac2532f5c08d2a9df4f404674c4086e40b2d5e",
+      "check" : 134531,
+      "text" : "spms1:ASWGA-DQMNV-H1EER-1G7ZE-429R2-J2VNG-AP2AC-QNR26-JN7FM-YG26E-K20GV-J0PBA-Y43C3"
+    }, {
+      "index" : 11,
+      "y" : "96e59fdec5a5cba4616c2dd337f74c17dbf8a59744b82722f4f69161e737121571ed08",
+      "check" : 664377,
+      "text" : "spms1:ASWGB-JVJSZ-QP5MQ-5T8RB-C5Q9K-FXTC2-ZDZH9-CQ8JW-2E8QM-YT8P3-SSQ28-AQ3V8-8M8SS"
+    }, {
+      "index" : 12,
+      "y" : "b95d980ffc223a6d0dcef38ebd73daa22d0d7425895c2f0aeed98ecf9d1c84e9f673c4",
+      "check" : 53276,
+      "text" : "spms1:ASWGC-Q5ESG-3ZW48-X6T3E-EYE7B-TWYTM-8PGTX-15H5E-2Y2QE-V67CZ-78WGK-MZCWY-41M0W"
+    }, {
+      "index" : 13,
+      "y" : "4ff84a2788800332628c4ac5e2791b6b93fa3a9875bc442d255047ba96600f2e155a30",
+      "check" : 828621,
+      "text" : "spms1:ASWGD-9ZW4M-9W8G0-1K4RM-C9B2Y-4Y8VD-E9ZME-MREPY-48B95-A13VN-5K01W-Q1APH-GS96D"
+    }, {
+      "index" : 14,
+      "y" : "aee53282f387acd98d3cc72a99e8ffdc76735da1d50f5f47b0b70c5d59e32b1ca5075e",
+      "check" : 422419,
+      "text" : "spms1:ASWGE-NVJK5-0QKGY-PDK39-WRWN9-KT7ZV-HV76Q-D1TM7-NYHXG-PW65T-PF35C-EAA1T-YCWGK"
+    }, {
+      "index" : 15,
+      "y" : "53fd892232d6d9959a52529460f85ec94d71e948e6436b13f4d72a963f82b81a987da9",
+      "check" : 446872,
+      "text" : "spms1:ASWGF-AFYRJ-8HJTV-CSB6J-JAAA6-1Y2YS-56Q3T-A8WS1-PP4ZM-TWN9C-FW2Q0-D9GZD-9DMCR"
+    }, {
+      "index" : 16,
+      "y" : "986f6b61a3ddb7ce83bf19d8df6a37502e9d764aa94ef71d0b2ea1ff761b67e8454fbd",
+      "check" : 129565,
+      "text" : "spms1:ASWGG-K1QPP-RD3VP-VWX0X-Z37CD-YTHQA-0Q9TX-JAN57-FE78B-5TGZY-XGVCZ-M4AKX-X3YGX"
+    } ],
+    "codeText" : "spmr1:QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4Y9QK"
+  }, {
+    "name" : "3 of 4, coefficients of zeros: used as drawn",
+    "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "digest" : "ef1ec0",
+    "value" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9ef1ec0",
+    "setId" : 1,
+    "setIdText" : "001",
+    "threshold" : 3,
+    "count" : 4,
+    "coefficients" : [ "0000000000000000000000000000000000000000000000000000000000000000000000", "0000000000000000000000000000000000000000000000000000000000000000000000" ],
+    "shares" : [ {
+      "index" : 1,
+      "y" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9ef1ec0",
+      "check" : 356504,
+      "text" : "spms1:00131-QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4YY7P-0AW4R"
+    }, {
+      "index" : 2,
+      "y" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9ef1ec0",
+      "check" : 693359,
+      "text" : "spms1:00132-QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4YY7P-0N53F"
+    }, {
+      "index" : 3,
+      "y" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9ef1ec0",
+      "check" : 735282,
+      "text" : "spms1:00133-QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4YY7P-0PE1J"
+    }, {
+      "index" : 4,
+      "y" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9ef1ec0",
+      "check" : 385924,
+      "text" : "spms1:00134-QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4YY7P-0BRW4"
+    } ],
+    "codeText" : "spmr1:QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4Y9QK"
+  }, {
+    "name" : "same set id as the example, 2 of 3",
+    "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "digest" : "ef1ec0",
+    "value" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9ef1ec0",
+    "setId" : 4660,
+    "setIdText" : "4HM",
+    "threshold" : 2,
+    "count" : 3,
+    "coefficients" : [ "fba96cf5d0d7f67d35b29dc7ebdfe228bdbad825a00a55eeea9cd2c186bc69e1217128" ],
+    "shares" : [ {
+      "index" : 1,
+      "y" : "44eb1c1e939e3575c3b7024b15f86326643f0ccca2c79fd8cd8920a99497f828ce6fe8",
+      "check" : 897237,
+      "text" : "spms1:4HM21-8KNHR-7MKKR-TQBGX-Q095H-BY334-SJ3Y3-6CMB3-SZP6D-H4GAK-54QZ0-MCWVZ-8VC6N"
+    }, {
+      "index" : 2,
+      "y" : "520ba81af8fc34f29c7abe1933825e5eb8ea7fa359d960f1e8364df105484310adfc90",
+      "check" : 340389,
+      "text" : "spms1:4HM22-A85TG-6QRZG-TF573-TQRCK-70JYB-TWEMZ-X3B7C-P1WF8-6S6Z2-1A88C-8AVZ4-GACD5"
+    }, {
+      "index" : 3,
+      "y" : "a9a2c4ef282bc28fa9c823ded85dbc760550a786f9d3351f02aa9f3083f42af18c8db8",
+      "check" : 871778,
+      "text" : "spms1:4HM23-N6HC9-VS85F-18ZAE-84FFD-GQDWE-R2N19-W6Z79-KA7R2-NAFK1-0ZM5B-RRS3D-RTKB2"
+    } ],
+    "codeText" : "spmr1:QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4Y9QK"
+  }, {
+    "name" : "forged: header of the example, another secret",
+    "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "digest" : "ef1ec0",
+    "value" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9ef1ec0",
+    "setId" : 4660,
+    "setIdText" : "4HM",
+    "threshold" : 3,
+    "count" : 7,
+    "coefficients" : [ "6137371a438a978b1a17d851cadc6409b2bf7f09e3fe6b5225e01875bd0a49e30caa8a", "d23c3122e6e860bedbb29dba2a19a0aac6321a0edd23d4c2893598ca3a1eef79ddfe2e" ],
+    "shares" : [ {
+      "index" : 1,
+      "y" : "0c4976d3e62b343d37a0da671ee245adad08b1ee3c1075a68bc072d7953f37533e4a64",
+      "check" : 408379,
+      "text" : "spms1:4HM31-1H4QD-MZ65C-T3TDX-0V9KH-XRJ5N-PPGHC-FE7G8-7B9MB-R1SDF-59Z6X-9KWJK-4CESV"
+    }, {
+      "index" : 2,
+      "y" : "18dcda5770cb6dcb83d576f0d9e0ff82932842c386a661b77f1a94879b4792ebae8477",
+      "check" : 251387,
+      "text" : "spms1:4HM32-33EDM-NVGSD-PWQ0Y-NEVRD-KR7ZG-A9JGG-P3GTK-63DVZ-3AA8F-6T7JB-NTX13-Q7NFV"
+    }, {
+      "index" : 3,
+      "y" : "abd7dc6fd5a99afe4270331b39253b21e7a527c4b87bde27d3cf14381c5334717fd0d3",
+      "check" : 1021800,
+      "text" : "spms1:4HM33-NFBXR-VYNN6-DFWGK-G6CDK-J99V4-7KTA9-Y4Q1X-XW9YK-SWA3G-72K6H-RQZM6-KZ5V8"
+    }, {
+      "index" : 4,
+      "y" : "af739195b655f307818cc1866df1e464f342882ddc1e92f1fbc5d1b35df8dcb9a0f908",
+      "check" : 342219,
+      "text" : "spms1:4HM34-NXSS3-5DPAQ-SGF0C-CR636-VWF4C-KSM52-1DVGF-95WFV-RQ8V6-QFRVJ-WT1Y8-8AE6B"
+    }, {
+      "index" : 5,
+      "y" : "1c7897ad133704324029846d8d3420c787cfed2ae2c32d615710510cdaec7a2371adac",
+      "check" : 665676,
+      "text" : "spms1:4HM35-3HW9F-B8K6W-234G1-9GHPR-TD10R-Y3WZV-9AWB1-JTRAQ-218GS-PQCF8-HQ3BD-CMA2C"
+    }, {
+      "index" : 6,
+      "y" : "08ed3b2985d75dc4f45c28fa4a369ae8b9ef1e0758753970a3cab75cd494df9be163bf",
+      "check" : 148225,
+      "text" : "spms1:4HM36-13PKP-AC5TX-EW9X2-W53X4-MDMTX-2WYY7-G7B1T-KJW53-SAVNS-N4MVY-DY2RX-Z4GR1"
+    }, {
+      "index" : 7,
+      "y" : "bbe63d1120b5aaf135f96d11aaf35e4bcd627b0066a886e00f1f37e35380790130371b",
+      "check" : 1039607,
+      "text" : "spms1:4HM37-QFK3T-490PP-NF2DF-SDM8T-NWTY9-F6P4Y-R0CTM-8DR0F-3WVY6-MW0F4-0K0DR-VZQ7Q"
+    } ],
+    "codeText" : "spmr1:QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4Y9QK"
+  }, {
+    "name" : "forged: second set",
+    "secret" : "0000000000000000000000000000000000000000000000000000000000000000",
+    "digest" : "96867d",
+    "value" : "000000000000000000000000000000000000000000000000000000000000000096867d",
+    "setId" : 4660,
+    "setIdText" : "4HM",
+    "threshold" : 3,
+    "count" : 7,
+    "coefficients" : [ "7749aaa978a0039799de70fd0ce62093b267feade3bdd45e150a0ccf0c3d43d74fb01b", "dec5d65555840b7a88851080ca947804ee21f97b1e7d7831f0bab63b7f9946dccc1edd" ],
+    "shares" : [ {
+      "index" : 1,
+      "y" : "a98c7cfc2d2408ed115b607dc67258975c4607d6fdc0ac6fe5b0baf473a4050b1528bb",
+      "check" : 574203,
+      "text" : "spms1:4HM31-N667S-Z1D4G-4ET4A-VC1YW-CWJRJ-XE4C1-YPZQ0-ARVZ5-P2XF8-WX40M-5HAA5-VHGQV"
+    }, {
+      "index" : 2,
+      "y" : "bbab3a06bf7d2ac63f85a0d71db1bb2dea4a2eb6a58e4878c7caf669ff2885e8158512",
+      "check" : 399272,
+      "text" : "spms1:4HM32-QENKM-1NZFM-NCCFW-5M3BH-VCDV5-QN4MB-NPMP7-4GY67-SBV6K-ZS8GQ-M1B18-JC5X8"
+    }, {
+      "index" : 3,
+      "y" : "122746fa9259222b2edec0aadbc3e3bab60c2960584ee417227a4c9d8c8c80e3962bd4",
+      "check" : 772904,
+      "text" : "spms1:4HM33-28KMD-YMJB4-H2PBP-YR2ND-QGZ3Q-AV0RA-B0B17-E85S2-F969V-34CG3-HSCAY-MQJS8"
+    }, {
+      "index" : 4,
+      "y" : "88db51b5dc2ebc8b0addc0012436413a9ca1dc735a53bc5ecd7da58c81a71b1ec58b6e",
+      "check" : 529108,
+      "text" : "spms1:4HM34-H3DN3-DEW5T-Y8P2P-XR00J-8DJ17-AEA3Q-3KB99-VRQPD-FPJRS-0D73C-FCB2V-EG4PM"
+    }, {
+      "index" : 5,
+      "y" : "21572d49f10ab4661b86a07ce24419adc0e7dba5a793103128cd1f78f2031e154625a8",
+      "check" : 114340,
+      "text" : "spms1:4HM35-45BJT-JFH1A-T6C6W-6M1YE-4H0SN-Q0EFP-X5MY9-H0C98-SMFQH-WG33R-AMC9D-83FN4"
+    }, {
+      "index" : 6,
+      "y" : "33706bb36353964d355860d63987fa1776ebf2c5ffddf4260ab753e57e8f9ef6468801",
+      "check" : 760532,
+      "text" : "spms1:4HM36-6DR6Q-CV3AE-B4TDA-RC3B3-K1ZT2-XVEQW-P5ZZE-Z89GA-PX9YA-ZMFKV-V4D20-1Q6PM"
+    }, {
+      "index" : 7,
+      "y" : "9afc174f4e779ea0240300abfff5a2802aadf513021d5849ef07e9110d2b9bfdc526c7",
+      "check" : 364357,
+      "text" : "spms1:4HM37-KBY1E-KTEEY-FA090-302NZ-ZXD2G-0NAVX-8K08E-NGJFF-0ZMH2-39BKF-YWA9P-7B3T5"
+    } ],
+    "codeText" : "spmr1:00000-00000-00000-00000-00000-00000-00000-00000-00000-00000-0CVAG"
+  }, {
+    "name" : "forged: third set",
+    "secret" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "digest" : "790dcf",
+    "value" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff790dcf",
+    "setId" : 4660,
+    "setIdText" : "4HM",
+    "threshold" : 3,
+    "count" : 7,
+    "coefficients" : [ "ae21da6c89949490b9e9ebade484bb6d6ec7a2e38a7bf1ac50c5a397b2e3fb7791e602", "21c86e4a6444730ad8edc853b3f3c0aacca412820f73a02a86fb79179785e1552efd28" ],
+    "shares" : [ {
+      "index" : 1,
+      "y" : "70164bd9122f18659efbdc01a88884385d9c4f9e7af7ae7929c1257fda99e5ddc616e5",
+      "check" : 625435,
+      "text" : "spms1:4HM31-E0B4Q-P8J5W-C6B7Q-VVG0T-H2447-1ESRK-WYFBV-TWY99-R4JQZ-PMSWQ-EWC5Q-5K2RV"
+    }, {
+      "index" : 2,
+      "y" : "3cb0f3147dc71becdbaf3fe9d60dbfbb3ecce81cccdeb01471af5d96ea00bb5ef8036b",
+      "check" : 845605,
+      "text" : "spms1:4HM32-7JRF6-53XRW-DYSPX-F7ZMX-C3DZQ-CZCST-0WSKF-B053H-NXESD-TG0QD-FFG0V-BSSS5"
+    }, {
+      "index" : 3,
+      "y" : "b35947329017fc76baab1c17817ac47c9caf587d49d6e192a7918716cf66a17c471841",
+      "check" : 1036777,
+      "text" : "spms1:4HM33-PDCME-CMG2Z-Y7DEN-B3GBR-2YP4F-JEAYP-3X97B-E34N7-J63HD-KV6M5-Y4E62-1ZMF9"
+    }, {
+      "index" : 4,
+      "y" : "574f0098f7b5e82902244a3a8770911e28607aa61179f8ef1cef94feb2d6ac1fddf171",
+      "check" : 26453,
+      "text" : "spms1:4HM34-AX7G1-67QPQ-M2J0H-498X8-EW4H3-RM60Y-N625W-ZHVRW-XYAFX-CPPNG-FXVWB-H0STN"
+    }, {
+      "index" : 5,
+      "y" : "d8a6b4be1a650fb3632069c4d007ead98a03cac79471a969cad14e7e97b0b63d62ea5b",
+      "check" : 370511,
+      "text" : "spms1:4HM35-V2KB9-FGTCM-7V6RS-0D72D-01ZAV-6507J-P7JHR-TJTEA-T577X-5XGPR-YP5TJ-VB9TF"
+    }, {
+      "index" : 6,
+      "y" : "94000c73758d0c3a26748a2cae82d15ae9536d452258b70492bf3697a729e8be5cffd5",
+      "check" : 808850,
+      "text" : "spms1:4HM36-JG00R-WVNHM-63M9K-MH8PA-X0PHB-BMN6V-A549C-BE14J-QWV9F-9S9X2-Z5SZY-NRNWJ"
+    }, {
+      "index" : 7,
+      "y" : "1be9b855985deba04770a9d2f9f5aa9d4b30dd24a750e6824481ec17824ff29ce3e4ff",
+      "check" : 274130,
+      "text" : "spms1:4HM37-3FMVG-NCRBQ-NT0HV-GN79F-KXDAK-N5K1Q-94MX8-ED0J4-G7P1F-0JFYA-EE7S7-Z8BPJ"
+    } ],
+    "codeText" : "spmr1:ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZWDM5"
+  } ],
+  "draws" : [ {
+    "name" : "draw 3 of 5",
+    "seed" : "seed-perm-pw-mgr/v1/test/recovery-shares-draw-1",
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "threshold" : 3,
+    "count" : 5,
+    "setId" : 28933,
+    "coefficients" : [ "b397210fcadcc135048e549a97c07b94ba64cefaf651be6bfd307633eda1b93e194038", "7d5d3c49532ee1e9adba973d4f08f585ee9af6a08b40980ef9bd3cf45fcae92b680bbe" ],
+    "shares" : [ "spms1:W8531-JYPAB-5KEKY-0BBJR-XQ22D-GED2Y-CM5DS-9TM6Y-6ZK7D-MANS4-8BY7K-KVERC-AG2VP", "spms1:W8532-SCY0N-W9FET-88NT7-GQ7W1-4JH3Y-E33XB-SS64A-7GHY1-HQYWW-DA9HG-H4Z1N-JPMSK", "spms1:W8533-0QV1F-DXPGJ-R5CGE-4F9FW-N0NDW-B9C15-V39G2-NW8P5-02VGK-1S2VG-VKXK9-MYJXZ", "spms1:W8534-6ANX2-45NWR-DTYK3-JGE0F-CQ0J1-K040C-AB86F-C9ZHS-SB7M1-3DKNJ-67H0F-SX6AF", "spms1:W8535-ZHGWR-NHC2G-XQ7SA-680KJ-X54W3-PABW2-8H7J7-Y56SX-8Y2RE-FYRZJ-CGKJK-ZGG82" ]
+  }, {
+    "name" : "draw 2 of 3, top bit of the set id cleared",
+    "seed" : "seed-perm-pw-mgr/v1/test/recovery-shares-draw-2",
+    "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "threshold" : 2,
+    "count" : 3,
+    "setId" : 561,
+    "coefficients" : [ "ea988273cb2f9d1efd4f5dfc298299e3c6fe66b109a1d0eb317283d36488ced4c6e248" ],
+    "shares" : [ "spms1:0HH21-AQDF5-648CS-F1C2T-AR9RD-F98RX-MFQQC-JR1DP-1NQ8P-CXRVP-XN3BW-EJKZ4-8FW6E", "spms1:0HH22-E1MPY-3EE2Z-H385W-V4NQT-RE58T-D7646-4G22A-73YT5-Y7QXB-PH02S-X7HGA-GZAC6", "spms1:0HH23-KBRYT-ZG571-ZJNTP-MF29R-BEHH6-249RZ-H134T-T243M-GDP0D-FN8V2-QBW8R-RV18A" ]
+  } ],
+  "combines" : [ {
+    "name" : "shares 1, 3, 5",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G", "spms1:4HM35-5NYFR-245C6-4A9ZB-RFCE2-KC9PH-Q6DNG-3GZCG-3S6Q7-CMVWN-JSGS9-2FP4G-A4TXQ" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "candidates" : [ {
+      "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+      "onPolynomial" : [ 1, 2, 3 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "codeText" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "setAside" : [ ],
+    "trials" : 1
+  }, {
+    "name" : "shares 5, 2, 4",
+    "typed" : [ "spms1:4HM35-5NYFR-245C6-4A9ZB-RFCE2-KC9PH-Q6DNG-3GZCG-3S6Q7-CMVWN-JSGS9-2FP4G-A4TXQ", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM34-AEN2K-FBXND-VFDME-69PJD-AHVR0-GXGXV-XQW88-GDCK4-TWT3R-EBHST-9FWKN-9TQW4" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "candidates" : [ {
+      "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+      "onPolynomial" : [ 1, 2, 3 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "codeText" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "setAside" : [ ],
+    "trials" : 1
+  }, {
+    "name" : "typed forms: no prefix, lower case, aliases, white space",
+    "typed" : [ "4hm314yr6ts8fmxf3pkmq9pdzr1v2de5qswn7rpe770bakqha6ramd0jc6xnf8pbk", "SPMS1:4HM32 YAF2B SWF9Z 5EZDY C78NH CRHB6 H4V5F HDYQD QEG2F A6W9G 2GEAC W3E79 FWS29", "\t4HM33\r\nHH4FO\r\nMKQGM\r\nTBV6V\r\nJlJ9Y\r\nN535Q\r\nPZ6D4\r\nFAXKN\r\n4TT6C\r\nWEXPX\r\nY2FAZ\r\nQ34GC\r\nCPX9G\n" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "candidates" : [ {
+      "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+      "onPolynomial" : [ 1, 2, 3 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "codeText" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "setAside" : [ ],
+    "trials" : 1
+  }, {
+    "name" : "a duplicate is dropped",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "4HM32YAF2BSWF9Z5EZDYC78NHCRHB6H4V5FHDYQDQEG2FA6W9G2GEACW3E79FWS29", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "candidates" : [ {
+      "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+      "onPolynomial" : [ 1, 2, 4 ]
+    } ],
+    "duplicates" : [ [ 3, 2 ] ],
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "codeText" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "setAside" : [ ],
+    "trials" : 1
+  }, {
+    "name" : "all five shares",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G", "spms1:4HM34-AEN2K-FBXND-VFDME-69PJD-AHVR0-GXGXV-XQW88-GDCK4-TWT3R-EBHST-9FWKN-9TQW4", "spms1:4HM35-5NYFR-245C6-4A9ZB-RFCE2-KC9PH-Q6DNG-3GZCG-3S6Q7-CMVWN-JSGS9-2FP4G-A4TXQ" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "candidates" : [ {
+      "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+      "onPolynomial" : [ 1, 2, 3, 4, 5 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "codeText" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "setAside" : [ ],
+    "trials" : 1
+  }, {
+    "name" : "one inconsistent extra share (exactly k + 1)",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G", "spms1:4HM34-AEN2K-FBXND-VFFME-69PJD-AHVR0-GXGXV-XQW88-GDCK4-TWT3R-EBHST-9FWKN-90RJW" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "candidates" : [ {
+      "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+      "onPolynomial" : [ 1, 2, 3 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "codeText" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "setAside" : [ 4 ],
+    "trials" : 1
+  }, {
+    "name" : "an inconsistent share among k + 1, not the last",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDEQD-QEG2F-A6W9G-2GEAC-W3E79-FTWMG", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G", "spms1:4HM34-AEN2K-FBXND-VFDME-69PJD-AHVR0-GXGXV-XQW88-GDCK4-TWT3R-EBHST-9FWKN-9TQW4" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "candidates" : [ {
+      "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+      "onPolynomial" : [ 1, 3, 4 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "codeText" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "setAside" : [ 2 ],
+    "trials" : 1
+  }, {
+    "name" : "a conflict: two shares with index 2",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-MYF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FKR32", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "candidates" : [ {
+      "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+      "onPolynomial" : [ 1, 3, 4 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "codeText" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "setAside" : [ 2 ],
+    "trials" : 1
+  }, {
+    "name" : "a forged consistent set with more support is tried first",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G", "spms1:4HM34-NXSS3-5DPAQ-SGF0C-CR636-VWF4C-KSM52-1DVGF-95WFV-RQ8V6-QFRVJ-WT1Y8-8AE6B", "spms1:4HM35-3HW9F-B8K6W-234G1-9GHPR-TD10R-Y3WZV-9AWB1-JTRAQ-218GS-PQCF8-HQ3BD-CMA2C", "spms1:4HM36-13PKP-AC5TX-EW9X2-W53X4-MDMTX-2WYY7-G7B1T-KJW53-SAVNS-N4MVY-DY2RX-Z4GR1", "spms1:4HM37-QFK3T-490PP-NF2DF-SDM8T-NWTY9-F6P4Y-R0CTM-8DR0F-3WVY6-MW0F4-0K0DR-VZQ7Q" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "candidates" : [ {
+      "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+      "onPolynomial" : [ 4, 5, 6, 7 ]
+    }, {
+      "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+      "onPolynomial" : [ 1, 2, 3 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "codeText" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "setAside" : [ 4, 5, 6, 7 ],
+    "trials" : 2
+  }, {
+    "name" : "tie: forged entered first is tried first",
+    "typed" : [ "spms1:4HM34-NXSS3-5DPAQ-SGF0C-CR636-VWF4C-KSM52-1DVGF-95WFV-RQ8V6-QFRVJ-WT1Y8-8AE6B", "spms1:4HM35-3HW9F-B8K6W-234G1-9GHPR-TD10R-Y3WZV-9AWB1-JTRAQ-218GS-PQCF8-HQ3BD-CMA2C", "spms1:4HM36-13PKP-AC5TX-EW9X2-W53X4-MDMTX-2WYY7-G7B1T-KJW53-SAVNS-N4MVY-DY2RX-Z4GR1", "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "candidates" : [ {
+      "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+      "onPolynomial" : [ 1, 2, 3 ]
+    }, {
+      "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+      "onPolynomial" : [ 4, 5, 6 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "codeText" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "setAside" : [ 1, 2, 3 ],
+    "trials" : 2
+  }, {
+    "name" : "tie: honest entered first opens at once",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G", "spms1:4HM34-NXSS3-5DPAQ-SGF0C-CR636-VWF4C-KSM52-1DVGF-95WFV-RQ8V6-QFRVJ-WT1Y8-8AE6B", "spms1:4HM35-3HW9F-B8K6W-234G1-9GHPR-TD10R-Y3WZV-9AWB1-JTRAQ-218GS-PQCF8-HQ3BD-CMA2C", "spms1:4HM36-13PKP-AC5TX-EW9X2-W53X4-MDMTX-2WYY7-G7B1T-KJW53-SAVNS-N4MVY-DY2RX-Z4GR1" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "candidates" : [ {
+      "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+      "onPolynomial" : [ 1, 2, 3 ]
+    }, {
+      "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+      "onPolynomial" : [ 4, 5, 6 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "codeText" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "setAside" : [ 4, 5, 6 ],
+    "trials" : 1
+  }, {
+    "name" : "2 of 2",
+    "typed" : [ "spms1:00021-WGW6G-KRBZ4-B4FMG-01DA7-C7RV7-N85QX-5TST4-H7Q5F-5WP8F-DVS21-EVY7E-F5YTN", "spms1:00022-TDRD1-7GPX4-P8XFR-02TME-RFHPF-AGBDW-VFGW4-JD8T5-BSC1A-XFJ42-XC9AR-2X6V8" ],
+    "opens" : "0000000000000000000000000000000000000000000000000000000000000000",
+    "candidates" : [ {
+      "secret" : "0000000000000000000000000000000000000000000000000000000000000000",
+      "onPolynomial" : [ 1, 2 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "0000000000000000000000000000000000000000000000000000000000000000",
+    "codeText" : "spmr1:00000-00000-00000-00000-00000-00000-00000-00000-00000-00000-0CVAG",
+    "setAside" : [ ],
+    "trials" : 1
+  }, {
+    "name" : "2 of 16: shares 16 and 1",
+    "typed" : [ "spms1:ZZZ2G-N3JR7-2SBM2-ZF8MQ-CHYZG-SQQ4G-B73EX-YM2MV-WZ0SF-Q7WGH-SY1A9-GSPEM-4HXR8", "spms1:ZZZ21-NPDVW-CSS42-7YXHV-2Z3XP-S2FFS-A47WY-QCJHZ-FSFQJ-V3EAE-WTJRX-C9YPE-T9KSM" ],
+    "opens" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "candidates" : [ {
+      "secret" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "onPolynomial" : [ 1, 2 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "codeText" : "spmr1:ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZWDM5",
+    "setAside" : [ ],
+    "trials" : 1
+  }, {
+    "name" : "16 of 16",
+    "typed" : [ "spms1:ASWG1-FJ1GN-8B9F0-1SP4D-TMKHW-S0TZM-Y4ETG-YFW35-R6FRT-98DC9-KD6WZ-Q8STV-X3KJ6", "spms1:ASWG2-YK7BQ-T7602-DHKMV-TMMRA-EC6PV-W1GXW-CXH7G-Y2M4D-5VYV6-4VE2Q-56WA0-6MWVB", "spms1:ASWG3-G26FW-9F7PJ-6BFQX-X45ND-M17TG-DG74F-DZBNH-WVZT5-6W8AB-YNNNX-KF6J3-VDN78", "spms1:ASWG4-ZTY7K-NQWD8-4NWBF-AQPC1-WTX7F-123FF-0NSF1-R07ZM-84XFM-CHC1C-RJSCC-TKT3X", "spms1:ASWG5-D0Y8M-9YZ56-C4GHV-4G22Z-1CYC0-8DNQE-NQBH4-D5RSJ-SE9ME-K85VD-KGJEQ-H08B2", "spms1:ASWG6-Q7VHR-3EYJK-40JWN-ZFP21-A64F8-6K3GP-0CR01-HPHSF-4GQD5-VCB6W-XDJF5-VYCQS", "spms1:ASWG7-TS3JB-97Y0P-1ZKMJ-Q2V0A-1HRXK-2BB2K-4V2SX-3A11W-AY9PP-Q4EDQ-HS8WE-CNS9Z", "spms1:ASWG8-3R6MN-R4WM7-YR1PB-18JN1-QVM7E-1813W-E4ZXK-M6NFD-STRAW-WARTE-E77VB-BP9TS", "spms1:ASWG9-9K59M-WH9V7-D5DVC-A5AZJ-MK34V-1BC3Y-5PEQY-Y9V43-B4FMS-D4T06-7E1J1-PT0J0", "spms1:ASWGA-DQMNV-H1EER-1G7ZE-429R2-J2VNG-AP2AC-QNR26-JN7FM-YG26E-K20GV-J0PBA-Y43C3", "spms1:ASWGB-JVJSZ-QP5MQ-5T8RB-C5Q9K-FXTC2-ZDZH9-CQ8JW-2E8QM-YT8P3-SSQ28-AQ3V8-8M8SS", "spms1:ASWGC-Q5ESG-3ZW48-X6T3E-EYE7B-TWYTM-8PGTX-15H5E-2Y2QE-V67CZ-78WGK-MZCWY-41M0W", "spms1:ASWGD-9ZW4M-9W8G0-1K4RM-C9B2Y-4Y8VD-E9ZME-MREPY-48B95-A13VN-5K01W-Q1APH-GS96D", "spms1:ASWGE-NVJK5-0QKGY-PDK39-WRWN9-KT7ZV-HV76Q-D1TM7-NYHXG-PW65T-PF35C-EAA1T-YCWGK", "spms1:ASWGF-AFYRJ-8HJTV-CSB6J-JAAA6-1Y2YS-56Q3T-A8WS1-PP4ZM-TWN9C-FW2Q0-D9GZD-9DMCR", "spms1:ASWGG-K1QPP-RD3VP-VWX0X-Z37CD-YTHQA-0Q9TX-JAN57-FE78B-5TGZY-XGVCZ-M4AKX-X3YGX" ],
+    "opens" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "candidates" : [ {
+      "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+      "onPolynomial" : [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "codeText" : "spmr1:QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4Y9QK",
+    "setAside" : [ ],
+    "trials" : 1
+  }, {
+    "name" : "16 of 16 in reverse order",
+    "typed" : [ "spms1:ASWGG-K1QPP-RD3VP-VWX0X-Z37CD-YTHQA-0Q9TX-JAN57-FE78B-5TGZY-XGVCZ-M4AKX-X3YGX", "spms1:ASWGF-AFYRJ-8HJTV-CSB6J-JAAA6-1Y2YS-56Q3T-A8WS1-PP4ZM-TWN9C-FW2Q0-D9GZD-9DMCR", "spms1:ASWGE-NVJK5-0QKGY-PDK39-WRWN9-KT7ZV-HV76Q-D1TM7-NYHXG-PW65T-PF35C-EAA1T-YCWGK", "spms1:ASWGD-9ZW4M-9W8G0-1K4RM-C9B2Y-4Y8VD-E9ZME-MREPY-48B95-A13VN-5K01W-Q1APH-GS96D", "spms1:ASWGC-Q5ESG-3ZW48-X6T3E-EYE7B-TWYTM-8PGTX-15H5E-2Y2QE-V67CZ-78WGK-MZCWY-41M0W", "spms1:ASWGB-JVJSZ-QP5MQ-5T8RB-C5Q9K-FXTC2-ZDZH9-CQ8JW-2E8QM-YT8P3-SSQ28-AQ3V8-8M8SS", "spms1:ASWGA-DQMNV-H1EER-1G7ZE-429R2-J2VNG-AP2AC-QNR26-JN7FM-YG26E-K20GV-J0PBA-Y43C3", "spms1:ASWG9-9K59M-WH9V7-D5DVC-A5AZJ-MK34V-1BC3Y-5PEQY-Y9V43-B4FMS-D4T06-7E1J1-PT0J0", "spms1:ASWG8-3R6MN-R4WM7-YR1PB-18JN1-QVM7E-1813W-E4ZXK-M6NFD-STRAW-WARTE-E77VB-BP9TS", "spms1:ASWG7-TS3JB-97Y0P-1ZKMJ-Q2V0A-1HRXK-2BB2K-4V2SX-3A11W-AY9PP-Q4EDQ-HS8WE-CNS9Z", "spms1:ASWG6-Q7VHR-3EYJK-40JWN-ZFP21-A64F8-6K3GP-0CR01-HPHSF-4GQD5-VCB6W-XDJF5-VYCQS", "spms1:ASWG5-D0Y8M-9YZ56-C4GHV-4G22Z-1CYC0-8DNQE-NQBH4-D5RSJ-SE9ME-K85VD-KGJEQ-H08B2", "spms1:ASWG4-ZTY7K-NQWD8-4NWBF-AQPC1-WTX7F-123FF-0NSF1-R07ZM-84XFM-CHC1C-RJSCC-TKT3X", "spms1:ASWG3-G26FW-9F7PJ-6BFQX-X45ND-M17TG-DG74F-DZBNH-WVZT5-6W8AB-YNNNX-KF6J3-VDN78", "spms1:ASWG2-YK7BQ-T7602-DHKMV-TMMRA-EC6PV-W1GXW-CXH7G-Y2M4D-5VYV6-4VE2Q-56WA0-6MWVB", "spms1:ASWG1-FJ1GN-8B9F0-1SP4D-TMKHW-S0TZM-Y4ETG-YFW35-R6FRT-98DC9-KD6WZ-Q8STV-X3KJ6" ],
+    "opens" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "candidates" : [ {
+      "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+      "onPolynomial" : [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "codeText" : "spmr1:QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4Y9QK",
+    "setAside" : [ ],
+    "trials" : 1
+  }, {
+    "name" : "coefficients of zeros",
+    "typed" : [ "spms1:00134-QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4YY7P-0BRW4", "spms1:00132-QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4YY7P-0N53F", "spms1:00131-QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4YY7P-0AW4R" ],
+    "opens" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "candidates" : [ {
+      "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+      "onPolynomial" : [ 1, 2, 3 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "codeText" : "spmr1:QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4Y9QK",
+    "setAside" : [ ],
+    "trials" : 1
+  }, {
+    "name" : "threshold 2 with the set id of the example",
+    "typed" : [ "spms1:4HM23-N6HC9-VS85F-18ZAE-84FFD-GQDWE-R2N19-W6Z79-KA7R2-NAFK1-0ZM5B-RRS3D-RTKB2", "spms1:4HM22-A85TG-6QRZG-TF573-TQRCK-70JYB-TWEMZ-X3B7C-P1WF8-6S6Z2-1A88C-8AVZ4-GACD5" ],
+    "opens" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "candidates" : [ {
+      "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+      "onPolynomial" : [ 1, 2 ]
+    } ],
+    "duplicates" : [ ],
+    "secret" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "codeText" : "spmr1:QX171-TT397-1GHXG-5KY6F-W9W11-VCRBN-790B6-WMDH7-2QS6G-4HBJ7-4Y9QK",
+    "setAside" : [ ],
+    "trials" : 1
+  } ],
+  "combinesInvalid" : [ {
+    "name" : "OTHER_SET",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:ZZZ21-NPDVW-CSS42-7YXHV-2Z3XP-S2FFS-A47WY-QCJHZ-FSFQJ-V3EAE-WTJRX-C9YPE-T9KSM", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "problem" : "OTHER_SET",
+    "shares" : [ 1, 2 ]
+  }, {
+    "name" : "THRESHOLD_MISMATCH",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM23-N6HC9-VS85F-18ZAE-84FFD-GQDWE-R2N19-W6Z79-KA7R2-NAFK1-0ZM5B-RRS3D-RTKB2" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "problem" : "THRESHOLD_MISMATCH",
+    "shares" : [ 1, 3 ]
+  }, {
+    "name" : "CONFLICT",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-MYF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FKR32", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDEQD-QEG2F-A6W9G-2GEAC-W3E79-FTWMG", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "problem" : "CONFLICT",
+    "shares" : [ 2, 3 ]
+  }, {
+    "name" : "NOT_ENOUGH: one share",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "problem" : "NOT_ENOUGH",
+    "shares" : [ ],
+    "needed" : 2
+  }, {
+    "name" : "NOT_ENOUGH: two shares",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM35-5NYFR-245C6-4A9ZB-RFCE2-KC9PH-Q6DNG-3GZCG-3S6Q7-CMVWN-JSGS9-2FP4G-A4TXQ" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "problem" : "NOT_ENOUGH",
+    "shares" : [ ],
+    "needed" : 1
+  }, {
+    "name" : "NOT_ENOUGH: a duplicate does not count",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM35-5NYFR-245C6-4A9ZB-RFCE2-KC9PH-Q6DNG-3GZCG-3S6Q7-CMVWN-JSGS9-2FP4G-A4TXQ" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "problem" : "NOT_ENOUGH",
+    "shares" : [ ],
+    "needed" : 1
+  }, {
+    "name" : "NOT_ENOUGH: a conflict does not count",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM32-MYF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FKR32" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "problem" : "NOT_ENOUGH",
+    "shares" : [ ],
+    "needed" : 1
+  }, {
+    "name" : "DO_NOT_COMBINE: an altered share with a valid checksum among exactly k",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDEQD-QEG2F-A6W9G-2GEAC-W3E79-FTWMG", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "problem" : "DO_NOT_COMBINE",
+    "shares" : [ ]
+  }, {
+    "name" : "TWO_SETS: neither opens",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G", "spms1:4HM34-NXSS3-5DPAQ-SGF0C-CR636-VWF4C-KSM52-1DVGF-95WFV-RQ8V6-QFRVJ-WT1Y8-8AE6B", "spms1:4HM35-3HW9F-B8K6W-234G1-9GHPR-TD10R-Y3WZV-9AWB1-JTRAQ-218GS-PQCF8-HQ3BD-CMA2C", "spms1:4HM36-13PKP-AC5TX-EW9X2-W53X4-MDMTX-2WYY7-G7B1T-KJW53-SAVNS-N4MVY-DY2RX-Z4GR1" ],
+    "opens" : null,
+    "problem" : "TWO_SETS",
+    "shares" : [ ],
+    "groups" : [ [ 1, 2, 3 ], [ 4, 5, 6 ] ]
+  }, {
+    "name" : "TWO_SETS: three forged sets outrank the honest shares",
+    "typed" : [ "spms1:4HM34-NXSS3-5DPAQ-SGF0C-CR636-VWF4C-KSM52-1DVGF-95WFV-RQ8V6-QFRVJ-WT1Y8-8AE6B", "spms1:4HM35-3HW9F-B8K6W-234G1-9GHPR-TD10R-Y3WZV-9AWB1-JTRAQ-218GS-PQCF8-HQ3BD-CMA2C", "spms1:4HM36-13PKP-AC5TX-EW9X2-W53X4-MDMTX-2WYY7-G7B1T-KJW53-SAVNS-N4MVY-DY2RX-Z4GR1", "spms1:4HM37-QFK3T-490PP-NF2DF-SDM8T-NWTY9-F6P4Y-R0CTM-8DR0F-3WVY6-MW0F4-0K0DR-VZQ7Q", "spms1:4HM34-H3DN3-DEW5T-Y8P2P-XR00J-8DJ17-AEA3Q-3KB99-VRQPD-FPJRS-0D73C-FCB2V-EG4PM", "spms1:4HM35-45BJT-JFH1A-T6C6W-6M1YE-4H0SN-Q0EFP-X5MY9-H0C98-SMFQH-WG33R-AMC9D-83FN4", "spms1:4HM36-6DR6Q-CV3AE-B4TDA-RC3B3-K1ZT2-XVEQW-P5ZZE-Z89GA-PX9YA-ZMFKV-V4D20-1Q6PM", "spms1:4HM37-KBY1E-KTEEY-FA090-302NZ-ZXD2G-0NAVX-8K08E-NGJFF-0ZMH2-39BKF-YWA9P-7B3T5", "spms1:4HM34-AX7G1-67QPQ-M2J0H-498X8-EW4H3-RM60Y-N625W-ZHVRW-XYAFX-CPPNG-FXVWB-H0STN", "spms1:4HM35-V2KB9-FGTCM-7V6RS-0D72D-01ZAV-6507J-P7JHR-TJTEA-T577X-5XGPR-YP5TJ-VB9TF", "spms1:4HM36-JG00R-WVNHM-63M9K-MH8PA-X0PHB-BMN6V-A549C-BE14J-QWV9F-9S9X2-Z5SZY-NRNWJ", "spms1:4HM37-3FMVG-NCRBQ-NT0HV-GN79F-KXDAK-N5K1Q-94MX8-ED0J4-G7P1F-0JFYA-EE7S7-Z8BPJ", "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G" ],
+    "opens" : "5966b8d0f76da06962297b2300f12ce27ca8dd60dcad49a9e92fe15593156cf2",
+    "problem" : "TWO_SETS",
+    "shares" : [ ],
+    "groups" : [ [ 1, 2, 3, 4 ], [ 5, 6, 7, 8 ], [ 9, 10, 11, 12 ] ]
+  }, {
+    "name" : "TOO_MANY",
+    "typed" : [ "spms1:ZZZ21-NPDVW-CSS42-7YXHV-2Z3XP-S2FFS-A47WY-QCJHZ-FSFQJ-V3EAE-WTJRX-C9YPE-T9KSM", "spms1:ZZZ22-BCVQT-Z38B8-FXV3Y-YY7VW-44YZJ-M8YDV-PS57K-FJZF5-P6WMZ-Z5YHY-NAX9F-5RM3Z", "spms1:ZZZ23-159KS-C5EGN-QWSDT-3YVSN-2SEFM-1K6ET-YA89K-ZMF78-JTD1E-W0KPW-6MHWF-GSRW9", "spms1:ZZZ24-NHTE1-RPANR-JBP7X-XWFQR-AF5Z5-CWCVQ-DK936-Z7R6B-CDSR9-YBX3X-AWRHM-VPDD9", "spms1:ZZZ25-ZR8A2-BGCE5-AAM9S-0WKNH-CJNF3-S7MRP-504D6-F18E6-8H8DR-XEG4Z-S2M4M-E39QJ", "spms1:ZZZ26-12Y64-RAX1F-29JVW-WXQKV-HM4Z8-7BD9K-4NKVA-FARPH-5MTK9-YHWDW-01QVN-H0NXP", "spms1:ZZZ27-BBC27-BCVTJ-T8GNR-1XBHJ-Q9MFE-JGNAJ-C6YNA-ZC8YW-18B6R-XMHAY-KZVEN-4J835", "spms1:ZZZ28-B7SC3-HCNBN-97E93-VRZFG-PRKZ9-HN9QE-V7HAD-YFGCQ-VKY0K-WZ04J-R0H6V-7P0SG", "spms1:ZZZ29-1EB80-2AKG8-H6C77-6R3DS-G53FF-4EHMF-KMW4D-E904T-ZFFN2-ZTD3G-BYXKV-JTM6Q", "spms1:ZZZ2A-ZMX46-HG2Z2-S5AN2-TS7BK-D3JZ4-T285A-J1BJ1-E2GWD-JAXBK-W51AK-JXYCT-DMCEJ", "spms1:ZZZ2B-NXF05-2P44Z-148V6-7SV9T-BY2F2-FSG6B-TJ6W1-Y40M0-PPCY2-Z0CDH-13JST-RXHDT", "spms1:ZZZ2C-19WXX-P501J-4K7H1-SVF7Q-389ZK-2PTK6-9B7PM-YQQN3-81R75-XB2RG-DBVM1-KB4AR", "spms1:ZZZ2D-B0ESY-536TF-WJ5Z5-4VK5Y-5NSFN-QD2G7-1RARM-EH7XE-CX9JM-YEFZJ-YNQ11-6YZ0N", "spms1:ZZZ2E-NTRNR-PSQN5-MH3D0-RTQ3M-RK8ZY-91V12-0DXER-ETQ5S-1RVC5-XH3PH-7PMY0-SF8AA", "spms1:ZZZ2F-ZKAHV-5ZHER-CG134-5TB1X-YERFR-WT323-8YG0R-YW7DM-54ASM-YMEHK-M8RB0-C8A66", "spms1:ZZZ2G-N3JR7-2SBM2-ZF8MQ-CHYZG-SQQ4G-B73EX-YM2MV-WZ0SF-Q7WGH-SY1A9-GSPEM-4HXR8", "spms1:ZZZ21-NPDVW-CSS42-7YXHV-2Z3XP-S2FFS-A47WY-QCJHZ-FSFQJ-V3EAE-WTJRX-C9YPE-T9KSM" ],
+    "opens" : "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "problem" : "TOO_MANY",
+    "shares" : [ ]
+  }, {
+    "name" : "WRONG_RECOVERY_CODE: an older code or another vault",
+    "typed" : [ "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK", "spms1:4HM32-YAF2B-SWF9Z-5EZDY-C78NH-CRHB6-H4V5F-HDYQD-QEG2F-A6W9G-2GEAC-W3E79-FWS29", "spms1:4HM33-HH4F0-MKQGM-TBV6V-J1J9Y-N535Q-PZ6D4-FAXKN-4TT6C-WEXPX-Y2FAZ-Q34GC-CPX9G" ],
+    "opens" : "bf4270eb4349c308f6059f8cfe27810ed985d4e902cdca362715f268122b91c9",
+    "problem" : "WRONG_RECOVERY_CODE",
+    "shares" : [ ]
+  } ],
+  "sharesInvalid" : [ {
+    "name" : "LENGTH: 64 characters",
+    "typed" : "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PB",
+    "problem" : "LENGTH",
+    "group" : null,
+    "recoveryCode" : false
+  }, {
+    "name" : "LENGTH: 66 characters",
+    "typed" : "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK0",
+    "problem" : "LENGTH",
+    "group" : null,
+    "recoveryCode" : false
+  }, {
+    "name" : "LENGTH: prefix without colon counts as characters",
+    "typed" : "spms14HM314YR6TS8FMXF3PKMQ9PDZR1V2DE5QSWN7RPE770BAKQHA6RAMD0JC6XNF8PBK",
+    "problem" : "LENGTH",
+    "group" : null,
+    "recoveryCode" : false
+  }, {
+    "name" : "CHARACTER: U in group 3",
+    "typed" : "spms1:4HM31-4YR6T-S8UMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK",
+    "problem" : "CHARACTER",
+    "group" : 3,
+    "recoveryCode" : false
+  }, {
+    "name" : "CHARACTER: no-break space in group 2",
+    "typed" : "spms1:4HM31- 4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK",
+    "problem" : "CHARACTER",
+    "group" : 2,
+    "recoveryCode" : false
+  }, {
+    "name" : "CHARACTER: punctuation in group 13",
+    "typed" : "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PB*",
+    "problem" : "CHARACTER",
+    "group" : 13,
+    "recoveryCode" : false
+  }, {
+    "name" : "CHECKSUM: one typo, group located",
+    "typed" : "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-Z5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK",
+    "problem" : "CHECKSUM",
+    "group" : 7,
+    "recoveryCode" : false
+  }, {
+    "name" : "CHECKSUM: two typos, not located",
+    "typed" : "spms1:4HM31-4Y06T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-0AMD0-JC6XN-F8PBK",
+    "problem" : "CHECKSUM",
+    "group" : null,
+    "recoveryCode" : false
+  }, {
+    "name" : "THRESHOLD: k = 0",
+    "typed" : "spms1:4HM01-B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-SCCAG-CWDNM",
+    "problem" : "THRESHOLD",
+    "group" : 1,
+    "recoveryCode" : false
+  }, {
+    "name" : "THRESHOLD: k = 1",
+    "typed" : "spms1:4HM11-B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-SCCAG-C5CWW",
+    "problem" : "THRESHOLD",
+    "group" : 1,
+    "recoveryCode" : false
+  }, {
+    "name" : "THRESHOLD: k = 17",
+    "typed" : "spms1:4HMH1-B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-SCCAG-CM7TJ",
+    "problem" : "THRESHOLD",
+    "group" : 1,
+    "recoveryCode" : false
+  }, {
+    "name" : "INDEX: x = 0 (the secret itself)",
+    "typed" : "spms1:4HM30-B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-SCCAG-CVT9H",
+    "problem" : "INDEX",
+    "group" : 1,
+    "recoveryCode" : false
+  }, {
+    "name" : "INDEX: x = 17",
+    "typed" : "spms1:4HM3H-B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-SCCAG-CHC7K",
+    "problem" : "INDEX",
+    "group" : 1,
+    "recoveryCode" : false
+  }, {
+    "name" : "a recovery code typed as a share",
+    "typed" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "problem" : "LENGTH",
+    "group" : null,
+    "recoveryCode" : true
+  }, {
+    "name" : "a recovery code without prefix typed as a share",
+    "typed" : "B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "problem" : "LENGTH",
+    "group" : null,
+    "recoveryCode" : true
+  } ],
+  "forms" : [ {
+    "name" : "code with prefix",
+    "typed" : "spmr1:B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "headers" : [ ],
+    "form" : "CODE"
+  }, {
+    "name" : "share with prefix",
+    "typed" : "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2D-E5QSW-N7RPE-770BA-KQHA6-RAMD0-JC6XN-F8PBK",
+    "headers" : [ ],
+    "form" : "SHARE"
+  }, {
+    "name" : "code without prefix",
+    "typed" : "B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB1",
+    "headers" : [ ],
+    "form" : "CODE"
+  }, {
+    "name" : "share without prefix",
+    "typed" : "4hm314yr6ts8fmxf3pkmq9pdzr1v2de5qswn7rpe770bakqha6ramd0jc6xnf8pbk",
+    "headers" : [ ],
+    "form" : "SHARE"
+  }, {
+    "name" : "share prefix with characters missing",
+    "typed" : "spms1:4HM31-4YR6T-S8FMX-F3PKM-Q9PDZ-R1V2",
+    "headers" : [ ],
+    "form" : "SHARE"
+  }, {
+    "name" : "63 characters without prefix: a share",
+    "typed" : "4HM314YR6TS8FMXF3PKMQ9PDZR1V2DE5QSWN7RPE770BAKQHA6RAMD0JC6XNF8P",
+    "headers" : [ ],
+    "form" : "SHARE"
+  }, {
+    "name" : "40 characters with the header of an entered share",
+    "typed" : "4HM32YAF2BSWF9Z5EZDYC78NHCRHB6H4V5FHDYQD",
+    "headers" : [ "4HM3" ],
+    "form" : "SHARE"
+  }, {
+    "name" : "40 characters, no header known",
+    "typed" : "4HM32YAF2BSWF9Z5EZDYC78NHCRHB6H4V5FHDYQD",
+    "headers" : [ ],
+    "form" : "LENGTH"
+  }, {
+    "name" : "54 characters of a code",
+    "typed" : "B5KBH-M7QDP-G6JRH-9FCHG-1W9CW-9YAHQ-B0VJP-MKAF9-5ZGNB-4RNDK-S6QB",
+    "headers" : [ ],
+    "form" : "LENGTH"
+  }, {
+    "name" : "55 characters with the header of an entered share: a share",
+    "typed" : "4HM32YAF2BSWF9Z5EZDYC78NHCRHB6H4V5FHDYQDQEG2FA6W9G2GEAC",
+    "headers" : [ "4HM3" ],
+    "form" : "SHARE"
+  } ]
+}

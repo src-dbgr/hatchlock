@@ -236,6 +236,102 @@ public interface VaultService {
     }
 
     /**
+     * Every key slot of the unlocked vault without secrets (docs/concepts/device-slot.md, section 7): master,
+     * passkeys, recovery, device slots and slots of kinds only a newer version knows, each with its label, date and,
+     * for device slots, what the native app wrote about the device. Needs no re-entry: it shows no secret.
+     */
+    default List<SlotInfo> slotList() {
+        throw new UnsupportedOperationException("This vault has no slot list");
+    }
+
+    /**
+     * Removes one device slot (kind 4, parameters of version 1) after a lost or stolen device, in one transaction
+     * with the slot policy checked (docs/concepts/device-slot.md, sections 7 and 10). Master and recovery slots have
+     * their own flows, passkeys are not removed by this version, and a slot of a newer version is never dropped:
+     * each is refused ({@code SLOT_NOT_REMOVABLE}). The device can no longer open the vault from now on; copies made
+     * before still open with it, which a re-key answers.
+     *
+     * @param reEntry proof for this change of the slot set (concept unlock-and-recovery 5.3)
+     * @param id      the slot id, 32 hex digits
+     * @return the slot that was removed
+     * @throws app.hatchlock.message.RefusedException {@code SLOT_NOT_FOUND}, {@code SLOT_NOT_REMOVABLE}
+     * @throws WrongMasterException   if the re-entry does not open the master slot
+     * @throws VaultReadOnlyException if the vault is read-only
+     */
+    default SlotInfo removeDeviceSlot(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
+        throw new UnsupportedOperationException("This vault has no device slots");
+    }
+
+    /**
+     * The first step of a re-key (concept unlock-and-recovery, 9.2): checks everything a re-key needs that the user
+     * gave (the re-entry, a new master that is not the current one, that passkey and device slots may be removed,
+     * room in the keyring) and offers the new recovery code, which {@link #rekey} needs confirmed. The offer is bound
+     * to the new master, the new key file and the consent: {@link #rekey} with other ones is refused
+     * ({@code REKEY_OFFER_MISMATCH}). Writes nothing.
+     *
+     * @param removeOtherSlots the user agreed that the vault's passkey and device slots are removed (this version
+     *                         cannot re-wrap them); needed only if it has some
+     * @throws SameMasterException  if the new master is the current one (a re-key always sets a new one)
+     * @throws WrongMasterException if the re-entry does not open the master slot
+     */
+    default RecoveryCodeOffer offerRekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile, boolean removeOtherSlots)
+            throws WrongMasterException, WrongKeyFileException {
+        throw new UnsupportedOperationException("This vault cannot be re-keyed");
+    }
+
+    /**
+     * Re-keys the vault in one transaction (concept unlock-and-recovery, 9.2): a new random data key and token salt;
+     * the former data key goes into the keyring under the former token salt, so that every password stays readable
+     * and identical; every record (entries, secrets, tombstones, attachment headers and chunks, keyring, state, slot
+     * metas) is sealed anew under the new record key with the same plaintext ({@code rev} unchanged); a new master slot
+     * ({@code newMaster}, with {@code newKeyFile} or none) and a new recovery slot (the code {@link #offerRekey}
+     * offered, its two groups confirmed) replace every slot; the state gets the rotation list. On any failure,
+     * a crash or a kill included, the file stays as it was.
+     *
+     * @throws SameMasterException        if the new master is the current one
+     * @throws RecoveryConfirmationException if the groups do not match the offered code
+     */
+    default RekeyOutcome rekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile, boolean removeOtherSlots,
+                               RecoveryConfirmation confirmation) throws WrongMasterException, WrongKeyFileException {
+        throw new UnsupportedOperationException("This vault cannot be re-keyed");
+    }
+
+    /**
+     * How many entries are open on the rotation list of the last re-key, and since when, without building the list
+     * (for the state the web app asks for after every action); empty if there is none or the vault is not unlocked.
+     */
+    default Optional<RotationList.Summary> rotationSummary() {
+        return rotation().map(list -> new RotationList.Summary(list.since(), list.items().size()));
+    }
+
+    /** The open rotation list of the last re-key (concept 9.3); empty if there is none or the vault is not unlocked. */
+    default Optional<RotationList> rotation() {
+        return Optional.empty();
+    }
+
+    /**
+     * Checks an entry off the rotation list ("Changed at the site"): its {@code ext} gets {@code rotationDone}
+     * (docs/vault-format-7.md, 12.2), {@code rev} + 1. Nothing happens if it is not on the list.
+     *
+     * @throws EntryReadOnlyException if a newer Hatchlock wrote the entry
+     */
+    default void rotationDone(java.util.UUID id) {
+        throw new UnsupportedOperationException("This vault cannot be re-keyed");
+    }
+
+    /**
+     * The forget step after a re-key (concept 9.3), once every writable entry is checked off: removes the previous
+     * passwords of every entry from before the re-key (their secret records deleted, the keys of their tokens
+     * dropped from the keyring with the last token that needs them) and closes the rotation list.
+     *
+     * @throws app.hatchlock.message.RefusedException {@code ROTATION_OPEN} while entries are open, {@code NO_ROTATION}
+     *                                                without a re-key
+     */
+    default ForgetOutcome forgetBeforeRekey(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        throw new UnsupportedOperationException("This vault cannot be re-keyed");
+    }
+
+    /**
      * Checks a re-entry for a sensitive operation (an export): the vault re-derives the slot key,
      * opens the slot and compares its data key with the one held, in constant time. Changes
      * nothing in the file; nothing derived from it is kept. A successful re-entry opens the entries
@@ -636,6 +732,52 @@ public interface VaultService {
     }
 
     /**
+     * As {@link #bridgeCode}, together with the period of the field (for the bridge's {@code copy} answer: how long
+     * the copied code stays valid), from one decryption of the field. The caller closes it.
+     *
+     * @throws java.util.NoSuchElementException if the entry has no one-time code
+     * @throws ReEntryRequiredException         if the entry has the re-prompt flag and {@code granted} is false
+     */
+    default BridgeCode bridgeTotp(UUID id, boolean granted, java.time.Instant at) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
+     * The cards or the identities of the vault outside the trash, for the browser bridge's {@code items}
+     * (docs/concepts/browser-extension.md 5.7): favourites first, then by title. Display data only: title, re-prompt
+     * flag, and for a card its brand and the card number hint. Never a field's value.
+     *
+     * @param kind  {@code card} or {@code identity}
+     * @param limit the most to return: the first ones in that order (only they are built)
+     */
+    default java.util.List<BridgeItem> bridgeItems(String kind, int limit) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
+     * One card or identity as {@link #bridgeItems} lists it.
+     *
+     * @throws java.util.NoSuchElementException if there is no such entry of this kind outside the trash
+     */
+    default BridgeItem bridgeItem(UUID id, String kind) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
+     * The values of the fields with the given roles of a card or an identity, for one fill by the browser bridge:
+     * the first field of each role, text and date fields as they are, hidden fields opened into owned arrays. A role
+     * the entry does not have is left out. With the re-prompt rule of {@link #bridgePassword}. The caller closes it.
+     *
+     * @param roles   the roles asked for; the caller never asks for {@code card.pin} or {@code id.document}
+     * @param granted whether the bridge holds a re-prompt grant for this entry
+     * @throws java.util.NoSuchElementException if there is no such entry of this kind outside the trash
+     * @throws ReEntryRequiredException         if the entry has the re-prompt flag and {@code granted} is false
+     */
+    default BridgeFields bridgeFields(UUID id, String kind, java.util.Set<String> roles, boolean granted) {
+        throw new UnsupportedOperationException("This vault has no bridge");
+    }
+
+    /**
      * Turns the card number hint on or off and rewrites the hint of every card number in the same
      * transaction; entries for which the change is refused are skipped and named.
      */
@@ -672,6 +814,35 @@ public interface VaultService {
      */
     default PasswordHealth passwordHealth(app.hatchlock.health.BreachList breaches) {
         throw new UnsupportedOperationException("This vault has no password report");
+    }
+
+    /**
+     * The findings of the password report for one login, for the browser bridge's {@code candidates} (DESIGN.md
+     * 9.18): a mask of {@link HealthFlag#bit()}s; 0 for none, and for an entry without a password, in the trash or
+     * unknown. Taken from the last ready flags of this unlock, which the vault computes on its own thread after the
+     * unlock and every change of entries (or takes from the user's own check): a lookup costs a map access and never
+     * waits. {@link HealthFlag#BREACHED} comes only from the user's last check with a Pwned Passwords file in this
+     * unlock, for passwords not changed since: never a file read here.
+     */
+    default int bridgeHealth(UUID id) {
+        return 0;
+    }
+
+    /** Whether the bridge's flags could not be computed (no room in the unlock's budget or the heap). */
+    default boolean bridgeHealthUnavailable() {
+        return false;
+    }
+
+    /**
+     * The bridge set this login's password (a save or a generate): it carries no flags, and is no partner of
+     * another's reuse, until the user's own check in the app.
+     */
+    default void markBridgeWritten(UUID id) {
+    }
+
+    /** What one pass of the password report over this vault may allocate, for the heap check; 0 if unknown. */
+    default long healthPassCost() {
+        return 0;
     }
 
     // ---- attachments of format 7 (docs/vault-format-7.md, section 14) ----
@@ -730,6 +901,26 @@ public interface VaultService {
      */
     default byte[] attachment(UUID id, UUID attachmentId) {
         throw new UnsupportedOperationException("This vault has no attachments");
+    }
+
+    /**
+     * {@link #attachment}, into {@code buffer} instead of a new array (an export reads every attachment of the vault
+     * through one buffer of 1 MiB): its length. The bytes are handed out only after every check passed; on a failure
+     * the buffer is wiped. The caller wipes the buffer.
+     *
+     * @throws IllegalArgumentException if the buffer is shorter than the attachment
+     */
+    default int attachmentInto(UUID id, UUID attachmentId, byte[] buffer) {
+        byte[] content = attachment(id, attachmentId);
+        try {
+            if (content.length > buffer.length) {
+                throw new IllegalArgumentException("The buffer is too short for the attachment");
+            }
+            System.arraycopy(content, 0, buffer, 0, content.length);
+            return content.length;
+        } finally {
+            java.util.Arrays.fill(content, (byte) 0);
+        }
     }
 
     /** Removes an attachment: its header and chunks go in the same transaction as the reference ({@code rev + 1}). */

@@ -31,6 +31,11 @@ public enum BridgeError {
     RATE_LIMITED,
     /** The {@code ref} is unknown, belongs to another origin, or no longer matches. */
     NOT_FOUND,
+    /**
+     * A copy of the password or the code of a login of another host of the site (a {@code site} match) without the
+     * popup's confirmation that names both hosts ({@code "confirmed": true}).
+     */
+    CONFIRM_SITE,
     /** The login has no password. */
     NO_PASSWORD,
     /** The login has no one-time code. */
@@ -60,5 +65,11 @@ public enum BridgeError {
     /** The login's password is generated from a token: a typed password is not saved into it here. */
     GENERATED_ENTRY,
     /** A value from the page is not plain text (a control character, a placeholder), empty or too long. */
-    INVALID_VALUE
+    INVALID_VALUE,
+    /** The app shows a picker for another browser or page at this moment: choose or cancel it there first. */
+    PICK_BUSY,
+    /** The card or identity has none of the values the page's form asks for: nothing was released or counted. */
+    NO_VALUE,
+    /** The pairing may not fill identities: the app asks the user ("may fill identities", off by default). */
+    NO_IDENTITIES
 }

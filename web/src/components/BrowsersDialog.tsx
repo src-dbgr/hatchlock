@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, isReadOnlyRefusal } from "../api/client";
+import { codedText, codedTexts, noticeText } from "../api/serverMessages";
 import type { BrowserHostStatus, BrowserHostsReport, BrowsersInfo } from "../api/types";
 import { useApp } from "../context";
 import { formatDate } from "../lib/format";
@@ -12,15 +13,30 @@ const WHAT = {
   password: "security.browsers.activity.what.password",
   totp: "security.browsers.activity.what.totp",
   copiedCode: "security.browsers.activity.what.copiedCode",
+  copiedPassword: "security.browsers.activity.what.copiedPassword",
+  copiedUsername: "security.browsers.activity.what.copiedUsername",
+  card: "security.browsers.activity.what.card",
+  identity: "security.browsers.activity.what.identity",
   saved: "security.browsers.activity.what.saved",
   updated: "security.browsers.activity.what.updated",
   unchanged: "security.browsers.activity.what.unchanged",
   generated: "security.browsers.activity.what.generated",
   regenerated: "security.browsers.activity.what.regenerated",
+  picked: "security.browsers.activity.what.picked",
+  websiteAdded: "security.browsers.activity.what.websiteAdded",
+  pickCancelled: "security.browsers.activity.what.pickCancelled",
+  pickExpired: "security.browsers.activity.what.pickExpired",
+  pickRefused: "security.browsers.activity.what.pickRefused",
 } as const satisfies Record<string, MessageKey>;
 
-/** What a browser saved or generated (concept 9): shown with a line of its own. */
-const WRITES = new Set(["saved", "updated", "unchanged", "generated", "regenerated"]);
+/** A picker that ended without a choice (concept 5.6): no login to name, only the page. */
+const PICKS = new Set(["pickCancelled", "pickExpired", "pickRefused"]);
+
+/**
+ * What a browser saved or generated (concept 9), and a login chosen in the app for a page with the website added
+ * to it (concept 5.6): shown with a line of their own.
+ */
+const WRITES = new Set(["saved", "updated", "unchanged", "generated", "regenerated", "picked", "websiteAdded"]);
 
 /** What a browser got, in words; an unknown kind as it came. */
 function whatLabel(what: string): string {
@@ -100,6 +116,11 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
       await api.setPairingWrite(id, write);
     });
 
+  const setIdentities = (id: string, identities: boolean) =>
+    run(async () => {
+      await api.setPairingIdentities(id, identities);
+    });
+
   const removeAll = () =>
     run(async () => {
       const removed = await api.removeAllPairings();
@@ -109,8 +130,10 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
   const changeHosts = (action: () => Promise<BrowserHostsReport>) =>
     run(async () => {
       const report = await action();
-      if (report.changes.length > 0) notify(report.changes.join(" · "), report.refusal === null ? "success" : "error");
-      else if (report.refusal !== null) notify(report.refusal, "error");
+      const refusal = codedText(report.refusalDetail, report.refusal);
+      const changes = codedTexts(report.changeDetails, report.changes);
+      if (changes.length > 0) notify(changes.join(" · "), refusal === null ? "success" : "error");
+      else if (refusal !== null) notify(refusal, "error");
     });
 
   const setAccess = (noAccess: boolean) =>
@@ -133,7 +156,7 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
         <div className="browsers">
           {!data.available ? (
             <p className="warning" role="status">
-              <AlertIcon /> <span>{data.unavailable ?? t("security.browsers.unavailable")}</span>
+              <AlertIcon /> <span>{codedText(data.unavailableDetail, data.unavailable) ?? t("security.browsers.unavailable")}</span>
             </p>
           ) : null}
 
@@ -145,12 +168,17 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
               </p>
               {hosts.notice !== null ? (
                 <p className="warning" role="status">
-                  <AlertIcon /> <span>{hosts.notice}</span>
+                  <AlertIcon />{" "}
+                  <span>
+                    {hosts.noticeDetails !== undefined && hosts.noticeDetails.length > 0
+                      ? [...hosts.noticeDetails.map(noticeText), t("security.browsers.hosts.noticeAdvice")].join(" ")
+                      : hosts.notice}
+                  </span>
                 </p>
               ) : null}
               {hosts.refusal !== null ? (
                 <p className="warning">
-                  <AlertIcon /> <span>{hosts.refusal}</span>
+                  <AlertIcon /> <span>{codedText(hosts.refusalDetail, hosts.refusal)}</span>
                 </p>
               ) : null}
               {hosts.browsers.some((b) => b.state !== "NOT_FOUND") ? (
@@ -237,6 +265,16 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
                         />
                         {t("security.browsers.pairings.write")}
                       </label>
+                      <label className="check-label small">
+                        <input
+                          type="checkbox"
+                          checked={p.identities}
+                          disabled={busy}
+                          onChange={(e) => void setIdentities(p.id, e.target.checked)}
+                          aria-label={t("security.browsers.pairings.identitiesLabel", { label: p.label, browser: p.browser })}
+                        />
+                        {t("security.browsers.pairings.identities")}
+                      </label>
                     </div>
                     <button
                       type="button"
@@ -269,14 +307,22 @@ export function BrowsersDialog({ onClose }: { onClose: () => void }) {
               <ul className="browser-activity small">
                 {data.activity.map((a, i) => (
                   <li key={`${a.time}-${i}`}>
-                    {rich(WRITES.has(a.what) ? "security.browsers.activity.writeLine" : "security.browsers.activity.line", {
-                      time: <time dateTime={a.time}>{dateTime(a.time)}</time>,
-                      browser: a.browser,
-                      label: a.label,
-                      what: whatLabel(a.what),
-                      entry: a.entry,
-                      host: a.host,
-                    })}
+                    {PICKS.has(a.what)
+                      ? rich("security.browsers.activity.pickLine", {
+                          time: <time dateTime={a.time}>{dateTime(a.time)}</time>,
+                          browser: a.browser,
+                          label: a.label,
+                          what: whatLabel(a.what),
+                          host: a.host,
+                        })
+                      : rich(WRITES.has(a.what) ? "security.browsers.activity.writeLine" : "security.browsers.activity.line", {
+                          time: <time dateTime={a.time}>{dateTime(a.time)}</time>,
+                          browser: a.browser,
+                          label: a.label,
+                          what: whatLabel(a.what),
+                          entry: a.entry,
+                          host: a.host,
+                        })}
                   </li>
                 ))}
               </ul>

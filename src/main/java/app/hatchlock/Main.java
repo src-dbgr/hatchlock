@@ -15,6 +15,8 @@ import app.hatchlock.bridge.host.BrowserHosts;
 import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.Randomness;
 import app.hatchlock.crypto.Argon2idKdf;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Notice;
 import app.hatchlock.vault.SqliteVault;
 import app.hatchlock.vault.SwitchableVault;
 import app.hatchlock.vault.VaultDirectory;
@@ -30,6 +32,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 
@@ -88,6 +91,8 @@ public final class Main {
               hatch recover               forgot the master passphrase: set a new one with the
                                           recovery code (you get a new recovery code)
               hatch recovery-code [new]   show whether the vault has a recovery code; replace it
+              hatch slots                 the ways to unlock the vault (devices with Touch ID or Face ID too)
+              hatch slots remove <id>     remove a lost or stolen device
               hatch master                change the master passphrase - no password changes
               hatch keyfile               show whether the vault uses a key file (a second factor)
               hatch keyfile new <file>    write a new key file (keep a backup of it!)
@@ -145,9 +150,19 @@ public final class Main {
             System.exit(VaultCli.USAGE);
             return;
         }
-        if (!HardenedJvm.isActive()) {
+        if (!HardenedJvm.isRequested()) {
             // Before any input is read: restart with the memory-hardening JVM flags
             System.exit(HardenedJvm.relaunch(args));
+        }
+        // Started hardened (relaunched, or by a packaged launcher): the flags must also be in effect
+        if (!HardenedJvm.verify(System.getenv(), System.err)) {
+            System.exit(1);
+            return;
+        }
+        // Before any input is read or any key exists: no core dump of this process (a failure stops nothing)
+        CoreDumps.Result coreDumps = CoreDumps.prevent();
+        if (!coreDumps.ok()) {
+            System.err.println(coreDumps.warning());
         }
         System.exit(run(arguments));
     }
@@ -247,6 +262,12 @@ public final class Main {
         OptionalInt handedOff = handOffToRunningInstance(location, vaultChosen, openBrowser);
         if (handedOff.isPresent()) {
             return handedOff.getAsInt();
+        }
+        Optional<String> bindRefusal = exclusiveBindRefusal(System.getProperty("os.name"),
+                System.getProperty(USE_EXCLUSIVE_BIND));
+        if (bindRefusal.isPresent()) { // before the vault is opened or a port is bound
+            System.err.println(bindRefusal.get());
+            return 1;
         }
         SwitchableVault vault;
         try {
@@ -366,6 +387,32 @@ public final class Main {
         };
     }
 
+    /** The JDK's switch for exclusive port binding on Windows ({@code SO_EXCLUSIVEADDRUSE}). */
+    static final String USE_EXCLUSIVE_BIND = "sun.net.useExclusiveBind";
+
+    /**
+     * Why the browser app does not start on this JVM: on Windows, only the JDK's exclusive
+     * binding ({@code SO_EXCLUSIVEADDRUSE}, on by default) keeps another process from binding
+     * the app's loopback port as well and receiving its requests. A value of
+     * {@code sun.net.useExclusiveBind} that the JDK reads as off turns it off: it reads the
+     * property as on when it is absent or empty, otherwise as {@link Boolean#parseBoolean}
+     * (so {@code false} in any case, but also any other word). {@code HardenedJvm} pins it to
+     * {@code true} on the command line; this check catches what still overrides that, such as
+     * {@code _JAVA_OPTIONS}, which the JVM applies after the command line. No effect on other systems.
+     *
+     * @param osName    the value of {@code os.name}
+     * @param property  the value of {@code sun.net.useExclusiveBind}, null if not set
+     */
+    static Optional<String> exclusiveBindRefusal(String osName, String property) {
+        boolean windows = osName != null && osName.toLowerCase(java.util.Locale.ROOT).startsWith("windows");
+        if (!windows || property == null || property.isEmpty() || Boolean.parseBoolean(property)) {
+            return Optional.empty();
+        }
+        return Optional.of("Hatchlock does not start the browser app: the Java option " + USE_EXCLUSIVE_BIND + "="
+                + property + " (for example from _JAVA_OPTIONS) turns off exclusive port binding, so another"
+                + " program could listen on the app's address as well. Remove the option and start again.");
+    }
+
     /**
      * What the user must do in the running app if it has another vault open than the one asked
      * for. {@code runningVault} is a valid vault name or null (unknown).
@@ -417,7 +464,7 @@ public final class Main {
                 System.err.println(e.getMessage());
                 return OptionalInt.of(1);
             }
-            server.clipboard(BackgroundCopy::copy);
+            server.clipboard(BackgroundCopy::copy, BackgroundCopy::clearAll);
             // the browser registrations are checked at every start: one that others could now change is removed
             BrowserHosts hosts = BrowserHosts.forCurrentUser();
             hosts.recheck().ifPresent(System.err::println);
@@ -427,7 +474,8 @@ public final class Main {
             BridgeEndpoint bridge = published != null && published.failure().isEmpty()
                     ? BridgeEndpoint.start(vault.directory().path(), server.bridge()) : null;
             if (bridge == null && (published == null || published.failure().isPresent())) {
-                server.bridge().unavailable("The browser connection is off: the instance folder cannot be used.");
+                server.bridge().unavailable(Notice.of(Code.BRIDGE_INSTANCE_FOLDER,
+                        "The browser connection is off: the instance folder cannot be used.", Map.of()));
             }
             try (InstanceFile instance = published; BridgeEndpoint ignored = bridge) {
                 Runtime.getRuntime().addShutdownHook(new Thread(() -> {

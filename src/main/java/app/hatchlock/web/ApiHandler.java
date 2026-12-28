@@ -12,6 +12,7 @@ import app.hatchlock.crypto.PassphraseGenerator;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.importer.BitwardenJsonExport;
 import app.hatchlock.importer.CsvExport;
+import app.hatchlock.importer.ExportWarnings;
 import app.hatchlock.importer.ImportFile;
 import app.hatchlock.importer.ImportPreview;
 import app.hatchlock.importer.CsvReader;
@@ -56,6 +57,9 @@ import app.hatchlock.vault.WrongRecoveryCodeException;
 import app.hatchlock.vault.SlotSummary;
 import app.hatchlock.vault.NoKeyFileException;
 import app.hatchlock.vault.SameMasterException;
+import app.hatchlock.vault.ForgetOutcome;
+import app.hatchlock.vault.RekeyOutcome;
+import app.hatchlock.vault.RotationList;
 import app.hatchlock.vault.SwitchableVault;
 import app.hatchlock.vault.PasswordHealth;
 import app.hatchlock.vault.TagRename;
@@ -76,6 +80,8 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.LocalDate;
@@ -105,8 +111,9 @@ final class ApiHandler implements HttpHandler {
     private static final Pattern FIELD_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/fields(?:/([0-9a-fA-F-]{36})(/value|/code)?)?");
     private static final Pattern BROWSER_PATH = Pattern.compile(
-            "/api/browsers/(pairings|confirmations)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing|/write)?");
+            "/api/browsers/(pairings|confirmations|picks|health)/([0-9a-f]{16}|[0-9a-f]{32})(/allow|/refuse|/reprompt|/remove-pairing|/write|/identities|/choose|/cancel|/sites|/shown)?");
     private static final Pattern JOB_PATH = Pattern.compile("/api/import/jobs/([0-9a-f]{32})(/cancel)?");
+    private static final Pattern ROTATION_PATH = Pattern.compile("/api/rotation/([0-9a-fA-F-]{36})/done");
     private static final Pattern ATTACHMENT_PATH = Pattern.compile(
             "/api/entries/([0-9a-fA-F-]{36})/attachments(?:/([0-9a-fA-F-]{36})(/content)?)?");
 
@@ -225,7 +232,43 @@ final class ApiHandler implements HttpHandler {
      */
     record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
                     VaultNameDto vault, String version, TooNewDto tooNew, int format, ReadOnlyDto readOnly,
-                    SlotsDto slots, RecoveryCodeDto recoveryCode, BridgeService.UiState bridge) {
+                    SlotsDto slots, RecoveryCodeDto recoveryCode, RotationStateDto rotation,
+                    BridgeService.UiState bridge) {
+    }
+
+    /** The open rotation list of the last re-key while unlocked: since when (ISO-8601) and how many entries are open. */
+    record RotationStateDto(String since, int open) {
+    }
+
+    /**
+     * One key slot (docs/API.md, GET /api/slots): never a secret. Device fields are null (and their flags false) for
+     * other kinds; a meta value of the wrong type, or one this version does not know, is null with its flag set.
+     */
+    record SlotDto(String id, String shortId, String kind, int kindCode, boolean newer, String label, String created,
+                   String platform, String protection, boolean protectionUnknown, String model, boolean modelUnknown,
+                   String construction, boolean constructionUnknown, boolean removable) {
+        static SlotDto of(app.hatchlock.vault.SlotInfo slot) {
+            return new SlotDto(slot.id(), slot.shortId(), slot.kind(), slot.kindCode(), slot.newer(), slot.label(),
+                    slot.created() == null ? null : slot.created().toString(), slot.platform(), slot.protection(),
+                    slot.protectionUnknown(), slot.model(), slot.modelUnknown(), slot.construction(),
+                    slot.constructionUnknown(), slot.removable());
+        }
+    }
+
+    /** What a re-key did (docs/API.md, POST /api/vault/rekey). */
+    record RekeyDto(String since, int open, int removedPasskeys, int removedDevices, long recoverySequence) {
+    }
+
+    /** The rotation list (docs/API.md, GET /api/rotation): the open entries, never a secret. */
+    record RotationDto(String since, List<RotationItemDto> items) {
+    }
+
+    record RotationItemDto(String id, String kind, String title, String username, String url, boolean password,
+                           boolean generated, boolean rotated, boolean trashed, boolean readOnly) {
+    }
+
+    /** What the forget step did (docs/API.md, POST /api/rotation/forget). */
+    record ForgetDto(int previousRemoved, int stillOld, int keysKept) {
     }
 
     /**
@@ -396,15 +439,43 @@ final class ApiHandler implements HttpHandler {
     record BrowserAccessRequest(Boolean enabled) {
     }
 
+    record IdentityScopeDto(boolean identities) {
+    }
+
     record WriteScopeDto(boolean write) {
     }
 
     record BrowserAccessDto(boolean browserAccess) {
     }
 
-    /** The "Browsers" area: pairings of this computer, the vault's setting, the last released secrets. */
-    record BrowsersDto(boolean available, String unavailable, List<BridgeService.PairingView> pairings,
-                       boolean browserAccess, List<BridgeService.ActivityView> activity) {
+    /**
+     * The "Browsers" area: pairings of this computer, the vault's setting, the last released secrets.
+     * {@code unavailable}: why the bridge does not run, in English; {@code unavailableDetail} the same with its code.
+     */
+    record BrowsersDto(boolean available, String unavailable, NoticeDto unavailableDetail,
+                       List<BridgeService.PairingView> pairings, boolean browserAccess,
+                       List<BridgeService.ActivityView> activity) {
+    }
+
+    /**
+     * "Set up browsers" ({@link BrowserHosts.Report}): {@code refusal}, {@code changes} and {@code notice} in English,
+     * {@code refusalDetail}, {@code changeDetails} and {@code noticeDetails} the same with their codes.
+     */
+    record BrowserHostsDto(String installation, String refusal, NoticeDto refusalDetail, boolean placeholderIds,
+                           List<BrowserHosts.BrowserStatus> browsers, List<String> changes,
+                           List<NoticeDto> changeDetails, String notice, List<NoticeDto> noticeDetails) {
+        static BrowserHostsDto of(BrowserHosts.Report report) {
+            return new BrowserHostsDto(report.installation(), report.refusal(), NoticeDto.of(report.refusalDetail()),
+                    report.placeholderIds(), report.browsers(), report.changes(), NoticeDto.of(report.changeDetails()),
+                    report.notice(), NoticeDto.of(report.noticeDetails()));
+        }
+    }
+
+    /**
+     * "Search in Hatchlock": the login the user chose (its id), whether to add the page to its websites, and the
+     * explicit yes for a page that is none of the login's sites.
+     */
+    record PickRequest(String entry, Boolean addWebsite, Boolean otherSite) {
     }
 
     record SeenRequest(List<String> ids) {
@@ -429,7 +500,8 @@ final class ApiHandler implements HttpHandler {
     }
 
     record HealthIssueDto(String id, String title, String username, boolean generated, int bits, boolean weak,
-                          int reuseGroup, int reuseCount, long breached, String setAt, boolean old) {
+                          int reuseGroup, int reuseCount, long breached, String setAt, boolean old,
+                          boolean breachedEarlier) {
     }
 
     /** An entry of a group of possible duplicates; kind is GENERATED or STORED. */
@@ -446,7 +518,7 @@ final class ApiHandler implements HttpHandler {
             return new HealthDto(health.checked(), health.issues().stream()
                     .map(i -> new HealthIssueDto(i.id().toString(), i.title(), i.username(), i.generated(), i.bits(),
                             i.weak(), i.reuseGroup(), i.reuseCount(), i.breached(),
-                            i.setAt() == null ? null : i.setAt().toString(), i.old()))
+                            i.setAt() == null ? null : i.setAt().toString(), i.old(), i.breachedEarlier()))
                     .toList(), health.skipped(), health.breachChecked(), health.duplicates().stream()
                     .map(d -> new DuplicateDto(d.entries().stream()
                             .map(m -> new DuplicateEntryDto(m.id().toString(), m.title(), m.username(), m.url(),
@@ -482,7 +554,12 @@ final class ApiHandler implements HttpHandler {
     /** A warning of an import or export: its code, the values it names and the English text (docs/API.md). */
     record NoticeDto(String reason, Map<String, Object> data, String message) {
         static List<NoticeDto> of(List<Notice> notices) {
-            return notices.stream().map(n -> new NoticeDto(n.code().name(), n.data(), n.message())).toList();
+            return notices.stream().map(NoticeDto::of).toList();
+        }
+
+        /** Null for null. */
+        static NoticeDto of(Notice notice) {
+            return notice == null ? null : new NoticeDto(notice.code().name(), notice.data(), notice.message());
         }
     }
 
@@ -689,6 +766,11 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/vault" -> createVault(exchange);
             case "POST /api/slots/recovery/new" -> offerRecoveryCode(exchange);
             case "POST /api/slots/recovery" -> commitRecoveryCode(exchange);
+            case "GET /api/slots" -> {
+                requireUnlocked();
+                Http.sendJson(exchange, 200, vault.slotList().stream().map(SlotDto::of).toList());
+            }
+            case "POST /api/slots/remove" -> removeDeviceSlot(exchange);
             case "POST /api/recover/start" -> startRecovery(exchange);
             case "POST /api/recover/finish" -> finishRecovery(exchange);
             case "POST /api/unlock" -> unlock(exchange);
@@ -720,20 +802,22 @@ final class ApiHandler implements HttpHandler {
                 requireUnlocked();
                 BridgeService.UiState state = bridge.uiState();
                 state.wipe(); // only availability is used here
-                Http.sendJson(exchange, 200, new BrowsersDto(state.available(), state.unavailable(), bridge.pairings(),
-                        vault.browserAccess(), bridge.activity()));
+                Notice unavailable = state.available() ? null : bridge.unavailableReason();
+                Http.sendJson(exchange, 200, new BrowsersDto(state.available(),
+                        unavailable == null ? state.unavailable() : unavailable.message(), NoticeDto.of(unavailable),
+                        bridge.pairings(), vault.browserAccess(), bridge.activity()));
             }
             case "GET /api/browsers/hosts" -> {
                 requireUnlocked();
-                Http.sendJson(exchange, 200, hosts().status());
+                Http.sendJson(exchange, 200, BrowserHostsDto.of(hosts().status()));
             }
             case "POST /api/browsers/hosts/setup" -> {
                 requireUnlocked();
-                Http.sendJson(exchange, 200, hosts().setup());
+                Http.sendJson(exchange, 200, BrowserHostsDto.of(hosts().setup()));
             }
             case "POST /api/browsers/hosts/remove" -> {
                 requireUnlocked();
-                Http.sendJson(exchange, 200, hosts().remove());
+                Http.sendJson(exchange, 200, BrowserHostsDto.of(hosts().remove()));
             }
             case "POST /api/browsers/pairings/remove-all" -> {
                 requireUnlocked();
@@ -753,6 +837,7 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/tags/rename" -> renameTag(exchange);
             case "GET /api/health" -> {
                 requireUnlocked();
+                HeapCheck.require(vault.healthPassCost()); // the report opens every password once (409 MEMORY_LOW)
                 Http.sendJson(exchange, 200, HealthDto.of(vault.passwordHealth()));
             }
             case "POST /api/health" -> passwordHealthWithBreaches(exchange);
@@ -770,6 +855,18 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/export/selected" -> exportSelected(exchange);
             case "POST /api/reprompt" -> openReprompt(exchange);
             case "PUT /api/vault/master" -> setMaster(exchange);
+            case "POST /api/vault/rekey/new" -> offerRekey(exchange);
+            case "POST /api/vault/rekey" -> rekey(exchange);
+            case "GET /api/rotation" -> rotation(exchange);
+            case "POST /api/rotation/forget" -> {
+                requireUnlocked();
+                ForgetOutcome outcome;
+                try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
+                     ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+                    outcome = vault.forgetBeforeRekey(reEntry.reEntry());
+                }
+                Http.sendJson(exchange, 200, new ForgetDto(outcome.previousRemoved(), outcome.stillOld(), outcome.keysKept()));
+            }
             case "GET /api/vault/backups" -> Http.sendJson(exchange, 200, new BackupsDto(oldCopies().stream().map(Path::toString).toList()));
             case "POST /api/vault/backups/trash" -> trashOldCopies(exchange);
             case "POST /api/policy" -> strength(exchange);
@@ -790,6 +887,13 @@ final class ApiHandler implements HttpHandler {
         Matcher job = JOB_PATH.matcher(path);
         if (job.matches()) {
             routeKeePassJob(exchange, method, job.group(1), job.group(2) != null);
+            return;
+        }
+        Matcher rotation = ROTATION_PATH.matcher(path);
+        if (rotation.matches() && method.equals("POST")) {
+            requireUnlocked();
+            vault.rotationDone(UUID.fromString(rotation.group(1)));
+            Http.sendNoContent(exchange);
             return;
         }
         Matcher browser = BROWSER_PATH.matcher(path);
@@ -858,6 +962,7 @@ final class ApiHandler implements HttpHandler {
                 new KeyFileDto(vault.requiresKeyFile(), preloadedKeyFile != null),
                 new VaultNameDto(currentVaultName()), Version.current().orElse(null), tooNew(), vault.format(),
                 vault.readOnly().map(ReadOnlyDto::of).orElse(null), SlotsDto.of(vault.slots()), recoveryCodeDto(),
+                vault.rotationSummary().map(r -> new RotationStateDto(r.since().toString(), r.open())).orElse(null),
                 bridge.uiState());
     }
 
@@ -1129,6 +1234,88 @@ final class ApiHandler implements HttpHandler {
         Http.sendNoContent(exchange);
     }
 
+    /** Fields of a re-key request before the two groups: a re-entry, the master slot spec (3), the consent byte. */
+    private static final int REKEY_FIELDS = ReEntryFields.MASTER_FIELDS + 4;
+
+    /** The consent byte of a re-key frame: 1 removes the vault's passkey and device slots, 0 refuses to. */
+    private static boolean removeOtherSlots(SecretFrame frame, int index) {
+        byte[] consent = frame.field(index);
+        if (consent.length != 1 || (consent[0] != 0 && consent[0] != 1)) {
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+        }
+        return consent[0] == 1;
+    }
+
+    /**
+     * The first step of a re-key (docs/API.md, POST /api/vault/rekey/new). Frame: a re-entry (three fields), the master
+     * slot spec as for PUT /api/vault/master (key file choice, key file text, new master passphrase) and (7) one byte,
+     * 1 if the vault's passkey and device slots may be removed. Checks everything and answers the new recovery code
+     * like POST /api/slots/recovery/new; writes nothing.
+     */
+    private void offerRekey(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        try (SecretFrame frame = readFrame(exchange, REKEY_FIELDS);
+             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile);
+             KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
+             Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase")) {
+            MasterPassphrase.requireStrongEnough(next);
+            sendOffer(exchange, vault.offerRekey(reEntry.reEntry(), next, newKeyFile,
+                    removeOtherSlots(frame, REKEY_FIELDS - 1)));
+        }
+    }
+
+    /**
+     * The re-key (docs/API.md, POST /api/vault/rekey). Frame: the fields of POST /api/vault/rekey/new, then (8) and (9)
+     * the two groups of the offered recovery code. Answers what it did.
+     */
+    private void rekey(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        RekeyOutcome outcome;
+        try (SecretFrame frame = readFrame(exchange, REKEY_FIELDS + 2);
+             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile);
+             KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
+             Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase");
+             Groups groups = Groups.read(frame, REKEY_FIELDS)) {
+            MasterPassphrase.requireStrongEnough(next);
+            outcome = vault.rekey(reEntry.reEntry(), next, newKeyFile, removeOtherSlots(frame, REKEY_FIELDS - 1),
+                    groups.confirmation());
+        }
+        Http.sendJson(exchange, 200, new RekeyDto(outcome.since().toString(), outcome.open(), outcome.removedPasskeys(),
+                outcome.removedDevices(), outcome.recoverySequence()));
+    }
+
+    /** A slot id in a request: 32 hex digits. */
+    private static final Pattern SLOT_ID = Pattern.compile("[0-9a-fA-F]{32}");
+
+    /**
+     * Removes a device slot (docs/API.md, POST /api/slots/remove). Frame: a re-entry (three fields), then (4) the slot
+     * id, 32 hex digits. Answers the slot removed.
+     */
+    private void removeDeviceSlot(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        app.hatchlock.vault.SlotInfo removed;
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS + 1);
+             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+            String id = new String(frame.field(ReEntryFields.MASTER_FIELDS), java.nio.charset.StandardCharsets.US_ASCII);
+            if (!SLOT_ID.matcher(id).matches()) {
+                throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+            }
+            removed = vault.removeDeviceSlot(reEntry.reEntry(), id);
+        }
+        Http.sendJson(exchange, 200, SlotDto.of(removed));
+    }
+
+    /** GET /api/rotation: the open rotation list, or 409 NO_ROTATION. */
+    private void rotation(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        RotationList list = vault.rotation().orElseThrow(() -> new app.hatchlock.message.RefusedException(
+                Code.NO_ROTATION, "There is no rotation list: the vault has not been re-keyed, or its list was closed."));
+        Http.sendJson(exchange, 200, new RotationDto(list.since().toString(), list.items().stream()
+                .map(item -> new RotationItemDto(item.id().toString(), item.kind(), item.title(), item.username(),
+                        item.url(), item.password(), item.generated(), item.rotated(), item.trashed(), item.readOnly()))
+                .toList()));
+    }
+
     /** The key file of a master slot spec: choice byte at {@code index}, text at {@code index + 1}. */
     private KeyFile newKeyFileOf(SecretFrame frame, int index) {
         byte[] choice = frame.field(index);
@@ -1295,7 +1482,9 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         Http.requireContentType(exchange, "application/octet-stream");
         CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
-        byte[] csv = Http.readBody(exchange, app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES); // CSV and other JSON: 5 MiB, checked by their readers
+        int max = app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES; // CSV and other JSON: 5 MiB, checked by their readers
+        requireHeapForImport(exchange, max);
+        byte[] csv = Http.readBody(exchange, max);
         try {
             previewOrImport(exchange, query, csv);
         } finally {
@@ -1305,31 +1494,205 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * Import of an encrypted file: an age file with a passphrase (this app's encrypted export, CSV or JSON
-     * inside) or a password-protected Bitwarden export. Frame: (1) the passphrase, (2) the file. It is
-     * decrypted here, then previewed or imported exactly like an unencrypted file; the decrypted content and
-     * the passphrase are wiped.
+     * inside) or a password-protected Bitwarden or Proton Pass export. Frame: (1) the passphrase, (2) the file.
+     * <p>
+     * The body is never held whole: the frame is read from the request stream, the passphrase into memory and the
+     * file straight into a private temporary file (owner only, ciphertext only, deleted when the request ends). An age
+     * file is then decrypted as a stream, twice ({@link ImportFile.Opened}): once for the entries, once for the
+     * attachments, which go straight into the arrays the import keeps (none in a preview). The other encrypted
+     * formats (at most 16 MiB) are read from the file and decrypted as before. The passphrase and every decrypted byte
+     * are wiped.
      */
     private void importAge(HttpExchange exchange) throws IOException, AgeException {
         requireUnlocked();
         Http.requireContentType(exchange, "application/octet-stream");
         CsvQuery query = CsvQuery.parse(exchange.getRequestURI().getRawQuery());
-        byte[] body = Http.readBody(exchange, ImportFile.MAX_FILE_BYTES + 4096);
-        byte[] csv = null;
-        try (SecretFrame frame = SecretFrame.parse(body, 2)) {
-            Arrays.fill(body, (byte) 0);
-            if (frame.isEmpty(0)) {
+        long declared = Http.declaredLength(exchange);
+        if (declared > ImportFile.MAX_FILE_BYTES + 4096L) {
+            throw new Http.BodyTooLargeException();
+        }
+        HeapCheck.require(IMPORT_STREAM_BYTES); // the buffers of the streams; the content has checks of its own
+        byte[] passphraseBytes = null;
+        java.nio.file.Path temp = null;
+        try {
+            InputStream in = exchange.getRequestBody(); // closed by the exchange
+            passphraseBytes = frameField(in, MAX_PASSPHRASE_FIELD);
+            if (passphraseBytes.length == 0) { // before the file is copied
                 throw new InvalidInputException(Code.VALUE_REQUIRED, "The export passphrase is required", Map.of("what", "exportPassphrase"));
             }
-            try (Secret passphrase = AgeFile.passphraseFromUtf8(frame.field(0).clone())) {
-                csv = ImportFile.decrypt(frame.field(1), passphrase);
+            long fileLength = frameLength(in);
+            if (fileLength > ImportFile.MAX_FILE_BYTES) {
+                throw importFileTooLarge();
             }
-            previewOrImport(exchange, query, csv);
+            temp = privateTempFile();
+            copyExactly(in, temp, fileLength);
+            if (in.read() != -1) {
+                throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+            }
+            try (Secret passphrase = AgeFile.passphraseFromUtf8(passphraseBytes.clone())) {
+                if (ImportFile.isAgeFile(temp)) {
+                    try (ImportFile.Opened opened = ImportFile.open(temp, passphrase)) {
+                        previewOrImport(exchange, query, keep -> ImportFile.plan(opened, vault.entries(),
+                                query.duplicates(), vault.attachmentRoom(), keep));
+                    }
+                    return;
+                }
+                if (fileLength > app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_BYTES) {
+                    throw importFileTooLarge(); // the other encrypted formats: at most 16 MiB
+                }
+                byte[] file = java.nio.file.Files.readAllBytes(temp);
+                byte[] csv = null;
+                try {
+                    csv = ImportFile.decrypt(file, passphrase);
+                    byte[] content = csv;
+                    previewOrImport(exchange, query, keep -> ImportFile.plan(content, vault.entries(), query.duplicates(),
+                            vault.attachmentRoom(), keep));
+                } finally {
+                    Arrays.fill(file, (byte) 0);
+                    if (csv != null) {
+                        Arrays.fill(csv, (byte) 0);
+                    }
+                }
+            }
         } finally {
-            Arrays.fill(body, (byte) 0);
-            if (csv != null) {
-                Arrays.fill(csv, (byte) 0);
+            if (passphraseBytes != null) {
+                Arrays.fill(passphraseBytes, (byte) 0);
+            }
+            if (temp != null) {
+                try {
+                    java.nio.file.Files.deleteIfExists(temp);
+                } catch (IOException e) {
+                    // never masks the outcome of the request; the startup sweep removes it (sweepImportFiles)
+                }
             }
         }
+    }
+
+    /**
+     * The owner a file this process creates gets, as the file system reports it: compared with the owner of a stale
+     * file, it means the same on every system (a name looked up from {@code user.name} does not on Windows, where an
+     * owner is {@code DOMAIN\\user} or a group such as Administrators).
+     */
+    private static java.nio.file.attribute.UserPrincipal ownerOfNewFile(java.nio.file.Path folder) throws IOException {
+        java.nio.file.Path probe = java.nio.file.Files.createTempFile(folder, "hatchlock-owner-", ".probe");
+        try {
+            return java.nio.file.Files.getOwner(probe, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        } finally {
+            java.nio.file.Files.deleteIfExists(probe);
+        }
+    }
+
+    /** Prefix of the temporary files of an encrypted import ({@link #privateTempFile}). */
+    static final String IMPORT_FILE_PREFIX = "hatchlock-import-";
+
+    /**
+     * Deletes the temporary files an encrypted import of this user left behind (a crash or a failed delete): files
+     * named {@code hatchlock-import-*.tmp} in the temporary folder that this user owns and that were last written
+     * more than an hour ago (another instance of the app, for another vault, may be importing right now). They hold
+     * ciphertext only. Called once when the server starts; failures are ignored.
+     */
+    static void sweepImportFiles() {
+        java.nio.file.Path folder = java.nio.file.Path.of(System.getProperty("java.io.tmpdir"));
+        try (java.nio.file.DirectoryStream<java.nio.file.Path> files = java.nio.file.Files.newDirectoryStream(folder,
+                IMPORT_FILE_PREFIX + "*.tmp")) {
+            java.nio.file.attribute.UserPrincipal me = null;
+            for (java.nio.file.Path file : files) {
+                try {
+                    if (me == null) {
+                        me = ownerOfNewFile(folder);
+                    }
+                    java.time.Instant written = java.nio.file.Files.getLastModifiedTime(file,
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS).toInstant();
+                    if (java.nio.file.Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                            && written.isBefore(java.time.Instant.now().minus(java.time.Duration.ofHours(1)))
+                            && me.equals(java.nio.file.Files.getOwner(file, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+                        java.nio.file.Files.deleteIfExists(file);
+                    }
+                } catch (IOException | UnsupportedOperationException e) {
+                    // left for the next start
+                }
+            }
+        } catch (IOException e) {
+            // no temporary folder to sweep
+        }
+    }
+
+    /** The buffers an encrypted import streams through: the request, the file, two age chunks and the reader. */
+    static final long IMPORT_STREAM_BYTES = 2L * 1024 * 1024;
+    /** Longest passphrase field of an encrypted import. */
+    private static final int MAX_PASSPHRASE_FIELD = 64 * 1024;
+
+    private static InvalidInputException importFileTooLarge() {
+        int mib = app.hatchlock.importer.BitwardenJson.MAX_OWN_EXPORT_FILE_BYTES >> 20;
+        return new InvalidInputException(Code.IMPORT_FILE_TOO_LARGE, "The file is larger than " + mib + " MiB",
+                Map.of("max", mib));
+    }
+
+    /** The length of the next field of a secret frame read from a stream (four bytes, big-endian). */
+    private static long frameLength(InputStream in) throws IOException {
+        byte[] length = in.readNBytes(4);
+        if (length.length != 4) {
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+        }
+        return ((long) (length[0] & 0xFF) << 24) | ((length[1] & 0xFF) << 16) | ((length[2] & 0xFF) << 8)
+                | (length[3] & 0xFF);
+    }
+
+    /** The next field of a secret frame read from a stream, at most {@code max} bytes; the caller wipes it. */
+    private static byte[] frameField(InputStream in, int max) throws IOException {
+        long length = frameLength(in);
+        if (length > max) {
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+        }
+        byte[] field = in.readNBytes((int) length);
+        if (field.length != length) {
+            Arrays.fill(field, (byte) 0);
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+        }
+        return field;
+    }
+
+    /**
+     * A new, empty temporary file only the owner can read and write (POSIX {@code rw-------}; elsewhere the user's own
+     * temporary folder), for the ciphertext of an import. The caller deletes it.
+     */
+    private static java.nio.file.Path privateTempFile() throws IOException {
+        java.nio.file.Path temp;
+        if (java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            temp = java.nio.file.Files.createTempFile(IMPORT_FILE_PREFIX, ".tmp",
+                    java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                            java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
+        } else {
+            temp = java.nio.file.Files.createTempFile(IMPORT_FILE_PREFIX, ".tmp");
+        }
+        return temp;
+    }
+
+    /** Copies exactly {@code length} bytes of {@code in} into {@code file} through one buffer of 64 KiB. */
+    private static void copyExactly(InputStream in, java.nio.file.Path file, long length) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        try (OutputStream out = java.nio.file.Files.newOutputStream(file, java.nio.file.StandardOpenOption.WRITE,
+                java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
+            long left = length;
+            while (left > 0) {
+                int read = in.read(buffer, 0, (int) Math.min(buffer.length, left));
+                if (read < 0) {
+                    throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+                }
+                out.write(buffer, 0, read);
+                left -= read;
+            }
+        }
+    }
+
+    /**
+     * The heap check before the body of an import is read (up to 64 MiB with attachments): the body, the frame's copy
+     * of it, the decrypted content and the attachments decoded from it are about four times its size, what
+     * {@link HeapCheck} asks room for. Refused before a byte is read; a body without a length counts as {@code max}.
+     */
+    private static void requireHeapForImport(HttpExchange exchange, int max) {
+        long declared = Http.declaredLength(exchange);
+        HeapCheck.require(declared >= 0 && declared <= max ? declared : max);
     }
 
     /**
@@ -1337,7 +1700,18 @@ final class ApiHandler implements HttpHandler {
      * caller wipes it).
      */
     private void previewOrImport(HttpExchange exchange, CsvQuery query, byte[] csv) throws IOException {
-        try (ImportPreview plan = ImportFile.plan(csv, vault.entries(), query.duplicates(), vault.attachmentRoom())) {
+        previewOrImport(exchange, query, keep -> ImportFile.plan(csv, vault.entries(), query.duplicates(),
+                vault.attachmentRoom(), keep));
+    }
+
+    /** The plan of an import file: {@code keepAttachments} false for a preview (they are checked, not kept). */
+    @FunctionalInterface
+    private interface Planner {
+        ImportPreview plan(boolean keepAttachments);
+    }
+
+    private void previewOrImport(HttpExchange exchange, CsvQuery query, Planner planner) throws IOException {
+        try (ImportPreview plan = planner.plan(!query.preview())) {
             Http.sendJson(exchange, 200, query.preview() ? previewDto(plan) : importDto(plan));
         }
     }
@@ -1635,6 +2009,7 @@ final class ApiHandler implements HttpHandler {
         byte[] file;
         int count;
         List<String> skipped = new ArrayList<>();
+        List<Notice> warnings = new ArrayList<>(); // fields of later kinds, left out
         int last = ReEntryFields.MASTER_FIELDS;
         try (SecretFrame frame = readFrame(exchange, last + 1);
              ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
@@ -1646,7 +2021,7 @@ final class ApiHandler implements HttpHandler {
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries();
                 count = entries.size();
-                byte[] csv = CsvExport.build(vault, entries, skipped);
+                byte[] csv = CsvExport.build(vault, entries, skipped, warnings);
                 try {
                     file = AgeFile.encrypt(csv, passphrase, exportLogN, random);
                 } finally {
@@ -1654,6 +2029,7 @@ final class ApiHandler implements HttpHandler {
                 }
             }
         }
+        setExportWarnings(exchange, warnings);
         sendExport(exchange, "application/octet-stream", ".csv.age", count, skipped, file);
     }
 
@@ -1666,24 +2042,24 @@ final class ApiHandler implements HttpHandler {
         byte[] csv;
         int count;
         List<String> skipped = new ArrayList<>();
+        List<Notice> warnings = new ArrayList<>(); // fields of later kinds, left out
         try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
              ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
             vault.verifyReEntry(reEntry.reEntry());
             List<Entry> entries = vault.entries();
             count = entries.size();
-            csv = CsvExport.build(vault, entries, skipped);
+            csv = CsvExport.build(vault, entries, skipped, warnings);
         }
+        setExportWarnings(exchange, warnings);
         sendExport(exchange, "text/csv; charset=utf-8", ".csv", count, skipped, csv); // wiped after sending
     }
 
     /**
-     * Encrypted complete export: every entry of every kind as Bitwarden JSON ({@link BitwardenJsonExport}),
-     * encrypted to an age file with the export passphrase. Frame and checks as for {@code /api/export/age}.
+     * Encrypted complete export: every entry of every kind as Bitwarden JSON ({@link BitwardenJsonExport}), with the
+     * attachments, encrypted to an age file with the export passphrase. Frame and checks as for {@code /api/export/age}.
      */
     private void exportJsonAge(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        byte[] file;
-        int count;
         List<String> skipped = new ArrayList<>();
         List<Notice> warnings = new ArrayList<>(); // what Bitwarden would refuse, a file too large for the import
         int last = ReEntryFields.MASTER_FIELDS;
@@ -1696,17 +2072,9 @@ final class ApiHandler implements HttpHandler {
                 AgeFile.requireStrongEnough(passphrase);
                 vault.verifyReEntry(reEntry.reEntry());
                 List<Entry> entries = vault.entries();
-                count = entries.size();
-                byte[] json = BitwardenJsonExport.build(vault, entries, skipped, warnings);
-                try {
-                    file = AgeFile.encrypt(json, passphrase, exportLogN, random);
-                } finally {
-                    Arrays.fill(json, (byte) 0);
-                }
+                sendStreamedExport(exchange, ".json.age", entries, skipped, warnings, passphrase);
             }
         }
-        setExportWarnings(exchange, warnings);
-        sendExport(exchange, "application/octet-stream", ".json.age", count, skipped, file);
     }
 
     /**
@@ -1732,7 +2100,7 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * Encrypted complete export of chosen entries only, e.g. to give some logins to another person: the same
-     * Bitwarden JSON as {@code /api/export/json-age}, holding just these entries, always encrypted (there is no
+     * Bitwarden JSON as {@code /api/export/json-age}, holding just these entries and their attachments, always encrypted (there is no
      * plain variant: a file to hand over should not carry secrets in plain text). Frame: a re-entry (three
      * fields), (4) the export passphrase, (5) the ids of the entries, UTF-8, separated by commas. The ids and the
      * passphrase are checked before the master; an id that is not (or no longer) an entry of the list is
@@ -1740,8 +2108,6 @@ final class ApiHandler implements HttpHandler {
      */
     private void exportSelected(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        byte[] file;
-        int count;
         List<String> skipped = new ArrayList<>();
         List<Notice> warnings = new ArrayList<>();
         int last = ReEntryFields.MASTER_FIELDS;
@@ -1758,17 +2124,9 @@ final class ApiHandler implements HttpHandler {
                 if (entries.size() != ids.size()) {
                     throw new NoSuchElementException("An entry of the selection is gone");
                 }
-                count = entries.size();
-                byte[] json = BitwardenJsonExport.build(vault, entries, skipped, warnings);
-                try {
-                    file = AgeFile.encrypt(json, passphrase, exportLogN, random);
-                } finally {
-                    Arrays.fill(json, (byte) 0);
-                }
+                sendStreamedExport(exchange, "-selection.json.age", entries, skipped, warnings, passphrase);
             }
         }
-        setExportWarnings(exchange, warnings);
-        sendExport(exchange, "application/octet-stream", "-selection.json.age", count, skipped, file);
     }
 
     /** Most entries one selection may name: as many as a vault holds at most is far below. */
@@ -1830,10 +2188,58 @@ final class ApiHandler implements HttpHandler {
     }
 
     /**
-     * The warnings of a complete export: {@code X-Export-Warnings} their English texts, {@code X-Export-Notices} the
-     * same with their codes ({@link NoticeDto}); both JSON arrays, percent-encoded like {@code X-Export-Skipped}.
+     * Sends the encrypted complete export of {@code entries} as a stream: the entries are built first (their warnings
+     * and skipped values go into the headers), then the response declares the exact length of the age file and the
+     * JSON is encrypted chunk by chunk into it, each attachment read, encoded and wiped on the way
+     * ({@link BitwardenJsonExport.Streamed}). Neither the JSON nor the age file is ever whole in memory. An
+     * attachment that turns out damaged while the body is being sent cannot be left out of a declared length: the
+     * response is cut off, so the download fails instead of giving a file without it (the vault names the damaged
+     * attachment when it is downloaded).
      */
-    private static void setExportWarnings(HttpExchange exchange, List<Notice> warnings) throws IOException {
+    private void sendStreamedExport(HttpExchange exchange, String extension, List<Entry> entries, List<String> skipped,
+                                    List<Notice> warnings, Secret passphrase) throws IOException {
+        try (BitwardenJsonExport.Streamed export = BitwardenJsonExport.stream(vault, entries, skipped, warnings, true);
+             AgeFile.Encryptor encryptor = AgeFile.encryptor(passphrase, exportLogN, random)) {
+            long length = encryptor.fileLength(export.length());
+            Http.endRequestBody(exchange);
+            com.sun.net.httpserver.Headers headers = exchange.getResponseHeaders();
+            Http.securityHeaders(headers);
+            headers.set("Content-Type", "application/octet-stream");
+            headers.set("Content-Disposition", "attachment; filename=\"hatchlock-" + currentVaultName() + "-"
+                    + LocalDate.now() + extension + "\"");
+            headers.set("X-Export-Entries", Integer.toString(entries.size()));
+            if (!skipped.isEmpty()) {
+                headers.set("X-Export-Skipped", percentEncoded(Http.JSON.writeValueAsString(skipped)));
+            }
+            setExportWarnings(exchange, warnings);
+            exchange.sendResponseHeaders(200, length);
+            OutputStream body = exchange.getResponseBody();
+            AgeFile.Stream age = null;
+            try {
+                age = encryptor.open(body);
+                export.writeTo(age, false, skipped);
+                age.close(); // complete: only now the last chunk is sealed
+                body.close();
+            } catch (RuntimeException | IOException e) {
+                // never seal a partial content; the headers are sent, so no error response is possible any more:
+                // the cut body fails the download
+                if (age != null) {
+                    age.abort();
+                }
+                exchange.close();
+                return;
+            }
+            exchange.close();
+        }
+    }
+
+    /**
+     * The warnings of an export: {@code X-Export-Warnings} their English texts, {@code X-Export-Notices} the
+     * same with their codes ({@link NoticeDto}); both JSON arrays, percent-encoded like {@code X-Export-Skipped}. At most
+     * {@link ExportWarnings#MAX_SENT} warnings and one with the number of the others.
+     */
+    private static void setExportWarnings(HttpExchange exchange, List<Notice> all) throws IOException {
+        List<Notice> warnings = ExportWarnings.capped(all); // headers stay small, whatever the vault holds
         exchange.getResponseHeaders().set("X-Export-Warnings", percentEncoded(Http.JSON.writeValueAsString(messages(warnings))));
         exchange.getResponseHeaders().set("X-Export-Notices",
                 percentEncoded(Http.JSON.writeValueAsString(NoticeDto.of(warnings))));
@@ -2203,7 +2609,9 @@ final class ApiHandler implements HttpHandler {
      * The browser bridge's pairings and the requests that wait for the user (docs/API.md, "Browsers"):
      * {@code DELETE /api/browsers/pairings/{id}}, {@code POST /api/browsers/confirmations/{id}/allow},
      * {@code …/refuse}, {@code …/remove-pairing}, {@code …/reprompt} (with a re-entry) and
-     * {@code PUT /api/browsers/pairings/{id}/write} ("may save logins").
+     * {@code PUT /api/browsers/pairings/{id}/write} ("may save logins"), {@code …/identities} ("may fill identities"), {@code POST /api/browsers/picks/{id}/choose}
+     * and {@code …/cancel} ("Search in Hatchlock"), {@code POST /api/browsers/health/{id}/shown} (the password
+     * check a browser asked for was shown).
      */
     private void routeBrowser(HttpExchange exchange, String method, String collection, String id, String action)
             throws IOException, WrongMasterException, WrongKeyFileException {
@@ -2225,6 +2633,48 @@ final class ApiHandler implements HttpHandler {
                 Http.sendJson(exchange, 200, new WriteScopeDto(request.enabled()));
                 return;
             }
+            case "PUT pairings/identities" -> {
+                BrowserAccessRequest request = Http.readJson(exchange, BrowserAccessRequest.class);
+                if (request.enabled() == null) {
+                    throw new InvalidInputException(Code.VALUE_REQUIRED, "enabled is required",
+                            Map.of("what", "enabled"));
+                }
+                if (!bridge.setIdentityScope(id, request.enabled())) {
+                    throw new NotFoundException();
+                }
+                Http.sendJson(exchange, 200, new IdentityScopeDto(request.enabled()));
+                return;
+            }
+            case "POST picks/choose" -> {
+                PickRequest request = Http.readJson(exchange, PickRequest.class);
+                UUID entry;
+                try {
+                    entry = request.entry() == null ? null : UUID.fromString(request.entry());
+                } catch (IllegalArgumentException e) {
+                    entry = null;
+                }
+                if (entry == null) {
+                    throw new InvalidInputException(Code.VALUE_REQUIRED, "entry is required", Map.of("what", "entry"));
+                }
+                decision = bridge.choosePick(id, entry, Boolean.TRUE.equals(request.addWebsite()),
+                        Boolean.TRUE.equals(request.otherSite()));
+            }
+            case "POST picks/sites" -> {
+                PickRequest request = Http.readJson(exchange, PickRequest.class);
+                BridgeService.PickSites sites;
+                try {
+                    sites = request.entry() == null ? null : bridge.pickSites(id, UUID.fromString(request.entry()));
+                } catch (IllegalArgumentException e) {
+                    sites = null;
+                }
+                if (sites == null) {
+                    throw new NotFoundException();
+                }
+                Http.sendJson(exchange, 200, sites);
+                return;
+            }
+            case "POST picks/cancel" -> decision = bridge.cancelPick(id);
+            case "POST health/shown" -> decision = bridge.healthFocusShown(id);
             case "POST confirmations/allow" -> decision = bridge.allow(id);
             case "POST confirmations/refuse" -> decision = bridge.refuse(id);
             case "POST confirmations/remove-pairing" -> {
@@ -2249,6 +2699,8 @@ final class ApiHandler implements HttpHandler {
             case NOT_FOUND -> throw new NotFoundException();
             case TOO_EARLY -> sendError(exchange, 409, "Look at the request for a second before you allow it.",
                     Code.TOO_EARLY);
+            case CONFIRM_OTHER_SITE -> throw new InvalidInputException(Code.VALUE_REQUIRED,
+                    "This page is none of the login's websites: confirm adding it", Map.of("what", "otherSite"));
         }
     }
 
@@ -2277,6 +2729,7 @@ final class ApiHandler implements HttpHandler {
                     Map.of("problem", "path", "file", request.breachFile().strip()));
         }
         PasswordHealth health;
+        HeapCheck.require(vault.healthPassCost()); // the report opens every password once (409 MEMORY_LOW)
         try (app.hatchlock.health.BreachList breaches = app.hatchlock.health.BreachList.open(path)) {
             health = vault.passwordHealth(breaches);
         } catch (java.io.UncheckedIOException e) {

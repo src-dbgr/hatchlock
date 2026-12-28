@@ -118,7 +118,12 @@ export class MockServer {
     if (options.bridge === "demo") this.bridge.demo();
     if (options.bridge === "off") {
       this.bridge.available = false;
-      this.bridge.unavailable = "The browser connection is off: the folder /home/me/.local/state/hatchlock/instances is not private.";
+      const folder = "/home/me/.local/state/hatchlock/instances";
+      this.bridge.unavailable = {
+        reason: "BRIDGE_INSTANCE_FOLDER_NOT_PRIVATE",
+        data: { folder },
+        message: `The browser connection is off: The folder ${folder} is not private (it is a link, it belongs to another user, or others may change it). Hatchlock does not start the browser app; the hatch commands work.`,
+      };
     }
   }
 
@@ -202,6 +207,34 @@ export class MockServer {
       vault.setMaster(reEntry.keyFile, reEntry.master, newKeyFile, next);
       return empty();
     }
+    if (route === "POST /api/vault/rekey/new" || route === "POST /api/vault/rekey") {
+      vault.requireUnlocked();
+      const commit = route === "POST /api/vault/rekey";
+      const fields = frameFields(body, RE_ENTRY_FIELDS + 4 + (commit ? 2 : 0));
+      const reEntry = readReEntry(fields, 0);
+      const newKeyFile = vault.newKeyFileOf(choiceOf(fields[RE_ENTRY_FIELDS]!), ascii(fields[RE_ENTRY_FIELDS + 1]!));
+      const next = utf8(fields[RE_ENTRY_FIELDS + 2]!);
+      const consentField = fields[RE_ENTRY_FIELDS + 3]!;
+      if (consentField.length !== 1 || consentField[0]! > 1) throw new HttpError(400, "Malformed request", "MALFORMED_REQUEST");
+      const consent = consentField[0] === 1;
+      if (!commit) {
+        await this.delay(1000);
+        return offerResponse(vault.offerRekey(reEntry.keyFile, reEntry.master, next, consent));
+      }
+      await this.delay(3000);
+      return json(200, vault.rekey(reEntry.keyFile, reEntry.master, newKeyFile, next, consent,
+        utf8(fields[RE_ENTRY_FIELDS + 4]!), utf8(fields[RE_ENTRY_FIELDS + 5]!)));
+    }
+    if (route === "GET /api/rotation") return json(200, vault.rotationList());
+    if (route === "POST /api/rotation/forget") {
+      const reEntry = readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
+      return json(200, vault.forgetBeforeRekey(reEntry.keyFile, reEntry.master));
+    }
+    const rotationDone = /^POST \/api\/rotation\/([^/]+)\/done$/.exec(route);
+    if (rotationDone !== null) {
+      vault.rotationDone(rotationDone[1]!);
+      return empty();
+    }
     if (route === "GET /api/vault/backups") return json(200, { files: vault.listOldCopies() });
     if (route === "POST /api/vault/backups/trash") {
       return json(200, { trashed: vault.trashOldCopies(parseJson(body), `${dir.directory}/.trash`) });
@@ -226,6 +259,15 @@ export class MockServer {
       await this.delay(1000);
       vault.unlock(master, keyFile);
       return empty();
+    }
+    if (route === "GET /api/slots") return json(200, vault.slotList());
+    if (route === "POST /api/slots/remove") {
+      const fields = frameFields(body, RE_ENTRY_FIELDS + 1);
+      const reEntry = readReEntry(fields, 0);
+      const id = ascii(fields[RE_ENTRY_FIELDS]!);
+      if (!/^[0-9a-fA-F]{32}$/.test(id)) throw new HttpError(400, "Malformed request", "MALFORMED_REQUEST");
+      await this.delay(1000); // Argon2id for the re-entry
+      return json(200, vault.removeDeviceSlot(reEntry.keyFile, reEntry.master, id));
     }
     if (route === "POST /api/slots/recovery/new") {
       const reEntry = body.length === 0 ? null : readReEntry(frameFields(body, RE_ENTRY_FIELDS), 0);
@@ -463,9 +505,47 @@ export class MockServer {
       bridge.setWrite(w[1]!, enabled);
       return json(200, { write: enabled });
     }
+    const ids = /^\/api\/browsers\/pairings\/([0-9a-f]{32})\/identities$/.exec(path);
+    if (ids && method === "PUT") {
+      const enabled = (parseJson(body) as { enabled?: unknown }).enabled;
+      if (typeof enabled !== "boolean") return error(400, "enabled is required");
+      bridge.setIdentities(ids[1]!, enabled);
+      return json(200, { identities: enabled });
+    }
     const p = /^\/api\/browsers\/pairings\/([0-9a-f]{32})$/.exec(path);
     if (p && method === "DELETE") {
       bridge.remove(p[1]!);
+      return empty();
+    }
+    const h = /^\/api\/browsers\/health\/([0-9a-f]{16})\/shown$/.exec(path);
+    if (h && method === "POST") {
+      bridge.healthShown(h[1]!);
+      return empty();
+    }
+    const k = /^\/api\/browsers\/picks\/([0-9a-f]{16})\/(choose|cancel|sites)$/.exec(path);
+    if (k && method === "POST" && k[2] === "sites") {
+      const { entry } = parseJson(body) as { entry?: unknown };
+      if (bridge.pick === null || bridge.pick.id !== k[1] || typeof entry !== "string") return error(404, "Not found");
+      return json(200, mockSites(vault.getDetails(entry).urls, bridge.pick.origin));
+    }
+    if (k && method === "POST") {
+      if (k[2] === "cancel") {
+        bridge.cancelPick(k[1]!);
+        return empty();
+      }
+      const { entry, addWebsite, otherSite } = parseJson(body) as { entry?: unknown; addWebsite?: unknown; otherSite?: unknown };
+      if (typeof entry !== "string") return error(400, "entry is required");
+      const details = vault.getDetails(entry);
+      if (details.kind !== "login" || details.trashed !== null) return error(404, "Not found");
+      const origin = bridge.pick?.origin ?? "";
+      if (addWebsite === true) vault.requireWritable();
+      if (addWebsite === true && otherSite !== true && !mockSites(details.urls, origin).related) {
+        return error(400, "This page is none of the login's websites: confirm adding it", "VALUE_REQUIRED", { what: "otherSite" });
+      }
+      bridge.choosePick(k[1]!, entry, addWebsite === true);
+      if (addWebsite === true && !details.urls.includes(origin)) {
+        vault.editContent(entry, { ...details, urls: [...details.urls, origin] });
+      }
       return empty();
     }
     const c = /^\/api\/browsers\/confirmations\/([0-9a-f]{16})\/(allow|refuse|remove-pairing|reprompt)$/.exec(path);
@@ -765,6 +845,8 @@ const OCTET_ROUTES = new Set([
   "POST /api/recover/finish",
   "POST /api/unlock",
   "PUT /api/vault/master",
+  "POST /api/vault/rekey/new",
+  "POST /api/vault/rekey",
   "POST /api/entries/stored",
   "POST /api/entries/import-with-master",
   "POST /api/import/csv",
@@ -779,6 +861,8 @@ const OCTET_ROUTES = new Set([
   "POST /api/reprompt",
   "POST /api/entries/kinds",
   "POST /api/entries/login",
+  "POST /api/rotation/forget",
+  "POST /api/slots/remove",
 ]);
 
 /** Replaced by PUT /api/vault/master in vault format 6: the server answers 404. */
@@ -848,4 +932,18 @@ function openMockKeePass(job: MockKeePassJob): Uint8Array {
     throw new HttpError(401, "The password or key file does not open this KeePass database.", "KDBX_WRONG_KEY");
   }
   return new TextEncoder().encode(text.slice(split + 2));
+}
+
+/** The mock's sites of websites: the last two labels of the host (the app uses the Public Suffix List). */
+function mockSites(urls: readonly string[], page: string): { sites: string[]; related: boolean } {
+  const site = (url: string): string | null => {
+    try {
+      const host = new URL(url).hostname;
+      return host.split(".").slice(-2).join(".");
+    } catch {
+      return null;
+    }
+  };
+  const sites = [...new Set(urls.map(site).filter((s): s is string => s !== null))];
+  return { sites, related: sites.includes(site(page) ?? "") };
 }

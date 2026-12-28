@@ -121,6 +121,14 @@ final class SecretJson {
      * @throws IllegalArgumentException for invalid JSON or a broken limit; nothing is left unwiped
      */
     static Document parse(byte[] json, int maxDepth) {
+        return parse(json, maxDepth, null);
+    }
+
+    /**
+     * {@link #parse(byte[], int)}, skipping the member {@code skipKey} of the root (if not null) without reading its
+     * values into memory: the attachments of this app's export, read by streaming instead ({@link ExportAttachments}).
+     */
+    static Document parse(byte[] json, int maxDepth, String skipKey) {
         JsonFactory factory = JsonFactory.builder()
                 .streamReadConstraints(StreamReadConstraints.builder()
                         .maxNestingDepth(maxDepth)
@@ -136,7 +144,7 @@ final class SecretJson {
                         java.util.Map.of("problem", "notAnObject"));
             }
             int[] count = {0};
-            Obj root = (Obj) read(parser, 1, maxDepth, strings, count);
+            Obj root = (Obj) read(parser, 1, maxDepth, strings, count, skipKey);
             if (parser.nextToken() != null) {
                 throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The JSON has data after its end",
                         java.util.Map.of("problem", "dataAfterEnd"));
@@ -169,8 +177,8 @@ final class SecretJson {
         return (quote < 0 ? line : line.substring(0, quote)).strip();
     }
 
-    private static Node read(JsonParser parser, int depth, int maxDepth, List<char[]> strings, int[] count)
-            throws IOException {
+    private static Node read(JsonParser parser, int depth, int maxDepth, List<char[]> strings, int[] count,
+                             String skipKey) throws IOException {
         if (++count[0] > MAX_VALUES) {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.JSON_INVALID, "The JSON has more than " + MAX_VALUES + " values",
                     java.util.Map.of("problem", "tooManyValues", "max", MAX_VALUES));
@@ -208,7 +216,11 @@ final class SecretJson {
                         throw duplicateKey(key);
                     }
                     parser.nextToken();
-                    Node value = read(parser, depth + 1, maxDepth, strings, count);
+                    if (depth == 1 && key.equals(skipKey)) {
+                        parser.skipChildren(); // strings inside are skipped by the parser, never buffered
+                        continue;
+                    }
+                    Node value = read(parser, depth + 1, maxDepth, strings, count, null);
                     if (size == keys.length) {
                         keys = Arrays.copyOf(keys, size * 2);
                         values = Arrays.copyOf(values, size * 2);
@@ -221,7 +233,7 @@ final class SecretJson {
             case START_ARRAY -> {
                 List<Node> items = new ArrayList<>();
                 while (parser.nextToken() != JsonToken.END_ARRAY) {
-                    items.add(read(parser, depth + 1, maxDepth, strings, count));
+                    items.add(read(parser, depth + 1, maxDepth, strings, count, null));
                 }
                 yield new Arr(items);
             }

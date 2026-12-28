@@ -245,7 +245,7 @@ function recoveryDigits(typed: string): string {
     const value = upper === "O" ? "0" : upper === "I" || upper === "L" ? "1" : upper;
     if (!CROCKFORD.includes(value)) {
       const group = Math.floor(digits.length / 5) + 1;
-      throw new HttpError(400, `${upper === "U" ? "U is not used in recovery codes" : "A recovery code has only the digits 0-9 and the letters A-Z without I, L, O and U"}; check group ${group}.`, "RECOVERY_CODE_TYPO", {
+      throw new HttpError(400, `${upper === "U" ? "U is not used in recovery codes" : "A recovery code has only the digits 0-9 and the letters A-Z except U"}; check group ${group}.`, "RECOVERY_CODE_TYPO", {
         problem: "CHARACTER",
         letterU: upper === "U",
         group,
@@ -267,7 +267,7 @@ export interface RecoveryOfferState {
   code: string;
   groups: [number, number];
   sequence: number;
-  purpose: "CREATE" | "REGENERATE" | "RECOVER";
+  purpose: "CREATE" | "REGENERATE" | "RECOVER" | "REKEY";
 }
 
 export interface ReadOnlyState {
@@ -283,6 +283,34 @@ function newToken(): string {
 const duplicateKey = (site: string, username: string): string => `${site.toLowerCase()}\n${username.toLowerCase()}`;
 
 export type DuplicateMode = "skip" | "add";
+
+/** A key slot as GET /api/slots answers it (docs/API.md "Key slots"). */
+export interface MockSlot {
+  id: string;
+  shortId: string;
+  kind: string;
+  kindCode: number;
+  newer: boolean;
+  label: string;
+  created: string | null;
+  platform: string | null;
+  protection: string | null;
+  protectionUnknown: boolean;
+  model: string | null;
+  modelUnknown: boolean;
+  construction: string | null;
+  constructionUnknown: boolean;
+  removable: boolean;
+}
+
+/** A device slot of a native app; `id` is 32 hex digits. */
+export function mockDevice(id: string, values: Partial<MockSlot> = {}): MockSlot {
+  return {
+    id, shortId: id.slice(0, 8), kind: "device", kindCode: 4, newer: false, label: "", created: "2026-12-01T09:00:00Z",
+    platform: "iOS", protection: "biometry", protectionUnknown: false, model: null, modelUnknown: false,
+    construction: "se-hybrid-1", constructionUnknown: false, removable: true, ...values,
+  };
+}
 
 export class MockVault {
   state: "UNINITIALIZED" | "LOCKED" | "UNLOCKED" | "TOO_NEW" | "RECOVERING" = "UNINITIALIZED";
@@ -526,11 +554,12 @@ export class MockVault {
       slots: {
         master: this.master !== null && this.state !== "TOO_NEW",
         keyFile: this.keyFile !== null,
-        passkeys: 0,
+        passkeys: this.otherSlots.passkeys,
         recovery: this.recovery !== null && this.state !== "UNINITIALIZED" && this.state !== "TOO_NEW",
-        devices: 0,
+        devices: this.otherSlots.devices,
         unknown: 0,
       },
+      rotation: this.state === "UNLOCKED" && this.rotation !== null ? { since: this.rotation.since, open: this.rotationOpen().length } : null,
       recoveryCode:
         this.state !== "UNLOCKED" || this.recovery === null
           ? null
@@ -621,6 +650,155 @@ export class MockVault {
     this.checkCredentials(reEntryMaster, reEntryKeyFile);
     this.master = newMaster.normalize("NFC");
     this.keyFile = newKeyFile;
+  }
+
+  // ---- re-key and rotation (concept unlock-and-recovery 9; docs/API.md "Re-key and rotation") ----
+
+  /** Passkey slots (only counted) and device slots (GET /api/slots); tests set them. */
+  private passkeyCount = 0;
+  deviceSlots: MockSlot[] = [];
+
+  /** Passkey and device slots (tests: a re-key must have consent to remove them); setting it makes generic devices. */
+  get otherSlots(): { passkeys: number; devices: number } {
+    return { passkeys: this.passkeyCount, devices: this.deviceSlots.length };
+  }
+
+  set otherSlots(value: { passkeys: number; devices: number }) {
+    this.passkeyCount = value.passkeys;
+    this.deviceSlots = Array.from({ length: value.devices }, (_, i) =>
+      mockDevice(`d${String(i).padStart(31, "0")}`, { label: `iPhone ${i + 1}`, platform: "iOS", protection: "biometry", model: "iPhone" }),
+    );
+  }
+
+  // ---- key slots (docs/API.md "Key slots") ----
+
+  /** GET /api/slots: master, passkeys, recovery, devices. */
+  slotList(): MockSlot[] {
+    this.requireUnlocked();
+    const fixed = (id: string, kind: string, kindCode: number, created: string | null): MockSlot => ({
+      id, shortId: id.slice(0, 8), kind, kindCode, newer: false, label: "", created,
+      platform: null, protection: null, protectionUnknown: false, model: null, modelUnknown: false,
+      construction: null, constructionUnknown: false, removable: false,
+    });
+    const passkeys = Array.from({ length: this.passkeyCount }, (_, i) =>
+      ({ ...fixed(`b${String(i).padStart(31, "0")}`, "passkey", 2, null), label: `Passkey ${i + 1}` }));
+    return [
+      ...(this.master !== null ? [fixed("a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "master", 1, null)] : []),
+      ...passkeys,
+      ...(this.recovery !== null ? [fixed("c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3", "recovery", 3, this.recovery.created)] : []),
+      ...this.deviceSlots,
+    ];
+  }
+
+  /** POST /api/slots/remove: device slots of this version only, after the re-entry. */
+  removeDeviceSlot(keyFile: string, master: string, id: string): MockSlot {
+    this.requireUnlocked();
+    const slot = this.slotList().find((s) => s.id === id.toLowerCase());
+    if (slot === undefined) {
+      throw new HttpError(409, "The vault has no slot with this id (it may have been removed meanwhile). Nothing was changed.", "SLOT_NOT_FOUND");
+    }
+    if (!slot.removable) {
+      throw new HttpError(409, "This slot is not removed here. Nothing was changed.", "SLOT_NOT_REMOVABLE", { kind: slot.newer ? "newer" : slot.kind });
+    }
+    this.requireWritable();
+    this.checkCredentials(master, keyFile);
+    this.deviceSlots = this.deviceSlots.filter((s) => s.id !== slot.id);
+    return slot;
+  }
+  /** The open re-key: when, and the entries checked off since. */
+  private rotation: { since: string; done: Set<string> } | null = null;
+
+  private rekeyChecks(reEntryKeyFile: string, reEntryMaster: string, newMaster: string, consent: boolean): void {
+    this.requireUnlocked();
+    this.checkMinLength(newMaster);
+    this.requireWritable();
+    if (reEntryMaster.normalize("NFC") === newMaster.normalize("NFC")) {
+      throw new HttpError(400, "A re-key needs a new master passphrase: the one you typed is the current one.", "SAME_MASTER");
+    }
+    const { passkeys, devices } = this.otherSlots;
+    if ((passkeys > 0 || devices > 0) && !consent) {
+      throw new HttpError(409, "A re-key removes the passkeys and devices that open this vault.", "REKEY_REMOVES_SLOTS", { passkeys, devices });
+    }
+    this.checkCredentials(reEntryMaster, reEntryKeyFile);
+  }
+
+  /** POST /api/vault/rekey/new */
+  offerRekey(reEntryKeyFile: string, reEntryMaster: string, newMaster: string, consent: boolean): RecoveryOfferState {
+    this.rekeyChecks(reEntryKeyFile, reEntryMaster, newMaster, consent);
+    return this.offer("REKEY", (this.recovery?.sequence ?? 0) + 1);
+  }
+
+  /** POST /api/vault/rekey: every password stays the same; every entry goes on the rotation list. */
+  rekey(reEntryKeyFile: string, reEntryMaster: string, newKeyFile: string | null, newMaster: string, consent: boolean, first: string, second: string) {
+    this.rekeyChecks(reEntryKeyFile, reEntryMaster, newMaster, consent);
+    const pending = this.confirmed(first, second, "REKEY");
+    const removed = { ...this.otherSlots };
+    this.master = newMaster.normalize("NFC");
+    this.keyFile = newKeyFile;
+    this.recovery = { code: pending.code, sequence: pending.sequence, created: new Date().toISOString() };
+    this.pending = null;
+    this.otherSlots = { passkeys: 0, devices: 0 };
+    const since = new Date().toISOString();
+    this.rotation = { since, done: new Set() };
+    return { since, open: this.entries.size, removedPasskeys: removed.passkeys, removedDevices: removed.devices, recoverySequence: pending.sequence };
+  }
+
+  private rotationOpen(): StoredEntry[] {
+    const rotation = this.rotation;
+    if (rotation === null) return [];
+    return [...this.entries.values()].filter((e) => e.created <= rotation.since && !rotation.done.has(e.id));
+  }
+
+  /** GET /api/rotation */
+  rotationList() {
+    this.requireUnlocked();
+    if (this.rotation === null) throw new HttpError(409, "There is no rotation list.", "NO_ROTATION");
+    const since = this.rotation.since;
+    const items = this.rotationOpen()
+      .sort((a, b) => a.site.localeCompare(b.site, "en", { sensitivity: "base" }))
+      .map((e) => ({
+        id: e.id,
+        kind: e.kind,
+        title: e.site,
+        username: e.username,
+        url: e.urls[0] ?? "",
+        password: e.current !== null,
+        generated: e.current?.kind === "GENERATED",
+        rotated: (e.passwordSetAt ?? "") > since,
+        trashed: e.trashed !== null,
+        readOnly: e.readOnly === true,
+      }));
+    return { since, items };
+  }
+
+  /** POST /api/rotation/{id}/done */
+  rotationDone(id: string): void {
+    this.requireUnlocked();
+    this.requireWritable();
+    if (this.rotation === null) throw new HttpError(409, "There is no rotation list.", "NO_ROTATION");
+    const e = this.get(id);
+    if (e.readOnly === true) throw new HttpError(409, "The entry was written by a newer Hatchlock.", "ENTRY_READ_ONLY", { title: e.site });
+    this.rotation.done.add(id);
+  }
+
+  /** POST /api/rotation/forget */
+  forgetBeforeRekey(reEntryKeyFile: string, reEntryMaster: string) {
+    this.requireUnlocked();
+    this.requireWritable();
+    if (this.rotation === null) throw new HttpError(409, "There is no rotation list.", "NO_ROTATION");
+    const open = this.rotationOpen().filter((e) => e.readOnly !== true).length;
+    if (open > 0) throw new HttpError(409, `${open} entries are still on the rotation list.`, "ROTATION_OPEN", { open });
+    this.checkCredentials(reEntryMaster, reEntryKeyFile);
+    let previousRemoved = 0;
+    let stillOld = 0;
+    for (const e of this.entries.values()) {
+      if (e.created > this.rotation.since || e.readOnly === true) continue;
+      previousRemoved += e.history.length;
+      e.history = [];
+      if (e.current !== null && !((e.passwordSetAt ?? "") > this.rotation.since)) stillOld++;
+    }
+    this.rotation = null;
+    return { previousRemoved, stillOld, keysKept: stillOld > 0 ? 1 : 0 };
   }
 
   /** Checks a re-entry (an export): the key file of a vault with one, then the master. Writes nothing. */

@@ -1,5 +1,8 @@
 package app.hatchlock.bridge.host;
 
+import app.hatchlock.message.Code;
+import app.hatchlock.message.Coded;
+import app.hatchlock.message.Notice;
 import app.hatchlock.web.WindowsSecurity;
 
 import java.io.IOException;
@@ -11,7 +14,9 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -62,10 +67,19 @@ public final class BrowserHosts {
     /**
      * What the user sees: the installation (null if this is not one), why setup is refused (null if it is
      * possible), whether the extension ids are still placeholders, the browsers, what the last action changed and
-     * any notice of the check at start.
+     * any notice of the check at start. {@code refusal}, {@code changes} and {@code notice} are the English texts
+     * (the command line); {@code refusalDetail}, {@code changeDetails} and {@code noticeDetails} the same with their
+     * codes (docs/API.md, "Message codes"), one notice per browser the check at start removed.
      */
     public record Report(String installation, String refusal, boolean placeholderIds, List<BrowserStatus> browsers,
-                         List<String> changes, String notice) {
+                         List<String> changes, String notice, Notice refusalDetail, List<Notice> changeDetails,
+                         List<Notice> noticeDetails) {
+        public Report {
+            browsers = List.copyOf(browsers);
+            changes = List.copyOf(changes);
+            changeDetails = List.copyOf(changeDetails);
+            noticeDetails = List.copyOf(noticeDetails);
+        }
     }
 
     /** Writes and deletes manifest files owner-only; replaced in tests. */
@@ -86,6 +100,7 @@ public final class BrowserHosts {
     private final ManifestFiles files;
     private final boolean placeholderIds;
     private volatile String notice;
+    private volatile List<Notice> noticeDetails = List.of();
 
     /**
      * @param placeholderIds whether the extension ids are still placeholders ({@link ExtensionIds#PLACEHOLDERS}):
@@ -119,13 +134,16 @@ public final class BrowserHosts {
         }
         InstallationCheck checker = check;
         Function<Installation, Optional<InstallationCheck.Refusal>> installationCheck = i -> checker == null
-                ? Optional.of(new InstallationCheck.Refusal(i.top(), "cannot be checked")) : checker.check(i);
+                ? Optional.of(new InstallationCheck.Refusal(i.top(), CANNOT_CHECK)) : checker.check(i);
         Function<Path, Optional<InstallationCheck.Refusal>> manifestCheck = m -> checker == null
-                ? Optional.of(new InstallationCheck.Refusal(m, "cannot be checked")) : checker.checkManifest(m);
+                ? Optional.of(new InstallationCheck.Refusal(m, CANNOT_CHECK)) : checker.checkManifest(m);
         return new BrowserHosts(os, home, System.getenv(), Installation.current(), installationCheck, manifestCheck,
                 os == Installation.Os.WINDOWS ? Registry.windows() : null,
                 os == Installation.Os.WINDOWS ? new WindowsFiles() : new PosixFiles(), ExtensionIds.PLACEHOLDERS);
     }
+
+    private static final InstallationCheck.Why CANNOT_CHECK = new InstallationCheck.Why("cannotCheck",
+            "cannot be checked", Map.of());
 
     /** Why setup is refused while the extension ids are placeholders. */
     static final String NOT_PUBLISHED = "The Hatchlock browser extension is not published yet, so this version"
@@ -153,13 +171,26 @@ public final class BrowserHosts {
         return report(statusRefusal(), List.of());
     }
 
+    private static Notice notice(Code code, String message) {
+        return Notice.of(code, message, Map.of());
+    }
+
+    private static Notice ofBrowser(Code code, String browser, String message) {
+        return Notice.of(code, browser + ": " + message, Map.of("browser", browser));
+    }
+
+    /** What failed, for the user: the exception's message, else its class name. */
+    private static String detail(Exception e) {
+        return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+    }
+
     /**
      * Registers the host with the store ids for every browser found; refuses as a whole while the store ids are
      * placeholders or if the installation fails its check.
      */
     public synchronized Report setup() {
         if (placeholderIds) {
-            return report(NOT_PUBLISHED, List.of());
+            return report(notice(Code.HOSTS_NOT_PUBLISHED, NOT_PUBLISHED), List.of());
         }
         return register(HostManifests.Ids.STORE);
     }
@@ -181,7 +212,7 @@ public final class BrowserHosts {
         if (refusal.isPresent()) {
             return report(advice(refusal.get()), List.of());
         }
-        List<String> changes = new ArrayList<>();
+        List<Notice> changes = new ArrayList<>();
         Path relay = installation.get().relay();
         for (HostManifests.Location location : locations) {
             if (!Files.isDirectory(location.profile())) {
@@ -196,10 +227,14 @@ public final class BrowserHosts {
                 Optional<InstallationCheck.Refusal> written = manifestCheck.apply(location.manifest());
                 if (written.isPresent()) {
                     unregister(location);
-                    changes.add(name + ": not set up. " + written.get().message());
+                    changes.add(Notice.of(Code.HOST_NOT_SET_UP, name + ": not set up. " + written.get().message(),
+                            Map.of("browser", name, "cause", Coded.nested(written.get()))));
                 } else {
-                    changes.add(name + (ids == HostManifests.Ids.DEVELOPMENT ? ": set up for the development build ("
-                            : ": set up (") + location.manifest() + ")");
+                    boolean development = ids == HostManifests.Ids.DEVELOPMENT;
+                    changes.add(Notice.of(development ? Code.HOST_SET_UP_DEVELOPMENT : Code.HOST_SET_UP,
+                            name + (development ? ": set up for the development build (" : ": set up (")
+                                    + location.manifest() + ")",
+                            Map.of("browser", name, "manifest", location.manifest().toString())));
                 }
             } catch (IOException | RuntimeException e) {
                 try {
@@ -207,36 +242,39 @@ public final class BrowserHosts {
                 } catch (IOException | RuntimeException ignored) {
                     // reported below
                 }
-                changes.add(name + ": could not be set up (" + e.getMessage() + ")");
+                changes.add(Notice.of(Code.HOST_SETUP_FAILED, name + ": could not be set up (" + e.getMessage() + ")",
+                        Map.of("browser", name, "detail", detail(e))));
             }
         }
         if (changes.isEmpty()) {
-            changes.add("No supported browser was found for this user (Chrome, Edge, Brave, Chromium, Firefox)."
-                    + " Start the browser once, then set up again.");
+            changes.add(notice(Code.HOSTS_NO_BROWSER, "No supported browser was found for this user (Chrome, Edge,"
+                    + " Brave, Chromium, Firefox). Start the browser once, then set up again."));
         }
         return report(null, changes);
     }
 
-    private String statusRefusal() {
-        return placeholderIds ? NOT_PUBLISHED
+    private Notice statusRefusal() {
+        return placeholderIds ? notice(Code.HOSTS_NOT_PUBLISHED, NOT_PUBLISHED)
                 : installation.flatMap(installationCheck).map(this::advice).orElse(null);
     }
 
     /** Removes every registration of the host, for every browser. */
     public synchronized Report remove() {
-        List<String> changes = new ArrayList<>();
+        List<Notice> changes = new ArrayList<>();
         for (HostManifests.Location location : locations) {
+            String name = location.browser().label();
             try {
                 if (registered(location)) {
                     unregister(location);
-                    changes.add(location.browser().label() + ": removed");
+                    changes.add(ofBrowser(Code.HOST_REMOVED, name, "removed"));
                 }
             } catch (IOException | RuntimeException e) {
-                changes.add(location.browser().label() + ": could not be removed (" + e.getMessage() + ")");
+                changes.add(Notice.of(Code.HOST_REMOVE_FAILED, name + ": could not be removed (" + e.getMessage() + ")",
+                        Map.of("browser", name, "detail", detail(e))));
             }
         }
         if (changes.isEmpty()) {
-            changes.add("Nothing was registered.");
+            changes.add(notice(Code.HOSTS_NOTHING_REGISTERED, "Nothing was registered."));
         }
         return report(statusRefusal(), changes);
     }
@@ -250,56 +288,86 @@ public final class BrowserHosts {
      * @return what was removed and why; empty if nothing was
      */
     public synchronized Optional<String> recheck() {
-        List<String> removed = new ArrayList<>();
+        List<Notice> removed = new ArrayList<>();
         for (HostManifests.Location location : locations) {
+            String name = location.browser().label();
             try {
                 Optional<byte[]> content = registeredContent(location);
                 if (content.isEmpty()) {
                     continue;
                 }
-                Optional<String> why = whyNotTrusted(location, content.get());
+                Optional<Distrust> why = whyNotTrusted(location, content.get());
                 if (why.isPresent()) {
                     unregister(location);
-                    removed.add(location.browser().label() + ": " + why.get());
+                    Map<String, Object> data = new LinkedHashMap<>(why.get().data());
+                    data.put("browser", name);
+                    removed.add(Notice.of(Code.HOST_REMOVED_AT_START, name + ": " + why.get().text(), data));
                 }
             } catch (IOException | RuntimeException e) {
-                removed.add(location.browser().label() + ": could not be checked or removed (" + e.getMessage() + ")");
+                removed.add(Notice.of(Code.HOST_REMOVED_AT_START,
+                        name + ": could not be checked or removed (" + e.getMessage() + ")",
+                        Map.of("browser", name, "problem", "checkFailed", "detail", detail(e))));
             }
         }
         if (removed.isEmpty()) {
             notice = null;
+            noticeDetails = List.of();
             return Optional.empty();
         }
-        notice = "Hatchlock removed its browser registration: " + String.join("; ", removed)
+        noticeDetails = List.copyOf(removed);
+        notice = "Hatchlock removed its browser registration: "
+                + String.join("; ", removed.stream().map(Notice::message).toList())
                 + ". Set up browsers again; if others could change a path, move Hatchlock to a private location first.";
         return Optional.of(notice);
     }
 
-    private Optional<String> whyNotTrusted(HostManifests.Location location, byte[] content) {
+    /**
+     * Every {@code problem} of {@link Code#HOST_REMOVED_AT_START}, as docs/API.md and the web app list them; a test
+     * checks all three agree.
+     */
+    public static final List<String> REMOVAL_PROBLEMS = List.of("unreadable", "notRelay", "foreignManifest",
+            "placeholderIds", "refused", "checkFailed");
+
+    /** Why a registration is not trusted: the English text and the values of {@link Code#HOST_REMOVED_AT_START}. */
+    private record Distrust(String text, Map<String, Object> data) {
+        Distrust {
+            if (!REMOVAL_PROBLEMS.contains(data.get("problem"))) {
+                throw new IllegalArgumentException("Unknown problem: " + data.get("problem"));
+            }
+        }
+
+        static Optional<Distrust> of(String problem, String text) {
+            return Optional.of(new Distrust(text, Map.of("problem", problem)));
+        }
+    }
+
+    private Optional<Distrust> whyNotTrusted(HostManifests.Location location, byte[] content) {
         Optional<Path> relay = HostManifests.relayOf(content);
         if (relay.isEmpty()) {
-            return Optional.of("its manifest cannot be read");
+            return Distrust.of("unreadable", "its manifest cannot be read");
         }
         Optional<Installation> named = Installation.ofLauncher(os, relay.get())
                 .filter(i -> i.relay().equals(relay.get()));
         if (named.isEmpty()) {
-            return Optional.of(relay.get() + " is not the relay of a Hatchlock installation");
+            return Optional.of(new Distrust(relay.get() + " is not the relay of a Hatchlock installation",
+                    Map.of("problem", "notRelay", "relay", relay.get().toString())));
         }
         Optional<HostManifests.Ids> ids = HostManifests.idsOf(content, location.browser(), relay.get());
         if (ids.isEmpty()) {
-            return Optional.of("its manifest is not one that Hatchlock writes (other extension ids or other fields)");
+            return Distrust.of("foreignManifest",
+                    "its manifest is not one that Hatchlock writes (other extension ids or other fields)");
         }
         if (ids.get() == HostManifests.Ids.STORE && placeholderIds) {
-            return Optional.of("its manifest allows the placeholder extension ids");
+            return Distrust.of("placeholderIds", "its manifest allows the placeholder extension ids");
         }
         Optional<InstallationCheck.Refusal> refusal = installationCheck.apply(named.get());
-        if (refusal.isPresent()) {
-            return Optional.of(refusal.get().message());
+        if (refusal.isEmpty()) {
+            refusal = manifestCheck.apply(manifestPath(location));
         }
-        return manifestCheck.apply(manifestPath(location)).map(InstallationCheck.Refusal::message);
+        return refusal.map(r -> new Distrust(r.message(), Map.of("problem", "refused", "cause", Coded.nested(r))));
     }
 
-    private Report report(String refusal, List<String> changes) {
+    private Report report(Notice refusal, List<Notice> changes) {
         List<BrowserStatus> browsers = new ArrayList<>();
         Path relay = installation.map(Installation::relay).orElse(null);
         for (HostManifests.Location location : locations) {
@@ -325,29 +393,31 @@ public final class BrowserHosts {
             browsers.add(new BrowserStatus(location.browser().label(), found, state,
                     manifestPath(location).toString(), named));
         }
-        if (NOT_PUBLISHED.equals(refusal) && browsers.stream().anyMatch(b -> b.state() == State.DEVELOPMENT)) {
-            refusal = NOT_PUBLISHED_DEVELOPMENT;
+        if (refusal != null && refusal.code() == Code.HOSTS_NOT_PUBLISHED
+                && browsers.stream().anyMatch(b -> b.state() == State.DEVELOPMENT)) {
+            refusal = notice(Code.HOSTS_NOT_PUBLISHED_DEVELOPMENT, NOT_PUBLISHED_DEVELOPMENT);
         }
+        Notice shown = placeholderIds || installation.isPresent() ? refusal : notInstalled();
         return new Report(installation.map(i -> i.top().toString()).orElse(null),
-                placeholderIds || installation.isPresent() ? refusal : notInstalled(), placeholderIds,
-                List.copyOf(browsers),
-                List.copyOf(changes), notice);
+                shown == null ? null : shown.message(), placeholderIds, browsers,
+                changes.stream().map(Notice::message).toList(), notice, shown, changes, noticeDetails);
     }
 
-    private String notInstalled() {
-        return "Browsers can be set up only from an installed Hatchlock (the .dmg, .msi, .zip, .deb or .tar.gz"
-                + " package), not from the jar or a development build.";
+    private static Notice notInstalled() {
+        return notice(Code.HOSTS_NOT_INSTALLED, "Browsers can be set up only from an installed Hatchlock (the .dmg,"
+                + " .msi, .zip, .deb or .tar.gz package), not from the jar or a development build.");
     }
 
-    /** The refusal with what to do about it. */
-    private String advice(InstallationCheck.Refusal refusal) {
+    /** The refusal with what to do about it ({@code os}: which advice). */
+    private Notice advice(InstallationCheck.Refusal refusal) {
         String what = switch (os) {
             case MAC -> "Move Hatchlock to Applications first, then set up again.";
             case WINDOWS -> "Move Hatchlock to %LOCALAPPDATA%\\Programs\\Hatchlock (or install it with the .msi),"
                     + " then set up again.";
             case LINUX -> "Install the .deb, or unpack the .tar.gz into ~/.local/opt/hatchlock, then set up again.";
         };
-        return refusal.message() + " " + what;
+        return Notice.of(Code.HOSTS_INSTALLATION_REFUSED, refusal.message() + " " + what,
+                Map.of("os", os.name().toLowerCase(Locale.ROOT), "cause", Coded.nested(refusal)));
     }
 
     /** The manifest a registration names: the key's value on Windows, the fixed file elsewhere. */

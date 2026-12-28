@@ -17,8 +17,14 @@ slots now live on in format 7, [docs/vault-format-7.md](../vault-format-7.md), s
 Hatchlock no longer reads or updates older formats; the update, pre-update copies, the grace
 period and the lock and instance files in the vault folder described below are gone). Phase 2 (the mandatory recovery code, section 16) is implemented on the integration
 branch as well: the code, its slot, the mandatory step with the grace period, the restricted
-recover state, `hatch recover` and `hatch recovery-code` (DESIGN 9.12). Everything else here is
-not implemented yet. Section numbers of the form
+recover state, `hatch recover` and `hatch recovery-code` (DESIGN 9.12). Phase 4 (re-key and guided
+rotation, section 9) is implemented after 2.2.0, as DESIGN 9.20 describes, with three decisions this
+concept left open or could not foresee: the rotation list is derived instead of stored as a list of ids (9.2,
+step 4), a re-key of this version removes passkey and device slots with the user's consent (phase 3 is not
+implemented, 9.2 step 3), and the forget step removes every previous password of the entries from before the
+re-key (9.3). Phase 5 (memory hardening: `PR_SET_DUMPABLE` and `RLIMIT_CORE` through the Foreign Function
+API, section 11) is implemented after 2.2.0, as DESIGN 7.2 describes, for the app, `hatch` and the relay; on
+Windows nothing is done (DESIGN 7.2 says why). Everything else here is not implemented yet. Section numbers of the form
 "DESIGN 9.1" refer to [DESIGN.md](../../DESIGN.md), which describes what the code
 does.*
 
@@ -54,8 +60,10 @@ Non-goals:
 * **No server, no account, no e-mail reset.** Everything needed to open a vault
   is in the vault file plus what the user holds. Losing every slot secret loses
   the vault; that is the price of having no third party.
-* **No secret sharing** (Shamir) of the recovery code, and no "trusted contact"
-  recovery. Both could be added later as further slot types.
+* **No secret sharing** (Shamir) of the recovery code in this concept, and no
+  "trusted contact" recovery. Splitting the recovery code into k-of-n paper
+  shares is specified in [recovery-shares.md](recovery-shares.md) as a second
+  form of the code, without a new slot type or a format change.
 * **No public-key cryptography in the vault** (SECURITY.md, *Post-quantum
   cryptography*). WebAuthn uses public keys internally; Hatchlock does not verify
   assertion signatures and stores no public key (7.2, 9.5).
@@ -285,6 +293,9 @@ SK_D       = HKDF-Expand(HKDF-Extract(salt = slot id, IKM = device key),
   desktop which slot is its own. The construction of `SK_D` and the parameter
   encoding of 4.2 are fixed with format 6 (15.7, rule 1), with known-answer
   vectors like the other slots.
+  The concept [device-slot.md](device-slot.md) refines these points (Secure
+  Enclave key agreement, labels, the slot id as the link) without changing the
+  format.
 
 ## 4. Vault format 6
 
@@ -1190,7 +1201,7 @@ In one transaction, after re-entry:
 
 1. New random `DK'` and a new token salt; `RK'` from `DK'`.
 2. The former `DK` goes into the keyring under the former token salt, exactly
-   as the format 4 re-key does today (DESIGN 9.9, `SqliteVault.rekey`): the
+   as the format 4 re-key did (DESIGN 9.20, `SqliteVault.rekey`): the
    former vault tokens become "foreign" tokens whose key is in the keyring, so
    **every password stays readable and identical**. Imported tokens keep their
    keyring keys. Stored passwords are re-sealed under `RK'`.
@@ -1199,10 +1210,17 @@ In one transaction, after re-entry:
    chooses), a new recovery code (always, shown and confirmed before the
    commit), and each passkey the user wants to keep, re-wrapped with a **fresh
    PRF salt** in one ceremony per passkey. Passkeys not touched are dropped.
+   *As built:* passkey slots (phase 3) are not implemented yet, so the re-key removes passkey and
+   device slots and needs the user's consent to do so (`REKEY_REMOVES_SLOTS`).
 4. The state record gets a **rotation list**: every entry whose current
    password was readable with the former `DK`: all generated entries with a
    token under the former salt, all stored entries, and entries with imported
    tokens (their keys were in the keyring under the former `RK`).
+   *As built:* every entry of the vault at the re-key (notes, cards and the trash included). A list
+   of ids does not fit into the state record (one record plaintext, 16 320 bytes, about 400 ids), so
+   the state keeps `rotation = {"since": …, "entries": []}` and an entry is open while it was created
+   before `since` and has no check mark `rotationDone` at or after `since` in its `ext`
+   (vault-format-7.md 12.2, 16).
 5. Manifest generation + 1.
 
 Like the format 4 re-key, this needs no Argon2id run beyond the new master and
@@ -1235,6 +1253,9 @@ site:
   before the re-key; the former `DK` leaves the keyring with the last token that
   needs it (existing `Keyring.retain`). From then on the current file contains
   nothing derived from the former `DK`.
+  *As built:* history items have no date, so the step removes every previous password of the entries
+  from before the re-key, intermediate ones set after it included (by then every site has the new
+  password); it is offered once no writable entry is open and asks for confirmation.
 * Notes are listed too, with a hint: secrets kept in notes (security answers,
   recovery codes of other services, TOTP seeds) are exposed in the same way and
   need to be changed at their source.
@@ -1946,7 +1967,9 @@ L. **localhost** (section 6), its own release after U, **after a second
    nothing; an old copy plus an old slot secret does not open the new file;
    rotation empties the list; "forget" removes the former key from the keyring;
    keyring-full refusal.
-5. **Memory hardening**: `PR_SET_DUMPABLE`, `RLIMIT_CORE` via FFM.
+5. **Memory hardening**: `PR_SET_DUMPABLE`, `RLIMIT_CORE` via FFM. *Implemented* (DESIGN 7.2): the hardened
+   JVM and the relay call them at start and read them back; a failure is one line on standard error and
+   stops nothing; `PT_DENY_ATTACH` on macOS and a Windows Error Reporting exclusion are deliberately not used.
 
 Throughout: every claim in DESIGN.md backed by a test, as today; no change to
 any existing label; the hardened JVM flags unchanged.

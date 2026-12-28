@@ -43,6 +43,15 @@ export const vault = {
   "vault.noResults.tagQuery": "No entries tagged {tag} match “{query}”.",
 
   // filters
+  "vault.sort.label": "Sort by",
+  "vault.sort.nameAsc": "Name A–Z",
+  "vault.sort.nameDesc": "Name Z–A",
+  "vault.sort.createdNewest": "Created: newest first",
+  "vault.sort.createdOldest": "Created: oldest first",
+  "vault.sort.changedNewest": "Changed: newest first",
+  "vault.sort.changedOldest": "Changed: oldest first",
+  "vault.sort.expiringHint": "Expiring: the earliest expiry comes first.",
+
   "vault.filter.nav": "Filter entries",
   "vault.filter.chipName": "{name}, {count}",
   "vault.filter.all": "All",

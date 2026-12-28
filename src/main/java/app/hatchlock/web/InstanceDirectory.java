@@ -42,9 +42,17 @@ final class InstanceDirectory {
 
     /** The instance folder (or one above it) is a link, or owned by someone else. */
     static final class NotPrivateException extends IOException {
+        private final transient Path folder;
+
         NotPrivateException(Path folder) {
             super("The folder " + folder + " is not private (it is a link, it belongs to another user, or others may change it)."
                     + " Hatchlock does not start the browser app; the hatch commands work.");
+            this.folder = folder;
+        }
+
+        /** The folder that is not private. */
+        Path folder() {
+            return folder;
         }
     }
 

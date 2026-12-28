@@ -701,6 +701,22 @@ class Format7VectorsTest {
         t.putObject("change").put("trashed", "2027-02-02T00:00:00.123456789Z").put("updated", "2027-02-02T00:00:00.123456789Z");
         t.put("rewritten", encode(trashed));
         t.set("keptBytes", v.get("keptBytes").deepCopy());
+
+        // ext.sync of docs/sync-1.md (12.3): a writer without sync keeps it unchanged, in its position
+        String sync = "\"sync\":{\"vv\":{\"3f9c01ab\":4,\"a07e55d2\":1},\"base\":[\"9d41c0a77b2e5f13\"],\"rev\":1,"
+                + "\"copy\":{\"of\":\"" + uuid("ext literals") + "\",\"why\":\"edit\"},\"rekey\":\"2026-12-20T08:00:00Z\"}";
+        String withSync = json.replace("\"aFirst\":0.0e-0},\"crit\":[]}", "\"aFirst\":0.0e-0," + sync + "},\"crit\":[]}");
+        EntryV2 synced = decode(uuid("ext literals"), withSync);
+        EntryV2 renamed = new EntryV2(synced.kind(), "Synced renamed", synced.username(), synced.urls(), synced.token(),
+                synced.secret(), synced.history(), synced.notes(), synced.fields(), synced.attachments(), synced.tags(),
+                synced.favorite(), synced.expires(), synced.reprompt(), synced.trashed(), synced.rev() + 1, synced.created(),
+                Instant.parse("2027-02-03T12:00:00Z"), synced.ext(), synced.crit());
+        ObjectNode s = out.addObject().put("what", "an entry with ext.sync (sync-1, 3) renamed by a writer without sync:"
+                + " ext.sync kept byte for byte (its rev now stale, which the sync notices)")
+                .put("id", uuid("ext literals")).put("json", withSync);
+        s.putObject("change").put("title", "Synced renamed").put("updated", "2027-02-03T12:00:00Z");
+        s.put("rewritten", encode(renamed));
+        s.putArray("keptBytes").add("\"aFirst\":0.0e-0," + sync + "}");
     }
 
     private static void writeInvalidEntries(ObjectNode root) {
@@ -932,7 +948,10 @@ class Format7VectorsTest {
         Map<String, String> sealed = new LinkedHashMap<>();
         Object[][] cases = {{uuid("purged"), "{\"deleted\":\"2027-01-08T09:00:00Z\",\"rev\":4,\"ext\":{}}"},
                 {uuid("purged later"), "{\"deleted\":\"2027-03-01T00:00:00.123Z\",\"rev\":9007199254740991,"
-                        + "\"ext\":{\"later\":[1e2,1.50]}}"}};
+                        + "\"ext\":{\"later\":[1e2,1.50]}}"},
+                // ext.sync of docs/sync-1.md (12.3): not part of the manifest vector below
+                {uuid("purged with sync"), "{\"deleted\":\"2027-01-09T09:00:00Z\",\"rev\":5,\"ext\":{\"sync\":{\"vv\":"
+                        + "{\"3f9c01ab\":5},\"base\":[\"9d41c0a77b2e5f13\"],\"rev\":5}}}"}};
         for (Object[] c : cases) {
             String id = (String) c[0];
             byte[] json = Tombstone.parse(((String) c[1]).getBytes(UTF_8)).encode();
@@ -940,7 +959,9 @@ class Format7VectorsTest {
             out.addObject().put("entryId", id).put("json", new String(json, UTF_8))
                     .put("aad", new String(Tombstone.aad(id), US_ASCII)).put("nonce", hex(nonce("tombstone " + id)))
                     .put("record", hex(record));
-            sealed.put(id, hex(record));
+            if (!id.equals(uuid("purged with sync"))) {
+                sealed.put(id, hex(record));
+            }
         }
         ArrayNode invalid = root.putArray("tombstonesInvalid");
         String[][] bad = {{"crit (tombstones have none)", "{\"deleted\":\"2027-01-08T09:00:00Z\",\"rev\":4,\"ext\":{},\"crit\":[]}"},
@@ -1228,6 +1249,16 @@ class Format7VectorsTest {
 
     // ---- state records
 
+    /** A state record with the key sync of docs/sync-1.md, section 8, in its canonical form. */
+    static final String SYNC_STATE = "{\"sync\":{\"vault\":\"" + "0123456789abcdef".repeat(4) + "\",\"epoch\":{\"chain\":"
+            + "[\"5be0aa11bb22cc33\",\"c3a9dd44ee55ff66\"],\"since\":\"2026-12-10T07:00:00Z\"},\"devices\":{\"3f9c01ab\":"
+            + "{\"label\":\"MacBook\",\"labelAt\":\"2026-12-14T09:00:00Z\",\"added\":\"2026-12-14T09:00:00Z\"},"
+            + "\"77c0de11\":{\"removed\":\"2026-12-15T08:00:00Z\"}},\"slots\":[\"00112233445566778899aabbccddeef0\"],"
+            + "\"removedSlots\":[\"00112233445566778899aabbccddeeff\"],\"lww\":{\"cardNumberHint\":{\"n\":7,"
+            + "\"dev\":\"3f9c01ab\",\"v\":\"0011223344556677\",\"at\":\"2026-12-14T10:00:00Z\"}},\"merge\":{},"
+            + "\"forgot\":null,\"pub\":{\"dev\":\"3f9c01ab\",\"epoch\":\"c3a9dd44ee55ff66\",\"seq\":118,"
+            + "\"at\":\"2026-12-14T10:05:00Z\",\"seen\":{\"a07e55d2\":{\"seq\":51,\"ident\":\"8899aabbccddeeff\"}}}}}";
+
     private static void writeStates(ObjectNode root) {
         ArrayNode out = root.putArray("states");
         String one = "{\"formatUpdates\":[{\"from\":6,\"to\":7,\"at\":\"2027-01-08T09:00:00Z\"}]}";
@@ -1251,6 +1282,10 @@ class Format7VectorsTest {
                         List.of("zFuture", "aLater"),
                         List.of("\"zFuture\":{\"a\":1e2,\"b\":1.50,\"c\":[123456789012345678901234567890,-0.0E+00]}",
                                 "\"size\":1.0e3", "\"aLater\":[1e2]", "\"migratedFrom\":5")},
+                {"the state key sync of docs/sync-1.md (8) is kept byte for byte by a writer without sync (the card number"
+                        + " hint set, appended)", SYNC_STATE,
+                        F.objectNode().put("op", "cardNumberHint").put("value", false).put("at", "2027-02-01T00:00:00Z"),
+                        List.of("sync"), List.of(SYNC_STATE.substring(1, SYNC_STATE.length() - 1))},
         };
         for (Object[] c : cases) {
             ObjectNode v = out.addObject().put("what", (String) c[0]).put("json", (String) c[1]);

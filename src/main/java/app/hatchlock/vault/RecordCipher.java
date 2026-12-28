@@ -99,7 +99,32 @@ final class RecordCipher {
         return seal(key, aad, plaintext, 0, plaintext.length, nonce);
     }
 
+    /**
+     * Seals {@code length} bytes of {@code plaintext} from {@code offset} into {@code record}, which must have exactly
+     * {@code OVERHEAD + length} bytes: a re-key re-seals thousands of chunks of the same size into one reused array
+     * instead of a new one each (under the Epsilon GC every array stays).
+     */
+    static void sealInto(Secret key, byte[] aad, byte[] plaintext, int offset, int length, SecureRandom random,
+                         byte[] record) {
+        if (record.length != OVERHEAD + length) {
+            throw new IllegalArgumentException("The record array must have " + (OVERHEAD + length) + " bytes");
+        }
+        byte[] nonce = new byte[NONCE_LENGTH];
+        random.nextBytes(nonce);
+        seal(key, aad, plaintext, offset, length, nonce, record);
+    }
+
     private static byte[] seal(Secret key, byte[] aad, byte[] plaintext, int offset, int length, byte[] nonce) {
+        java.util.Objects.checkFromIndexSize(offset, length, plaintext.length);
+        if (length > MAX_PLAINTEXT_LENGTH) {
+            throw new IllegalArgumentException("Record too large: " + length + " bytes, at most "
+                    + MAX_PLAINTEXT_LENGTH + " allowed");
+        }
+        return seal(key, aad, plaintext, offset, length, nonce, new byte[OVERHEAD + length]);
+    }
+
+    private static byte[] seal(Secret key, byte[] aad, byte[] plaintext, int offset, int length, byte[] nonce,
+                               byte[] record) {
         checkAad(aad);
         java.util.Objects.checkFromIndexSize(offset, length, plaintext.length);
         if (length > MAX_PLAINTEXT_LENGTH) {
@@ -109,7 +134,6 @@ final class RecordCipher {
         if (nonce.length != NONCE_LENGTH) {
             throw new IllegalArgumentException("Nonce must have " + NONCE_LENGTH + " bytes");
         }
-        byte[] record = new byte[OVERHEAD + length];
         record[0] = VERSION;
         System.arraycopy(nonce, 0, record, 1, NONCE_LENGTH);
         int ciphertextOffset = 1 + NONCE_LENGTH;
