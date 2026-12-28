@@ -333,7 +333,7 @@ export function App() {
     if (services === null) return <LoadingScreen />;
     return (
       <AppContext.Provider value={services}>
-        {screen.kind === "create" ? <CreateVault onCreated={() => void refresh()} /> : null}
+        {screen.kind === "create" ? <CreateVault key={info?.vault.name} onCreated={() => void refresh()} /> : null}
         {screen.kind === "locked" ? (
           <Unlock
             notice={screen.notice}

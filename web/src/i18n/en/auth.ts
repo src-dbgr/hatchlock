@@ -34,6 +34,7 @@ export const auth = {
   "auth.keyFile.copied": "Key text copied. The clipboard clears in 20 s.",
   "auth.keyFile.copyFailed": "Could not copy to the clipboard.",
   "auth.keyFile.saving": "Your browser is saving {fileName}. Store it on a USB stick and keep a backup – for example this key text on paper.",
+  "auth.keyFile.kept": "You already saved this key file as {fileName}. It stays the one for this vault.",
   "auth.keyFile.keyText": "Key text",
   "auth.keyFile.downloadAgain": "Download again",
   "auth.keyFile.saved": "I have saved the key file",
