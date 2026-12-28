@@ -299,8 +299,44 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized SlotInfo removeDeviceSlot(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
-        return current.removeDeviceSlot(reEntry, id);
+    public synchronized SlotInfo removeSlot(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
+        return current.removeSlot(reEntry, id);
+    }
+
+    @Override
+    public synchronized void unlockWithPasskey(ReEntry.Passkey passkey) {
+        current.unlockWithPasskey(passkey);
+    }
+
+    @Override
+    public synchronized List<PasskeyCredential> passkeys() {
+        return current.passkeys();
+    }
+
+    @Override
+    public synchronized PasskeyOffer offerPasskey(ReEntry reEntry, String label)
+            throws WrongMasterException, WrongKeyFileException {
+        return current.offerPasskey(reEntry, label);
+    }
+
+    @Override
+    public synchronized SlotInfo commitPasskey(ReEntry.Passkey created, List<String> transports) {
+        return current.commitPasskey(created, transports);
+    }
+
+    @Override
+    public synchronized SlotInfo testPasskey(ReEntry.Passkey passkey) {
+        return current.testPasskey(passkey);
+    }
+
+    @Override
+    public synchronized void removeMaster(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        current.removeMaster(reEntry);
+    }
+
+    @Override
+    public synchronized void finishRecoveryWithoutMaster(RecoveryConfirmation confirmation) {
+        current.finishRecoveryWithoutMaster(confirmation);
     }
 
     @Override

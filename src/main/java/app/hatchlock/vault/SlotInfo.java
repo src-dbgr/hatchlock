@@ -29,7 +29,8 @@ import java.util.Optional;
  * @param modelUnknown        device slots: {@code model} is present but not a string
  * @param construction        device slots: {@code se-hybrid-1}; null if absent or another value
  * @param constructionUnknown device slots: {@code construction} is present but not a value this version knows
- * @param removable           whether {@link VaultService#removeDeviceSlot} may remove it: device slots of version 1 only
+ * @param removable           whether {@link VaultService#removeSlot} may remove it: passkeys and device slots of
+ *                            version 1; whether the slot policy allows it is checked then
  */
 public record SlotInfo(String id, int kindCode, String kind, boolean newer, String label, Instant created,
                        String platform, String protection, boolean protectionUnknown, String model, boolean modelUnknown,
@@ -62,7 +63,7 @@ public record SlotInfo(String id, int kindCode, String kind, boolean newer, Stri
         String kind = known.map(SlotKind::label).orElse(UNKNOWN);
         if (known.orElse(null) != SlotKind.DEVICE) {
             return new SlotInfo(slot.idHex(), slot.kind(), kind, newer, label, created, null, null, false, null, false, null,
-                    false, false);
+                    false, !newer && known.orElse(null) == SlotKind.PASSKEY);
         }
         String platform = params.map(p -> ((SlotParams.Device) p).platform() == SlotParams.Device.MACOS ? "macOS" : "iOS")
                 .orElse(null);

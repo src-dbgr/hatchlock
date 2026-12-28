@@ -180,12 +180,12 @@ class DeviceSlotsTest {
             long generation = vault.generationForTest();
             try (Secret wrong = Secret.fromPassphrase("not the master passphrase".toCharArray())) {
                 assertThrows(WrongMasterException.class,
-                        () -> vault.removeDeviceSlot(new ReEntry.Master(wrong, null), DeviceSlotFixture.ODD));
+                        () -> vault.removeSlot(new ReEntry.Master(wrong, null), DeviceSlotFixture.ODD));
             }
             assertEquals(generation, vault.generationForTest(), "a wrong re-entry changes nothing");
             SlotInfo removed;
             try (Secret master = master()) {
-                removed = vault.removeDeviceSlot(new ReEntry.Master(master, null), DeviceSlotFixture.ODD.toUpperCase());
+                removed = vault.removeSlot(new ReEntry.Master(master, null), DeviceSlotFixture.ODD.toUpperCase());
             }
             assertEquals(DeviceSlotFixture.ODD, removed.id());
             assertEquals(generation + 1, vault.generationForTest(), "one transaction");
@@ -196,7 +196,7 @@ class DeviceSlotsTest {
             assertEquals(2, vault.slots().devices());
             try (Secret master = master()) {
                 RefusedException again = assertThrows(RefusedException.class,
-                        () -> vault.removeDeviceSlot(new ReEntry.Master(master, null), DeviceSlotFixture.ODD));
+                        () -> vault.removeSlot(new ReEntry.Master(master, null), DeviceSlotFixture.ODD));
                 assertEquals(Code.SLOT_NOT_FOUND, again.code());
             }
         }
@@ -212,22 +212,16 @@ class DeviceSlotsTest {
     }
 
     @Test
-    void masterRecoveryPasskeysAndNewerSlotsAreNeverRemoved() throws Exception {
+    void masterRecoveryAndNewerSlotsAreNeverRemoved() throws Exception {
         Path file = fixture();
-        Random random = new Random(4);
-        byte[] salt = new byte[32];
-        random.nextBytes(salt);
         try (SqliteVault vault = unlocked(file)) {
-            vault.changeSlotsForTest(List.of(), List.of(
-                    vault.slotForTest(SlotKind.PASSKEY, new SlotParams.Passkey(java.util.Arrays.copyOf(salt, 16), salt).encode())));
-            String passkey = vault.slotList().stream().filter(s -> s.kind().equals("passkey")).findFirst().orElseThrow().id();
             String masterId = vault.slotList().get(0).id();
             String recoveryId = vault.slotList().stream().filter(s -> s.kind().equals("recovery")).findFirst().orElseThrow().id();
             long generation = vault.generationForTest();
-            for (Map.Entry<String, String> refused : Map.of(masterId, "master", recoveryId, "recovery", passkey, "passkey").entrySet()) {
+            for (Map.Entry<String, String> refused : Map.of(masterId, "master", recoveryId, "recovery").entrySet()) {
                 try (Secret master = master()) {
                     RefusedException e = assertThrows(RefusedException.class,
-                            () -> vault.removeDeviceSlot(new ReEntry.Master(master, null), refused.getKey()));
+                            () -> vault.removeSlot(new ReEntry.Master(master, null), refused.getKey()));
                     assertEquals(Code.SLOT_NOT_REMOVABLE, e.code());
                     assertEquals(refused.getValue(), e.data().get("kind"));
                 }
@@ -262,11 +256,11 @@ class DeviceSlotsTest {
                 long generationNewer = vault.generationForTest();
                 try (Secret master = master()) {
                     RefusedException e = assertThrows(RefusedException.class,
-                            () -> vault.removeDeviceSlot(new ReEntry.Master(master, null), HexFormat.of().formatHex(id)));
+                            () -> vault.removeSlot(new ReEntry.Master(master, null), HexFormat.of().formatHex(id)));
                     assertEquals(Code.SLOT_NOT_REMOVABLE, e.code());
                     assertEquals("newer", e.data().get("kind"));
                     assertThrows(VaultReadOnlyException.class,
-                            () -> vault.removeDeviceSlot(new ReEntry.Master(master, null), DeviceSlotFixture.PASSCODE),
+                            () -> vault.removeSlot(new ReEntry.Master(master, null), DeviceSlotFixture.PASSCODE),
                             "a read-only vault is not written, not even to remove a device");
                 }
                 assertEquals(generationNewer, vault.generationForTest());
@@ -281,7 +275,7 @@ class DeviceSlotsTest {
         try (SqliteVault vault = new SqliteVault(file, kdf, new SecureRandom())) {
             assertThrows(RefusedException.class, vault::slotList);
             try (Secret master = master()) {
-                assertThrows(RefusedException.class, () -> vault.removeDeviceSlot(new ReEntry.Master(master, null),
+                assertThrows(RefusedException.class, () -> vault.removeSlot(new ReEntry.Master(master, null),
                         DeviceSlotFixture.PASSCODE));
             }
         }

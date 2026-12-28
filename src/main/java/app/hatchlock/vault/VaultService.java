@@ -14,7 +14,7 @@ import java.util.UUID;
 
 /**
  * The password vault: encrypted entries (site, username, notes, password) in a local
- * database, unlocked with the master passphrase (the master slot of vault format 7).
+ * database, unlocked with the master passphrase or a passkey (the slots of vault format 7).
  * <p>
  * A vault can be open <b>read-only</b> ({@link #readOnly()}): a copy under {@code backups/} or
  * {@code .trash/}, a read-only medium, or a slot only a newer version understands. Then every writing operation throws
@@ -192,6 +192,80 @@ public interface VaultService {
     }
 
     /**
+     * Unlocks the vault with a passkey (concept unlock-and-recovery 3.2): its PRF output opens the slot of its
+     * credential; no Argon2id run. Afterwards the vault is unlocked exactly as with the master.
+     *
+     * @throws WrongPasskeyException if the output opens no slot of this credential
+     */
+    default void unlockWithPasskey(ReEntry.Passkey passkey) {
+        throw new WrongPasskeyException();
+    }
+
+    /** The passkeys of the vault for a WebAuthn ceremony; before the unlock as read from the file, not verified. */
+    default List<PasskeyCredential> passkeys() {
+        return List.of();
+    }
+
+    /** Longest name of a passkey, in UTF-16 code units (like the label of a device slot). */
+    int MAX_PASSKEY_LABEL = 64;
+
+    /**
+     * The first step of adding a passkey: checks the re-entry, the name and that there is room, and makes the PRF
+     * salt of the new slot. Writes nothing. The offer is good for one {@link #commitPasskey} and is discarded by
+     * the next offer and by a lock.
+     *
+     * @throws SlotPolicyException if the vault has as many passkeys as it may have
+     */
+    default PasskeyOffer offerPasskey(ReEntry reEntry, String label) throws WrongMasterException, WrongKeyFileException {
+        throw new UnsupportedOperationException("This vault has no passkeys");
+    }
+
+    /**
+     * Writes the slot of the offered passkey: the data key wrapped under the key of its PRF output, which came
+     * from an assertion with the offered salt (never from the creation, concept 7.2).
+     *
+     * @param transports the WebAuthn transports the browser named, kept in the encrypted meta record
+     * @throws app.hatchlock.message.RefusedException {@code PASSKEY_EXPIRED} without an offer, {@code PASSKEY_EXISTS}
+     *                                                if the vault has a slot of this credential
+     */
+    default SlotInfo commitPasskey(ReEntry.Passkey created, List<String> transports) {
+        throw new UnsupportedOperationException("This vault has no passkeys");
+    }
+
+    /**
+     * Whether a passkey still opens its slot; changes nothing. Also possible in the state
+     * {@link State#RECOVERING}, where a passed test allows {@link #finishRecoveryWithoutMaster}.
+     *
+     * @return the slot it opened
+     * @throws WrongPasskeyException if it opens none
+     */
+    default SlotInfo testPasskey(ReEntry.Passkey passkey) {
+        throw new WrongPasskeyException();
+    }
+
+    /**
+     * Removes the master slot: from then on passkeys and the recovery code open the vault. The re-entry must be a
+     * passkey, so that a vault never depends on passkeys of which none works here.
+     *
+     * @throws SlotPolicyException if the vault has no passkey
+     * @throws app.hatchlock.message.RefusedException {@code PASSKEY_PROOF_REQUIRED} for a re-entry with the master
+     * @throws NoMasterException   if there is no master slot
+     */
+    default void removeMaster(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        throw new UnsupportedOperationException("This vault has no passkeys");
+    }
+
+    /**
+     * Ends the recover flow without a master (concept 13.5): possible after {@link #testPasskey} succeeded in this
+     * flow. One transaction writes the new recovery slot and removes the old one and the master slot, if any.
+     *
+     * @throws app.hatchlock.message.RefusedException {@code PASSKEY_PROOF_REQUIRED} without a passed test
+     */
+    default void finishRecoveryWithoutMaster(RecoveryConfirmation confirmation) {
+        throw new UnsupportedOperationException("This vault has no passkeys");
+    }
+
+    /**
      * Writes a new master slot (concept 3.1): a new master passphrase, or the same one, with or
      * without a key file. Every change of the master or of the key file goes through here: turning
      * the key file on, replacing it or removing it needs the master typed, as the vault keeps
@@ -201,8 +275,8 @@ public interface VaultService {
      * re-encrypted and no password changes. The caller confirms the new master (entered twice,
      * minimum length).
      *
-     * @param reEntry    proof for this sensitive operation (the current master and, if the vault has
-     *                   one, its key file)
+     * @param reEntry    proof for this sensitive operation: the current master and, if the vault has one, its
+     *                   key file; or a passkey, also for a forgotten master or a vault without one
      * @param newMaster  the master passphrase of the new slot
      * @param newKeyFile the key file of the new slot; null for none (removes it from a vault that has one)
      * @throws SameMasterException      if nothing would change: the new master is the re-entry's (NFC, UTF-8)
@@ -210,7 +284,7 @@ public interface VaultService {
      * @throws WrongMasterException     if the re-entry does not open the master slot
      * @throws KeyFileRequiredException if the vault needs a key file and the re-entry has none
      * @throws WrongKeyFileException    if the re-entry's key file does not belong to this vault
-     * @throws NoMasterException        if the vault has no master slot (a passkey re-entry sets one; later)
+     * @throws NoMasterException        if the re-entry is a master and the vault has no master slot
      * @throws VaultReadOnlyException   if the vault is read-only
      */
     void setMaster(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile)
@@ -245,11 +319,12 @@ public interface VaultService {
     }
 
     /**
-     * Removes one device slot (kind 4, parameters of version 1) after a lost or stolen device, in one transaction
-     * with the slot policy checked (docs/concepts/device-slot.md, sections 7 and 10). Master and recovery slots have
-     * their own flows, passkeys are not removed by this version, and a slot of a newer version is never dropped:
-     * each is refused ({@code SLOT_NOT_REMOVABLE}). The device can no longer open the vault from now on; copies made
-     * before still open with it, which a re-key answers.
+     * Removes one passkey or device slot (parameters of version 1), e.g. of a lost or stolen device, in one
+     * transaction with the slot policy checked (docs/concepts/device-slot.md, sections 7 and 10). Master and recovery
+     * slots have their own flows, and a slot of a newer version is never dropped: each is refused ({@code
+     * SLOT_NOT_REMOVABLE}). The last passkey of a vault without a master cannot be removed, and there the re-entry
+     * must be a passkey that stays ({@code PASSKEY_PROOF_REQUIRED}). The device can no longer open the vault from now
+     * on; copies made before still open with it, which a re-key answers.
      *
      * @param reEntry proof for this change of the slot set (concept unlock-and-recovery 5.3)
      * @param id      the slot id, 32 hex digits
@@ -258,8 +333,8 @@ public interface VaultService {
      * @throws WrongMasterException   if the re-entry does not open the master slot
      * @throws VaultReadOnlyException if the vault is read-only
      */
-    default SlotInfo removeDeviceSlot(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
-        throw new UnsupportedOperationException("This vault has no device slots");
+    default SlotInfo removeSlot(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
+        throw new UnsupportedOperationException("This vault has no slots to remove");
     }
 
     /**
@@ -338,6 +413,7 @@ public interface VaultService {
      * with the re-prompt flag for {@link #REPROMPT_WINDOW} ({@link #repromptOpenUntil}).
      *
      * @throws WrongMasterException     if it does not open the master slot to this vault's data key
+     * @throws WrongPasskeyException    if it is a passkey that opens no slot to this vault's data key
      * @throws KeyFileRequiredException if the vault needs a key file and the re-entry has none
      * @throws WrongKeyFileException    if the key file does not belong to this vault
      */
@@ -424,6 +500,9 @@ public interface VaultService {
      * file the re-entry needs it as well), and stored in the vault's encrypted keyring; the
      * master is not kept. If the vault already has the key, {@code master} is not used and may
      * be null.
+     *
+     * On a vault without a master slot there is nothing to compare the passphrase with: the client asks for it
+     * twice.
      *
      * @throws WrongMasterException    if the master does not open the vault's master slot
      * @throws MasterRequiredException if the key is needed and {@code master} is null

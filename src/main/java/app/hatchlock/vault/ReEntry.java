@@ -13,7 +13,8 @@ import java.util.Objects;
  * ({@link VaultService#repromptOpenUntil}), which grants nothing beyond showing their values.
  * The vault re-derives the slot key, opens the slot and compares the data key it yields with
  * the one it holds, in constant time. The recovery code and device slots are never a re-entry.
- * This version knows one kind, {@link Master}; passkeys follow with the passkey slots.
+ * The user chooses the kind ({@link Master} or {@link Passkey}) among those the vault has; both have
+ * equal authority.
  * <p>
  * The caller keeps ownership of the secrets and closes them.
  */
@@ -26,6 +27,23 @@ public sealed interface ReEntry {
     record Master(Secret passphrase, KeyFile keyFile) implements ReEntry {
         public Master {
             Objects.requireNonNull(passphrase, "passphrase");
+        }
+    }
+
+    /**
+     * A passkey: the credential that answered and the output of its WebAuthn PRF extension for the salt of its
+     * slot (32 bytes). The output is the secret; like a master passphrase it opens the slot whenever it is
+     * presented. The web layer has checked the assertion around it before ({@code PasskeyAssertion}).
+     */
+    record Passkey(byte[] credentialId, Secret prfOutput) implements ReEntry {
+        public Passkey {
+            Objects.requireNonNull(prfOutput, "prfOutput");
+            credentialId = credentialId.clone();
+        }
+
+        @Override
+        public byte[] credentialId() {
+            return credentialId.clone();
         }
     }
 }

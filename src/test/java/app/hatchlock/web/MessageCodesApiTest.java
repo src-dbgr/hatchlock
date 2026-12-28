@@ -179,7 +179,8 @@ class MessageCodesApiTest {
         JsonNode shortOne = error(raw("/api/export/age", frame(M, "", MASTER, "short")), 400, Code.EXPORT_PASSPHRASE_TOO_SHORT);
         assertTrue(shortOne.path("min").asInt() > 5);
         error(raw("/api/export/json", frame(M, "", MASTER + "x")), 401, Code.WRONG_MASTER);
-        error(raw("/api/export/json", frame("\u0002", "", MASTER)), 400, Code.MASTER_RE_ENTRY_ONLY);
+        error(raw("/api/export/json", frame("\u0002", "", MASTER)), 400, Code.MALFORMED_REQUEST); // no assertion
+        error(raw("/api/export/json", frame("\u0003", "", MASTER)), 400, Code.MALFORMED_REQUEST); // no such kind
         JsonNode master = error(raw("/api/export/json", frame(M, "", "")), 400, Code.VALUE_REQUIRED);
         assertEquals("master", master.path("what").asText());
     }

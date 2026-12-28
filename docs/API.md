@@ -207,7 +207,10 @@ nothing; the previous code stays valid).
 `VAULT_READ_ONLY`: the vault is open read-only (see `readOnly` in `GET /api/state`); every
 operation that writes it answers this, with the reason in `error`. Nothing was written.
 `SLOT_POLICY`: a change would leave a set of key slots the design does not allow.
-`NO_MASTER`: the vault has no master slot (it is opened with a passkey, from a later version on).
+`NO_MASTER`: the vault has no master slot (it is opened with a passkey).
+Passkeys (see "Passkeys" below): `WRONG_PASSKEY` (401: the PRF output opens no slot of the vault),
+`PASSKEY_CHECK_FAILED`, `PASSKEY_NO_PRF`, `PASSKEY_NAME_INVALID` (400), `NO_PASSKEY`, `PASSKEY_EXISTS`,
+`PASSKEY_EXPIRED`, `PASSKEY_PROOF_REQUIRED` (409).
 Import of an encrypted export (`POST /api/import/encrypted`, alias `/api/import/age`):
 `WRONG_EXPORT_PASSPHRASE` (401, also for a password-protected Bitwarden export), `NOT_AN_AGE_FILE`,
 `AGE_UNSUPPORTED`, `AGE_WORK_FACTOR_TOO_HIGH`, `AGE_DAMAGED`, `AGE_TOO_LARGE` (400); see there.
@@ -306,7 +309,7 @@ below are all the server sends (a test checks this list against the server and t
 | `LOGIN_NEEDS_PASSWORD` | 400 |  | a login is created with its password |
 | `MALFORMED_REQUEST` | 400 |  | a body, frame or query the API does not define (the web app never sends one) |
 | `MASTER_REQUIRED` | 400 |  | a token made outside this vault needs the master (`POST /api/entries/import`) |
-| `MASTER_RE_ENTRY_ONLY` | 400 |  | a re-entry of a kind this version does not take |
+| `MASTER_RE_ENTRY_ONLY` | 400 |  | a re-entry with a passkey where the master passphrase itself is needed (`POST /api/entries/import-with-master`) |
 | `MASTER_TOO_SHORT` | 400 | `min` | a new master passphrase is too short |
 | `MEMORY_LOW` | 409 |  | the heap check refused moving a file (see "Attachments", import, the complete export with attachments) |
 | `METHOD_NOT_ALLOWED` | 405 |  | method not allowed for this path |
@@ -325,6 +328,7 @@ below are all the server sends (a test checks this list against the server and t
 | `NO_KEY_FILE_GIVEN` | 400 |  | key file choice 2 without `--keyfile` at start |
 | `NO_KEY_FOR_TOKEN` | 409 |  | the vault has no key for the token |
 | `NO_MASTER` | 409 |  | the vault has no master slot |
+| `NO_PASSKEY` | 409 |  | `POST /api/passkey/options` for a vault without passkeys |
 | `NO_PASSWORD` | 409 |  | the entry has no password |
 | `NO_RECOVERY_CODE` | 409 |  | the vault has no recovery code yet |
 | `NO_ROTATION` | 409 |  | `GET /api/rotation`, a check-off or the forget step without an open rotation list (no re-key, or its list was closed) |
@@ -353,6 +357,12 @@ below are all the server sends (a test checks this list against the server and t
 | `OTP_PERIOD` | 400 | `min`, `max` | a period out of range |
 | `OTP_TOO_LONG` | 400 | `max` (bytes) | the URI is too long |
 | `OTP_VENDOR` | 400 |  | a vendor-specific code (the `encoder` parameter, e.g. Steam) |
+| `PASSKEY_CHECK_FAILED` | 400 | `what`: `malformed` · `challenge` · `type` · `origin` · `crossOrigin` · `rpId` · `userPresence` · `userVerification` | the answer of a passkey failed a check of "Passkey assertion"; nothing changed |
+| `PASSKEY_EXISTS` | 409 |  | the vault has a slot of this credential already |
+| `PASSKEY_EXPIRED` | 409 |  | `POST /api/slots/passkey` without an offer of this unlock |
+| `PASSKEY_NAME_INVALID` | 400 | `max` | the name of a passkey is too long or has invisible characters |
+| `PASSKEY_NO_PRF` | 400 |  | no PRF output of 32 bytes: the passkey provider does not support unlocking |
+| `PASSKEY_PROOF_REQUIRED` | 409 |  | the vault would have no master passphrase: confirm with a passkey that stays |
 | `PASSPHRASE_BREACHED` | 400 | `count` | a new master or export passphrase is in the Pwned Passwords file the request names (`X-Breach-File`, see "Leak check of a new passphrase"); nothing changed |
 | `PASSWORD_EMPTY` | 400 |  | an empty password |
 | `PASSWORD_INVALID_CHARACTER` | 400 |  | a password with an invalid character |
@@ -414,6 +424,7 @@ below are all the server sends (a test checks this list against the server and t
 | `WRONG_EXPORT_PASSPHRASE` | 401 |  | the passphrase does not open the file (also a password-protected Bitwarden export) |
 | `WRONG_KEY_FILE` | 401 |  | wrong key file |
 | `WRONG_MASTER` | 401 |  | wrong master passphrase |
+| `WRONG_PASSKEY` | 401 |  | the PRF output of the passkey opens no slot of the vault |
 | `WRONG_RECOVERY_CODE` | 401 |  | the code does not open the vault |
 | `ZIP_INVALID` | 400 | `problem`: `damaged` · `zip64` · `split` · `encrypted` · `method` · `tooManyFiles` (`max`) · `twice` · `path` (a name that is absolute or has a `..` part) | a ZIP archive this app cannot read |
 
@@ -598,23 +609,50 @@ its older 2-byte prefix for the key file.
 
 ### Re-entry
 
-Sensitive operations (exports, a change of the master or of the key file, the removal of a
-device slot, the import of a token that needs the master) carry a **re-entry**: proof, in the request itself, that whoever
+Sensitive operations (exports, a change of the master or of the key file, adding or removing a passkey, the removal
+of a device slot, a new recovery code, a re-key, the import of a token that needs the master) carry a **re-entry**: proof, in the request itself, that whoever
 asks holds a slot secret of the vault. There is no "re-authenticated for a while" state, with
 one exception that grants nothing but showing values: every successful re-entry opens the
 entries with `reprompt` for two minutes (`POST /api/reprompt`). A
-re-entry is a group of frame fields: first its kind, exactly one byte, then the kind's fields.
+re-entry is always three frame fields: first its kind, exactly one byte, then the two fields of the kind. The
+user chooses between the kinds the vault has; both have equal authority.
 
 | Kind | Fields after the kind byte |
 |---|---|
 | `0x01` master | (2) key file text, empty if the vault has none or the app was started with `--keyfile` (then that one is used); (3) the master passphrase |
+| `0x02` passkey | (2) and (3) a passkey assertion (below) |
 
-The server derives the master slot's key (one Argon2id run, about 1.5 s), opens the slot and
+For the master the server derives the slot's key (one Argon2id run, about 1.5 s), opens the slot and
 compares its data key with the one it holds, in constant time: `401 WRONG_MASTER`,
-`401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`. Another kind byte is a `400` (passkeys, kind
-`0x02`, follow in a later version with their own fields, so the number of fields of a frame
-depends on the kind). The recovery code is never a re-entry: there is no kind for it, and a
+`401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`, `409 NO_MASTER` on a vault without a master. For a passkey it
+checks the assertion, opens the credential's slot with the PRF output (no Argon2id run) and compares the same
+way: `401 WRONG_PASSKEY`, `400 PASSKEY_CHECK_FAILED`, `400 PASSKEY_NO_PRF`. Where an endpoint below lists the
+errors of a re-entry with the master, those of a passkey apply as well. Another kind byte is a `400`.
+The recovery code is never a re-entry: there is no kind for it, and a
 recovery code typed where the master is expected is just a wrong master.
+
+### Passkey assertion
+
+What the browser answers to `navigator.credentials.get()` with the options of `POST /api/passkey/options` (or, for a
+new passkey, of `POST /api/slots/passkey/options`), as two frame fields:
+
+1. a secret frame of its own with three fields: the credential id (`rawId`), `authenticatorData` and
+   `clientDataJSON`, each as raw bytes;
+2. the PRF output (`getClientExtensionResults().prf.results.first`), 32 raw bytes: the secret.
+
+The server checks (`400 PASSKEY_CHECK_FAILED`, `what` says which check):
+
+- `clientDataJSON`: `challenge` is one this server issued for this purpose, not used before and not older than five
+  minutes (it is used up by any answer that brings it); `type` is `webauthn.get`; `origin` is exactly the app's
+  own, `http://localhost:<port>`; `crossOrigin` is absent or `false` and there is no `topOrigin`;
+- `authenticatorData`: at least 37 bytes; `rpIdHash` is SHA-256 of `localhost`; the flags UP (user present) and UV
+  (**user verified**: fingerprint, face or PIN) are set.
+
+The signature is neither sent nor verified, and the server knows no public key: the proof of possession is that the
+PRF output opens the slot (concept [unlock-and-recovery](concepts/unlock-and-recovery.md), 7.2). The checks catch a
+browser, password manager or authenticator that does not keep the rules. They do not stop someone who has the PRF
+output already; it is a secret like a master passphrase. The frontend copies it straight into the frame,
+overwrites its copies after sending and never makes a string of it.
 
 ### Leak check of a new passphrase
 
@@ -712,6 +750,7 @@ Older versions (instance file `proto=1`) listen on `127.0.0.1` only, accept
   `confirmations` and `browserAccess` only while unlocked (empty or `null` otherwise).
 - `RECOVERING`: the recovery code opened the restricted recover flow (`POST /api/recover/start`).
   Every endpoint answers `423 RECOVERING` except `GET /api/state`, `POST /api/recover/finish`,
+  `POST /api/passkey/options`, `POST /api/slots/passkey/test`,
   `POST /api/lock` (cancels: nothing was written), `POST /api/quit`, `POST /api/ping` and `POST
   /api/passphrase`. The idle lock and the lock on wake cancel it as well (as they lock every
   state that holds keys or an offered code); the frontend sends the keep-alive ping on user
@@ -757,7 +796,7 @@ Older versions (instance file `proto=1`) listen on `127.0.0.1` only, accept
 - `slots`: which ways in the vault has (before the unlock as read from the file, not yet
   verified): a master slot, whether it needs a key file, the numbers of passkey and device
   slots, a recovery slot, and slots of a kind only a newer version knows. This version
-  unlocks with the master only; the recovery slot opens the recover flow ("Forgot your master
+  unlocks with the master or a passkey; the recovery slot opens the recover flow ("Forgot your master
   passphrase?", shown only when `recovery` is true and the vault is not read-only); each slot with its label: `GET /api/slots`.
 - `TOO_NEW`: the open vault was created or updated by a newer Hatchlock (its
   format is higher than this version reads; DESIGN.md 9.11). Nothing was
@@ -852,6 +891,9 @@ text, (3) the new master passphrase – then (4) and (5) the two groups of the n
 transaction removes the old master and recovery slots and writes the new ones; then the vault is
 `UNLOCKED`. No password changes. On a key-file vault the frontend keeps the key file (the user
 chooses it) unless the user explicitly removes it.
+**Without a master:** choice `0x03` with (2) and (3) empty leaves the vault without a master passphrase, opened by
+its passkeys. Only after a passkey of the vault passed `POST /api/slots/passkey/test` in this flow
+(`409 PASSKEY_PROOF_REQUIRED` otherwise), so that nobody ends up with passkeys that do not work.
 → `204` · `400` too short / `PASSPHRASE_BREACHED` ("Leak check of a new passphrase") /
 `RECOVERY_CODE_CONFIRMATION` (nothing written, still `RECOVERING`) ·
 `409 RECOVERY_CODE_EXPIRED`. Cancelling is `POST /api/lock`: nothing changed, the old code and
@@ -861,7 +903,7 @@ master still work.
 
 The ways to unlock the vault (docs/vault-format-7.md, section 4): the master passphrase, the recovery code,
 passkeys, and device slots of the native apps (Touch ID or Face ID, docs/concepts/device-slot.md). This version
-lists them all and removes device slots; it never creates or opens one.
+lists them all, adds and removes passkeys and removes device slots; it never creates or opens a device slot.
 
 #### `GET /api/slots` → `200 [Slot, …]`
 Vault must be unlocked (`423` when locked); no re-entry, it shows no secret. Sorted: master, passkeys, recovery,
@@ -886,23 +928,83 @@ devices, slots of kinds only a newer version knows; within a kind the oldest fir
   UTF-16 code units shown; null if absent or not a string, `modelUnknown` true for the latter); `construction`
   (`se-hybrid-1`, otherwise null; `constructionUnknown` true when present with another value or type). The native
   app wrote these values under the vault's record key: they are informational, as true as that app was genuine.
-- `removable`: a device slot this version can remove (`POST /api/slots/remove`).
+- `removable`: a passkey or device slot of this version (`POST /api/slots/remove`; whether the vault can do without
+  the passkey is checked there).
 
-#### `POST /api/slots/remove` – remove a device slot
-For a lost, stolen or unused device. Vault must be unlocked and writable. Body: secret frame with four fields:
+#### `POST /api/slots/remove` – remove a passkey or device slot
+For a lost, stolen or unused device or security key. Vault must be unlocked and writable. Body: secret frame with
+four fields:
 
 1. – 3. a re-entry (see "Re-entry");
 4. the slot id, 32 hex digits (`400 MALFORMED_REQUEST` otherwise).
 
-Checked in this order: the slot exists (`409 SLOT_NOT_FOUND`), it is a device slot of this version (`409
-SLOT_NOT_REMOVABLE` with `kind`: never the master, the recovery code, a passkey or a slot of a newer version), the
-vault is writable (`409 VAULT_READ_ONLY`), then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400
-KEY_FILE_REQUIRED`; one Argon2id run). One transaction removes the slot; every other slot stays as it is. → `200
-Slot`, the slot removed.
+Checked in this order: the slot exists (`409 SLOT_NOT_FOUND`), it is a passkey or device slot of this version (`409
+SLOT_NOT_REMOVABLE` with `kind`: never the master, the recovery code or a slot of a newer version), the
+vault is writable (`409 VAULT_READ_ONLY`), a master or a passkey is left (`409 SLOT_POLICY`), then the re-entry (`401
+WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`; one Argon2id run; or a passkey). On a vault without a
+master the re-entry must be a passkey other than the one removed (`409 PASSKEY_PROOF_REQUIRED`). One transaction
+removes the slot; every other slot stays as it is. → `200 Slot`, the slot removed. The passkey itself stays on the
+authenticator, where the user deletes it (the app cannot).
 
 From then on the device no longer unlocks the vault file, nor any copy made later. **Copies made before still open
 with that device**, and a lost iPhone usually holds one: if the device may be in someone else's hands, re-key the
 vault too (`POST /api/vault/rekey/new`). The web app says so before the removal and offers the re-key after it.
+
+### Passkeys
+
+A passkey opens the vault through the WebAuthn PRF extension (DESIGN.md 9.21): only in the web app, at
+`http://localhost:<port>`, with the RP ID `localhost`. Binary values in JSON are base64url without padding.
+
+#### `POST /api/passkey/options` – what the browser needs to ask for a passkey
+For an unlock (`LOCKED`), a re-entry or a test (`UNLOCKED`, `RECOVERING`). No body. →
+
+```json
+{ "challenge": "…", "rpId": "localhost",
+  "credentials": [ { "id": "…", "prfSalt": "…", "transports": ["internal"] } ] }
+```
+
+One entry per passkey slot; `transports` is empty while locked (the names are encrypted). The frontend calls
+`navigator.credentials.get()` with exactly these credentials in `allowCredentials`, `userVerification: "required"`
+and `extensions.prf.evalByCredential` = each credential's salt, right after a click of the user. · `409 NO_PASSKEY`
+the vault has none · `409` no vault, or `VAULT_TOO_NEW`. The PRF salts are not secret in themselves, but go only to
+the page with the session token.
+
+#### `POST /api/unlock/passkey` – unlock with a passkey
+Body: secret frame with the two fields of a passkey assertion. No Argon2id run. A read-only vault is unlocked
+read-only. → `204` · `401 WRONG_PASSKEY` · `400 PASSKEY_CHECK_FAILED` / `PASSKEY_NO_PRF` · `409` no vault yet.
+
+#### `POST /api/slots/passkey/options` – start adding a passkey
+Vault must be unlocked and writable. Body: secret frame with four fields: (1) – (3) a re-entry, (4) the name of the
+passkey ("MacBook Touch ID"; may be empty, at most 64 UTF-16 code units, no control or invisible characters: `400
+PASSKEY_NAME_INVALID`). Writes nothing. →
+
+```json
+{ "challenge": "…", "rpId": "localhost", "userId": "…", "prfSalt": "…", "existing": ["…"] }
+```
+
+The frontend then calls `navigator.credentials.create()` (`user.id` = `userId`, 16 random bytes; `excludeCredentials`
+= `existing`; user verification required; `residentKey: "discouraged"`; `prf.eval.first` = `prfSalt`) and right after
+it `get()` for the new credential with the same salt: only the output of `get()` is used, and if `create()` returned
+one too, both must be equal. The offer is good for one `POST /api/slots/passkey`, which is why that request needs no
+second re-entry; the next offer, a lock or five minutes end it. · `409 SLOT_POLICY` 16 passkeys already · errors of
+the re-entry · `409 VAULT_READ_ONLY` · `423`.
+
+#### `POST /api/slots/passkey` – add the passkey
+Body: secret frame with three fields: (1) and (2) the assertion of the new passkey, answering the challenge of the
+offer; (3) its transports (`response.getTransports()`) as a JSON array, or empty. One transaction writes the slot. →
+`201 Slot` · `400 PASSKEY_CHECK_FAILED` / `PASSKEY_NO_PRF` · `409 PASSKEY_EXPIRED` · `409 PASSKEY_EXISTS` ·
+`409 VAULT_READ_ONLY` · `423`.
+
+#### `POST /api/slots/passkey/test` – does a passkey still open the vault?
+`UNLOCKED` or `RECOVERING`. Body: secret frame with the two fields of a passkey assertion. Changes nothing in the
+file. → `200 Slot`, the slot it opened · `401 WRONG_PASSKEY` · `400`.
+
+#### `POST /api/vault/master/remove` – no master passphrase any more
+Vault must be unlocked and writable. Body: secret frame with a re-entry, which must be a **passkey**
+(`409 PASSKEY_PROOF_REQUIRED` for the master): proof that the vault can be opened without the master. Removes the
+master slot (and with it the use of a key file); passkeys and the recovery code stay. → `204` · `409 SLOT_POLICY`
+the vault has no passkey · `409 NO_MASTER` it has no master. Copies made before still open with the master. A master
+is set again with `PUT /api/vault/master` and a passkey as re-entry.
 
 ### `POST /api/unlock`
 Body: unlock body. A vault that is read-only (`readOnly` in `GET /api/state`) is unlocked
@@ -953,7 +1055,7 @@ passphrase or of the key file writes a new master slot, and the vault keeps noth
 from the master, so the master is always typed. Body: secret frame with six fields:
 
 1. – 3. a re-entry (see "Re-entry"): `0x01`, the current key file text (or empty), the current
-   master passphrase;
+   master passphrase; or a passkey (a forgotten master, or a vault without one);
 4. key file choice of the new slot, exactly one byte: `0x00` no key file, `0x01` the key file of
    field 5, `0x02` the key file given at start with `--keyfile`;
 5. the key file text, only with choice `0x01` (otherwise empty);
@@ -968,6 +1070,7 @@ when the user ticked "Remove the key file from this vault".
 | change the master, keep the key file | current master (+ key file) | 1 with the same key file, or 2 | new |
 | turn the key file on, or replace it | current master (+ current key file) | 1 with the new key file | the same |
 | turn the key file off | current master + key file | 0 | the same |
+| replace a forgotten master, or set one | passkey | 0, 1 or 2, always explicit | new |
 
 The new passphrase must be at least `minMasterLength` characters (`400`). If it is the same
 passphrase as the re-entry's after Unicode NFC normalisation (the encoding the key derivation
@@ -978,7 +1081,7 @@ re-entry is right. Then the re-entry is checked (`401 WRONG_MASTER`, `401 WRONG_
 without `--keyfile`, or another choice byte: `400`. A new master is checked against the file of
 `X-Breach-File` before the re-entry ("Leak check of a new passphrase"). **No password changes**: the data key stays
 the same, only the master slot is new (one transaction). → `204` · `409 VAULT_READ_ONLY` ·
-`423` locked. Takes about 3 s (two Argon2id runs; one when only the key file changes). The
+`423` locked. Takes about 3 s (two Argon2id runs; one when only the key file changes, or with a passkey). The
 command line (`hatch master`, `hatch keyfile on|off`) does the same.
 
 ### Re-key and rotation
@@ -1000,7 +1103,9 @@ Checked in this order, nothing written: `minMasterLength` (`400`), the key file 
 that is the re-entry's after NFC (`400 SAME_MASTER`, before any Argon2id run), the leak check with
 `X-Breach-File` (`400 PASSPHRASE_BREACHED`, "Leak check of a new passphrase"), passkey or device slots without
 consent (`409 REKEY_REMOVES_SLOTS`), room in the keyring for the former data key (`409 REKEY_KEYRING_FULL`),
-then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). → `200` with a new
+then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). After a re-entry with a
+passkey the new master is tried on the current master slot (one Argon2id run): `400 SAME_MASTER` if it opens it. →
+`200` with a new
 recovery code exactly as `POST /api/slots/recovery/new` (the code as `text/plain`, `X-Recovery-Groups`,
 `X-Recovery-Sequence`); it replaces any code offered before. · `409 VAULT_READ_ONLY` · `423`.
 
@@ -1390,8 +1495,7 @@ per line, `hatchlock-token: <token>` for a `GENERATED` entry and every field of 
 line (a line break, or `": "` in the value) goes into `notes` instead. A field of a kind of a newer Hatchlock version
 (shown as "a field of a newer Hatchlock") is in no export, neither its value nor its hidden values: this version does
 not know what they hold. It is named in `X-Export-Warnings`. Previous passwords are not exported. The vault
-must be unlocked (also a read-only one), and the request carries a re-entry with the master
-passphrase, checked first (one Argon2id run): someone at an unlocked, unattended vault must
+must be unlocked (also a read-only one), and the request carries a re-entry, checked first: someone at an unlocked, unattended vault must
 not get every password.
 
 Response: `200` with the file as the body and the headers
@@ -1495,7 +1599,9 @@ master passphrase once to derive and store its key. It then answers
 `400 {"reason": "MASTER_REQUIRED"}`, and the frontend repeats the request
 with the master. The repeat goes as a secret frame to
 `POST /api/entries/import-with-master` with four fields: (1) the JSON body as
-above, (2)–(4) a re-entry with the master (and the key file, if the vault has one).
+above, (2)–(4) a re-entry with the master (and the key file, if the vault has one); a passkey is
+`400 MASTER_RE_ENTRY_ONLY`, as the token's key comes from the passphrase itself. A vault without a master has
+nothing to compare the passphrase with, so the frontend asks for it twice.
 `401 WRONG_MASTER` if it is wrong.
 
 ### `PUT /api/entries/{id}` – edit fields
@@ -1574,7 +1680,7 @@ passphrase again before its current or a previous password is shown or copied
 computed (`GET …/code`), an attachment is downloaded (`POST …/attachments/{attachment}/content`), its password
 and hidden values are exported, the flag is cleared, a hidden or TOTP field
 becomes a text or date field, or the kind changes. Without an open re-prompt window these answer
-`400 RE_ENTRY_REQUIRED` and change nothing; the frontend asks for the master, sends
+`400 RE_ENTRY_REQUIRED` and change nothing; the frontend asks for a re-entry, sends
 `POST /api/reprompt` and repeats the request. Setting the flag needs no re-entry. It guards against
 someone at an unattended session; it is not encryption.
 

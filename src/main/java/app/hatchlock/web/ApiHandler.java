@@ -76,6 +76,7 @@ import app.hatchlock.vault.VaultStorageException;
 import app.hatchlock.vault.VaultTooNewException;
 import app.hatchlock.vault.WrongKeyFileException;
 import app.hatchlock.vault.WrongMasterException;
+import app.hatchlock.vault.WrongPasskeyException;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
@@ -158,8 +159,14 @@ final class ApiHandler implements HttpHandler {
     /** scrypt work factor of encrypted exports; lower only in tests */
     private volatile int exportLogN = AgeFile.DEFAULT_LOG_N;
 
+    /** the app's own origin, {@code http://localhost:<port>}: the only one a passkey may have been used on */
+    private final String origin;
+    private final PasskeyChallenges challenges;
+
     ApiHandler(VaultService vault, int idleLockSeconds, Runnable onQuit, SecureRandom random, Path preloadedKeyFile,
-               BridgeService bridge) {
+               BridgeService bridge, String origin, java.util.function.LongSupplier nanoClock) {
+        this.origin = origin;
+        this.challenges = new PasskeyChallenges(random, nanoClock);
         this.vault = vault;
         this.bridge = bridge;
         this.idleLockSeconds = idleLockSeconds;
@@ -252,6 +259,18 @@ final class ApiHandler implements HttpHandler {
                     slot.protectionUnknown(), slot.model(), slot.modelUnknown(), slot.construction(),
                     slot.constructionUnknown(), slot.removable());
         }
+    }
+
+    /** What the browser needs to ask for a passkey of the vault (docs/API.md, POST /api/passkey/options). */
+    record PasskeyOptionsDto(String challenge, String rpId, List<PasskeyCredentialDto> credentials) {
+    }
+
+    /** Credential id and PRF salt, base64url; the transports only while unlocked. */
+    record PasskeyCredentialDto(String id, String prfSalt, List<String> transports) {
+    }
+
+    /** What the browser needs to create a passkey (docs/API.md, POST /api/slots/passkey/options). */
+    record NewPasskeyOptionsDto(String challenge, String rpId, String userId, String prfSalt, List<String> existing) {
     }
 
     /** What a re-key did (docs/API.md, POST /api/vault/rekey). */
@@ -609,6 +628,8 @@ final class ApiHandler implements HttpHandler {
             sendError(exchange, 500, e.getMessage(), Code.RECOVERY_CODE_NOT_SAVED);
         } catch (WrongMasterException e) {
             sendError(exchange, 401, "Wrong master passphrase", Code.WRONG_MASTER);
+        } catch (WrongPasskeyException e) {
+            sendError(exchange, 401, e.getMessage(), Code.WRONG_PASSKEY);
         } catch (WrongKeyFileException e) {
             sendError(exchange, 401, "Wrong key file", Code.WRONG_KEY_FILE);
         } catch (KeyFileRequiredException e) {
@@ -706,11 +727,12 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * What the restricted state allows (docs/API.md): in {@code RECOVERING} only the end of the recover
-     * flow, besides reading the state, a passphrase suggestion, the keep-alive, lock (which cancels) and quit.
+     * flow (with the test of a passkey, for a vault that is to have no master), besides reading the state, a passphrase suggestion, the keep-alive, lock (which cancels) and quit.
      */
     private static final java.util.Set<String> ALWAYS = java.util.Set.of("GET /api/state", "POST /api/lock", "POST /api/quit",
             "POST /api/ping", "POST /api/passphrase");
-    private static final java.util.Set<String> RECOVERING_ROUTES = java.util.Set.of("POST /api/recover/finish");
+    private static final java.util.Set<String> RECOVERING_ROUTES = java.util.Set.of("POST /api/recover/finish",
+            "POST /api/passkey/options", "POST /api/slots/passkey/test");
 
     /** {@code 409 VAULT_TOO_NEW}: the current vault has a newer format; nothing was written. */
     private static void sendTooNew(HttpExchange exchange, int format) throws IOException {
@@ -767,7 +789,12 @@ final class ApiHandler implements HttpHandler {
                 requireUnlocked();
                 Http.sendJson(exchange, 200, vault.slotList().stream().map(SlotDto::of).toList());
             }
-            case "POST /api/slots/remove" -> removeDeviceSlot(exchange);
+            case "POST /api/slots/remove" -> removeSlot(exchange);
+            case "POST /api/passkey/options" -> passkeyOptions(exchange);
+            case "POST /api/slots/passkey/options" -> offerPasskey(exchange);
+            case "POST /api/slots/passkey" -> commitPasskey(exchange);
+            case "POST /api/slots/passkey/test" -> testPasskey(exchange);
+            case "POST /api/unlock/passkey" -> unlockWithPasskey(exchange);
             case "POST /api/recover/start" -> startRecovery(exchange);
             case "POST /api/recover/finish" -> finishRecovery(exchange);
             case "POST /api/unlock" -> unlock(exchange);
@@ -850,14 +877,15 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/export/selected" -> exportSelected(exchange);
             case "POST /api/reprompt" -> openReprompt(exchange);
             case "PUT /api/vault/master" -> setMaster(exchange);
+            case "POST /api/vault/master/remove" -> removeMaster(exchange);
             case "POST /api/vault/rekey/new" -> offerRekey(exchange);
             case "POST /api/vault/rekey" -> rekey(exchange);
             case "GET /api/rotation" -> rotation(exchange);
             case "POST /api/rotation/forget" -> {
                 requireUnlocked();
                 ForgetOutcome outcome;
-                try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
-                     ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+                try (SecretFrame frame = readFrame(exchange, ReEntryFields.FIELDS);
+                     ReEntryFields reEntry = readReEntry(frame, 0)) {
                     outcome = vault.forgetBeforeRekey(reEntry.reEntry());
                 }
                 Http.sendJson(exchange, 200, new ForgetDto(outcome.previousRemoved(), outcome.stillOld(), outcome.keysKept()));
@@ -1035,8 +1063,8 @@ final class ApiHandler implements HttpHandler {
                 return;
             }
             Http.requireContentType(exchange, "application/octet-stream");
-            try (SecretFrame frame = SecretFrame.parse(body, ReEntryFields.MASTER_FIELDS);
-                 ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+            try (SecretFrame frame = SecretFrame.parse(body, ReEntryFields.FIELDS);
+                 ReEntryFields reEntry = readReEntry(frame, 0)) {
                 sendOffer(exchange, vault.offerRecoveryCode(reEntry.reEntry()));
             }
         } finally {
@@ -1095,6 +1123,8 @@ final class ApiHandler implements HttpHandler {
      * Ends the recover flow (POST /api/recover/finish). Frame: the master slot spec of
      * PUT /api/vault/master, i.e. (1) key file choice, (2) key file text, (3) new master passphrase,
      * then (4) and (5) the two groups of the new recovery code. One transaction; then the vault is unlocked.
+     * Choice {@value #NO_MASTER} with (2) and (3) empty leaves the vault without a master, after a passkey passed a
+     * test in this flow (POST /api/slots/passkey/test).
      */
     private void finishRecovery(HttpExchange exchange) throws IOException {
         VaultService.State current = vault.state();
@@ -1104,14 +1134,122 @@ final class ApiHandler implements HttpHandler {
                     : new NotUnlockedException(current);
         }
         try (SecretFrame frame = readFrame(exchange, 5);
-             KeyFile newKeyFile = newKeyFileOf(frame, 0);
-             Secret next = frame.passphrase(2, "new master passphrase");
              Groups groups = Groups.read(frame, 3)) {
-            MasterPassphrase.requireStrongEnough(next);
-            checkLeaks(exchange, next);
-            vault.finishRecovery(next, newKeyFile, groups.confirmation());
+            if (frame.field(0).length == 1 && frame.field(0)[0] == NO_MASTER) {
+                requireEmpty(frame, 1);
+                requireEmpty(frame, 2);
+                vault.finishRecoveryWithoutMaster(groups.confirmation());
+            } else {
+                try (KeyFile newKeyFile = newKeyFileOf(frame, 0);
+                     Secret next = frame.passphrase(2, "new master passphrase")) {
+                    MasterPassphrase.requireStrongEnough(next);
+                    checkLeaks(exchange, next);
+                    vault.finishRecovery(next, newKeyFile, groups.confirmation());
+                }
+            }
         }
         Http.sendNoContent(exchange);
+    }
+
+    /** The key file choice of the recover flow that means "no master passphrase". */
+    private static final byte NO_MASTER = 3;
+
+    // ---- passkeys (docs/API.md, "Passkeys") ----
+
+    /**
+     * What the browser needs for {@code navigator.credentials.get()}: a new challenge, and the credential id and PRF
+     * salt of every passkey of the vault. For an unlock, a re-entry or a test.
+     */
+    private void passkeyOptions(HttpExchange exchange) throws IOException {
+        List<PasskeyCredentialDto> credentials = vault.passkeys().stream()
+                .map(p -> new PasskeyCredentialDto(base64(p.credentialId()), base64(p.prfSalt()), p.transports())).toList();
+        if (credentials.isEmpty()) {
+            throw new RefusedException(Code.NO_PASSKEY, "This vault has no passkey"); // never an open question to the browser
+        }
+        Http.sendJson(exchange, 200, new PasskeyOptionsDto(base64(challenges.issue(PasskeyChallenges.Purpose.ASSERT)),
+                PasskeyAssertion.RP_ID, credentials));
+    }
+
+    /** Frame: a passkey assertion (two fields). */
+    private void unlockWithPasskey(HttpExchange exchange) throws IOException {
+        VaultService.State current = vault.state();
+        if (current == VaultService.State.TOO_NEW || current == VaultService.State.UNINITIALIZED) {
+            throw new NotUnlockedException(current);
+        }
+        try (SecretFrame frame = readFrame(exchange, PasskeyAssertion.FIELDS);
+             ReEntryFields passkey = readPasskey(frame, 0, PasskeyChallenges.Purpose.ASSERT)) {
+            vault.unlockWithPasskey(passkey.passkey());
+        }
+        Http.sendNoContent(exchange);
+    }
+
+    /**
+     * The first step of adding a passkey. Frame: a re-entry (three fields), then (4) the name of the passkey. Writes
+     * nothing; answers what {@code navigator.credentials.create()} and the {@code get()} after it need.
+     */
+    private void offerPasskey(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        app.hatchlock.vault.PasskeyOffer offer;
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.FIELDS + 1);
+             ReEntryFields reEntry = readReEntry(frame, 0)) {
+            offer = vault.offerPasskey(reEntry.reEntry(), new String(frame.chars(ReEntryFields.FIELDS)));
+        }
+        Http.sendJson(exchange, 200, new NewPasskeyOptionsDto(base64(challenges.issue(PasskeyChallenges.Purpose.ENROL)),
+                PasskeyAssertion.RP_ID, base64(offer.userId()), base64(offer.prfSalt()),
+                offer.existing().stream().map(ApiHandler::base64).toList()));
+    }
+
+    /**
+     * Adds the offered passkey. Frame: the assertion of the new passkey (two fields), then (3) its transports, a JSON
+     * array of strings.
+     */
+    private void commitPasskey(HttpExchange exchange) throws IOException {
+        requireUnlocked();
+        app.hatchlock.vault.SlotInfo added;
+        try (SecretFrame frame = readFrame(exchange, PasskeyAssertion.FIELDS + 1);
+             ReEntryFields passkey = readPasskey(frame, 0, PasskeyChallenges.Purpose.ENROL)) {
+            added = vault.commitPasskey(passkey.passkey(), transports(frame.field(PasskeyAssertion.FIELDS)));
+        }
+        Http.sendJson(exchange, 201, SlotDto.of(added));
+    }
+
+    /** The form of every WebAuthn transport name ("usb", "smart-card", ...). */
+    private static final Pattern TRANSPORT = Pattern.compile("[a-z-]{1,32}");
+    private static final int MAX_TRANSPORTS = 8;
+
+    /** The transports the browser named: a hint for later requests, so anything unusual is left out. */
+    private static List<String> transports(byte[] json) throws IOException {
+        String[] named = json.length == 0 ? new String[0] : Http.parseJson(json, String[].class);
+        return Arrays.stream(named).filter(name -> name != null && TRANSPORT.matcher(name).matches()).distinct()
+                .limit(MAX_TRANSPORTS).toList();
+    }
+
+    /** Whether a passkey still opens the vault. Frame: a passkey assertion. Answers its slot; changes nothing. */
+    private void testPasskey(HttpExchange exchange) throws IOException {
+        VaultService.State current = vault.state();
+        if (current != VaultService.State.RECOVERING) {
+            requireUnlocked();
+        }
+        app.hatchlock.vault.SlotInfo tested;
+        try (SecretFrame frame = readFrame(exchange, PasskeyAssertion.FIELDS);
+             ReEntryFields passkey = readPasskey(frame, 0, PasskeyChallenges.Purpose.ASSERT)) {
+            tested = vault.testPasskey(passkey.passkey());
+        }
+        Http.sendJson(exchange, 200, SlotDto.of(tested));
+    }
+
+    /** Removes the master passphrase. Frame: a re-entry (three fields), which must be a passkey. */
+    private void removeMaster(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.FIELDS);
+             ReEntryFields reEntry = readReEntry(frame, 0)) {
+            vault.removeMaster(reEntry.reEntry());
+        }
+        Http.sendNoContent(exchange);
+    }
+
+    private static String base64(byte[] value) {
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(value);
     }
 
     private void unlock(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
@@ -1214,12 +1352,12 @@ final class ApiHandler implements HttpHandler {
      */
     private void setMaster(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS + 3);
-             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile);
-             KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
-             Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase")) {
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.FIELDS + 3);
+             ReEntryFields reEntry = readReEntry(frame, 0);
+             KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.FIELDS);
+             Secret next = frame.passphrase(ReEntryFields.FIELDS + 2, "new master passphrase")) {
             MasterPassphrase.requireStrongEnough(next);
-            if (!MasterPassphrase.same(reEntry.master().passphrase(), next)) {
+            if (!reEntry.hasMaster(next)) {
                 checkLeaks(exchange, next); // not when only the key file changes: the master stays what it was
             }
             vault.setMaster(reEntry.reEntry(), next, newKeyFile);
@@ -1228,7 +1366,7 @@ final class ApiHandler implements HttpHandler {
     }
 
     /** Fields of a re-key request before the two groups: a re-entry, the master slot spec (3), the consent byte. */
-    private static final int REKEY_FIELDS = ReEntryFields.MASTER_FIELDS + 4;
+    private static final int REKEY_FIELDS = ReEntryFields.FIELDS + 4;
 
     /** The consent byte of a re-key frame: 1 removes the vault's passkey and device slots, 0 refuses to. */
     private static boolean removeOtherSlots(SecretFrame frame, int index) {
@@ -1248,11 +1386,11 @@ final class ApiHandler implements HttpHandler {
     private void offerRekey(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
         try (SecretFrame frame = readFrame(exchange, REKEY_FIELDS);
-             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile);
-             KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
-             Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase")) {
+             ReEntryFields reEntry = readReEntry(frame, 0);
+             KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.FIELDS);
+             Secret next = frame.passphrase(ReEntryFields.FIELDS + 2, "new master passphrase")) {
             MasterPassphrase.requireStrongEnough(next);
-            if (!MasterPassphrase.same(reEntry.master().passphrase(), next)) {
+            if (!reEntry.hasMaster(next)) {
                 checkLeaks(exchange, next); // the same master is SAME_MASTER, refused first by the vault
             }
             sendOffer(exchange, vault.offerRekey(reEntry.reEntry(), next, newKeyFile,
@@ -1268,12 +1406,12 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         RekeyOutcome outcome;
         try (SecretFrame frame = readFrame(exchange, REKEY_FIELDS + 2);
-             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile);
-             KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
-             Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase");
+             ReEntryFields reEntry = readReEntry(frame, 0);
+             KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.FIELDS);
+             Secret next = frame.passphrase(ReEntryFields.FIELDS + 2, "new master passphrase");
              Groups groups = Groups.read(frame, REKEY_FIELDS)) {
             MasterPassphrase.requireStrongEnough(next);
-            if (!MasterPassphrase.same(reEntry.master().passphrase(), next)) {
+            if (!reEntry.hasMaster(next)) {
                 checkLeaks(exchange, next); // the same master is SAME_MASTER, refused first by the vault
             }
             outcome = vault.rekey(reEntry.reEntry(), next, newKeyFile, removeOtherSlots(frame, REKEY_FIELDS - 1),
@@ -1287,19 +1425,19 @@ final class ApiHandler implements HttpHandler {
     private static final Pattern SLOT_ID = Pattern.compile("[0-9a-fA-F]{32}");
 
     /**
-     * Removes a device slot (docs/API.md, POST /api/slots/remove). Frame: a re-entry (three fields), then (4) the slot
+     * Removes a passkey or device slot (docs/API.md, POST /api/slots/remove). Frame: a re-entry (three fields), then (4) the slot
      * id, 32 hex digits. Answers the slot removed.
      */
-    private void removeDeviceSlot(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+    private void removeSlot(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
         app.hatchlock.vault.SlotInfo removed;
-        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS + 1);
-             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
-            String id = new String(frame.field(ReEntryFields.MASTER_FIELDS), java.nio.charset.StandardCharsets.US_ASCII);
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.FIELDS + 1);
+             ReEntryFields reEntry = readReEntry(frame, 0)) {
+            String id = new String(frame.field(ReEntryFields.FIELDS), java.nio.charset.StandardCharsets.US_ASCII);
             if (!SLOT_ID.matcher(id).matches()) {
                 throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
             }
-            removed = vault.removeDeviceSlot(reEntry.reEntry(), id);
+            removed = vault.removeSlot(reEntry.reEntry(), id);
         }
         Http.sendJson(exchange, 200, SlotDto.of(removed));
     }
@@ -1426,11 +1564,11 @@ final class ApiHandler implements HttpHandler {
     private void importEntryWithMaster(HttpExchange exchange)
             throws IOException, InvalidTokenException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        try (SecretFrame frame = readFrame(exchange, 1 + ReEntryFields.MASTER_FIELDS)) {
+        try (SecretFrame frame = readFrame(exchange, 1 + ReEntryFields.FIELDS)) {
             ImportEntryRequest request = Http.parseJson(frame.field(0), ImportEntryRequest.class);
             Token token = TokenCodec.decode(request.token());
             EntryDraft draft = new EntryDraft(request.site(), request.url(), request.username(), request.notes());
-            try (ReEntryFields reEntry = ReEntryFields.read(frame, 1, preloadedKeyFile)) {
+            try (ReEntryFields reEntry = readReEntry(frame, 1)) {
                 Http.sendJson(exchange, 201, dto(vault.importToken(draft, token, reEntry.master())));
             }
         }
@@ -1741,9 +1879,9 @@ final class ApiHandler implements HttpHandler {
         int count;
         List<String> skipped = new ArrayList<>();
         List<Notice> warnings = new ArrayList<>(); // fields of later kinds, left out
-        int last = ReEntryFields.MASTER_FIELDS;
+        int last = ReEntryFields.FIELDS;
         try (SecretFrame frame = readFrame(exchange, last + 1);
-             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+             ReEntryFields reEntry = readReEntry(frame, 0)) {
             if (frame.isEmpty(last)) {
                 throw new InvalidInputException(Code.VALUE_REQUIRED, "The export passphrase is required", Map.of("what", "exportPassphrase"));
             }
@@ -1775,8 +1913,8 @@ final class ApiHandler implements HttpHandler {
         int count;
         List<String> skipped = new ArrayList<>();
         List<Notice> warnings = new ArrayList<>(); // fields of later kinds, left out
-        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
-             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.FIELDS);
+             ReEntryFields reEntry = readReEntry(frame, 0)) {
             vault.verifyReEntry(reEntry.reEntry());
             List<Entry> entries = vault.entries();
             count = entries.size();
@@ -1794,9 +1932,9 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         List<String> skipped = new ArrayList<>();
         List<Notice> warnings = new ArrayList<>(); // what Bitwarden would refuse, a file too large for the import
-        int last = ReEntryFields.MASTER_FIELDS;
+        int last = ReEntryFields.FIELDS;
         try (SecretFrame frame = readFrame(exchange, last + 1);
-             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+             ReEntryFields reEntry = readReEntry(frame, 0)) {
             if (frame.isEmpty(last)) {
                 throw new InvalidInputException(Code.VALUE_REQUIRED, "The export passphrase is required", Map.of("what", "exportPassphrase"));
             }
@@ -1820,8 +1958,8 @@ final class ApiHandler implements HttpHandler {
         int count;
         List<String> skipped = new ArrayList<>();
         List<Notice> warnings = new ArrayList<>();
-        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
-             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.FIELDS);
+             ReEntryFields reEntry = readReEntry(frame, 0)) {
             vault.verifyReEntry(reEntry.reEntry());
             List<Entry> entries = vault.entries();
             count = entries.size();
@@ -1843,9 +1981,9 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         List<String> skipped = new ArrayList<>();
         List<Notice> warnings = new ArrayList<>();
-        int last = ReEntryFields.MASTER_FIELDS;
+        int last = ReEntryFields.FIELDS;
         try (SecretFrame frame = readFrame(exchange, last + 2);
-             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+             ReEntryFields reEntry = readReEntry(frame, 0)) {
             Set<UUID> ids = selectedIds(frame.field(last + 1));
             if (frame.isEmpty(last)) {
                 throw new InvalidInputException(Code.VALUE_REQUIRED, "The export passphrase is required", Map.of("what", "exportPassphrase"));
@@ -1893,8 +2031,8 @@ final class ApiHandler implements HttpHandler {
      */
     private void openReprompt(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
-             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.FIELDS);
+             ReEntryFields reEntry = readReEntry(frame, 0)) {
             vault.verifyReEntry(reEntry.reEntry());
         }
         Optional<java.time.Instant> until = vault.repromptOpenUntil();
@@ -2420,8 +2558,8 @@ final class ApiHandler implements HttpHandler {
                 if (bridge.pairingOf(id) == null) {
                     throw new NotFoundException();
                 }
-                try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS);
-                     ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+                try (SecretFrame frame = readFrame(exchange, ReEntryFields.FIELDS);
+                     ReEntryFields reEntry = readReEntry(frame, 0)) {
                     vault.verifyReEntry(reEntry.reEntry()); // one Argon2id run in the app, never in the browser
                 }
                 decision = bridge.grantReprompt(id);
@@ -2572,57 +2710,69 @@ final class ApiHandler implements HttpHandler {
     }
 
     /**
-     * A re-entry in a secret frame (docs/API.md, "Re-entry"): (1) its kind, one byte (1: master),
-     * then the kind's fields; for the master (2) the key file text (empty: the one given at start
-     * with --keyfile, if any) and (3) the master passphrase. Passkeys (kind 2) come later.
+     * A re-entry in a secret frame (docs/API.md, "Re-entry"), always three fields: (1) its kind, one byte, then the
+     * kind's fields; for the master (kind 1) (2) the key file text (empty: the one given at start with --keyfile, if
+     * any) and (3) the master passphrase; for a passkey (kind 2) (2) and (3) its assertion.
      */
-    static final class ReEntryFields implements AutoCloseable {
-        /** Fields of a master re-entry: kind, key file text, passphrase. */
-        static final int MASTER_FIELDS = 3;
+    private ReEntryFields readReEntry(SecretFrame frame, int index) {
+        byte[] kind = frame.field(index);
+        if (kind.length == 1 && kind[0] == ReEntryFields.PASSKEY) {
+            return readPasskey(frame, index + 1, PasskeyChallenges.Purpose.ASSERT);
+        }
+        if (kind.length != 1 || kind[0] != ReEntryFields.MASTER) {
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+        }
+        KeyFile keyFile = !frame.isEmpty(index + 1) ? KeyFile.parse(frame.field(index + 1))
+                : preloadedKeyFile != null ? KeyFile.read(preloadedKeyFile) : null;
+        try {
+            return new ReEntryFields(new ReEntry.Master(frame.passphrase(index + 2, "master passphrase"), keyFile));
+        } catch (RuntimeException e) {
+            if (keyFile != null) {
+                keyFile.close();
+            }
+            throw e;
+        }
+    }
+
+    /** A passkey assertion, checked ({@link PasskeyAssertion}); its challenge is used up. */
+    private ReEntryFields readPasskey(SecretFrame frame, int index, PasskeyChallenges.Purpose purpose) {
+        return new ReEntryFields(PasskeyAssertion.read(frame, index, origin, answered -> challenges.use(answered, purpose)));
+    }
+
+    /** A re-entry read from a frame; closing it wipes its secrets. */
+    record ReEntryFields(ReEntry reEntry) implements AutoCloseable {
+        /** Fields of a re-entry of either kind. */
+        static final int FIELDS = 3;
         static final byte MASTER = 1;
+        static final byte PASSKEY = 2;
 
-        private final Secret passphrase;
-        private final KeyFile keyFile;
-
-        private ReEntryFields(Secret passphrase, KeyFile keyFile) {
-            this.passphrase = passphrase;
-            this.keyFile = keyFile;
-        }
-
-        static ReEntryFields read(SecretFrame frame, int index, Path preloadedKeyFile) {
-            byte[] kind = frame.field(index);
-            if (kind.length != 1) {
-                throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
-            }
-            if (kind[0] != MASTER) {
-                throw new InvalidInputException(Code.MASTER_RE_ENTRY_ONLY,
-                        "This version confirms sensitive operations with the master passphrase only");
-            }
-            KeyFile keyFile = !frame.isEmpty(index + 1) ? KeyFile.parse(frame.field(index + 1))
-                    : preloadedKeyFile != null ? KeyFile.read(preloadedKeyFile) : null;
-            try {
-                return new ReEntryFields(frame.passphrase(index + 2, "master passphrase"), keyFile);
-            } catch (RuntimeException e) {
-                if (keyFile != null) {
-                    keyFile.close();
-                }
-                throw e;
-            }
-        }
-
-        ReEntry reEntry() {
-            return master();
-        }
-
+        /** For the import of a token, whose key comes from the master passphrase itself. */
         ReEntry.Master master() {
-            return new ReEntry.Master(passphrase, keyFile);
+            if (reEntry instanceof ReEntry.Master master) {
+                return master;
+            }
+            throw new InvalidInputException(Code.MASTER_RE_ENTRY_ONLY, "This action needs the master passphrase");
+        }
+
+        ReEntry.Passkey passkey() {
+            return (ReEntry.Passkey) reEntry;
+        }
+
+        /** Whether the re-entry is this master passphrase (NFC, UTF-8). */
+        boolean hasMaster(Secret passphrase) {
+            return reEntry instanceof ReEntry.Master master && MasterPassphrase.same(master.passphrase(), passphrase);
         }
 
         @Override
         public void close() {
-            passphrase.close();
-            if (keyFile != null) {
-                keyFile.close();
+            switch (reEntry) {
+                case ReEntry.Master master -> {
+                    master.passphrase().close();
+                    if (master.keyFile() != null) {
+                        master.keyFile().close();
+                    }
+                }
+                case ReEntry.Passkey passkey -> passkey.prfOutput().close();
             }
         }
     }

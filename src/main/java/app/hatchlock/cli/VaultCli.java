@@ -103,7 +103,7 @@ import java.util.function.Supplier;
  *   hatch init                       create the vault, with its recovery code
  *   hatch recover                    forgot the master: new master and new recovery code with the recovery code
  *   hatch recovery-code [new]        whether the vault has a recovery code; a new one that replaces it
- *   hatch slots [remove &lt;id&gt;]        the ways to unlock the vault; remove a device (Touch ID, Face ID)
+ *   hatch slots [remove &lt;id&gt;]        the ways to unlock the vault; remove a passkey or a device (Touch ID, Face ID)
  *   hatch list [search]              list entries
  *   hatch get &lt;search&gt;               show a password (masked unless --show; --copy: clipboard)
  *   hatch notes &lt;search&gt;             show the notes of an entry
@@ -2339,14 +2339,30 @@ public final class VaultCli {
             + " before now can still be opened with that device. If the device may be in someone else's hands, also"
             + " re-key the vault.";
 
+    /** The confirmation of a passkey's removal. */
+    static final String PASSKEY_REMOVAL = "This passkey can no longer unlock the current vault. Copies of the vault made"
+            + " before now can still be opened with it. If the device or security key may be in someone else's hands, also"
+            + " re-key the vault.";
+
     /**
-     * {@code hatch slots}: every way to unlock the vault, without secrets; {@code hatch slots remove <id>}: removes a
-     * device slot (Touch ID or Face ID of a native app) after a lost or stolen device, with the master typed for it.
+     * {@code hatch slots}: every way to unlock the vault, without secrets (on a vault without a master, which cannot be
+     * unlocked here, only their numbers); {@code hatch slots remove <id>}: removes a passkey or a device slot (Touch ID
+     * or Face ID of a native app) after a lost or stolen device, with the master typed for it.
      */
     private void slots(Arguments args) throws WrongMasterException, WrongKeyFileException {
         String action = args.positional().isEmpty() ? "" : args.positional().getFirst();
         switch (action) {
             case "" -> {
+                if (vault.state() == VaultService.State.LOCKED && withoutMaster()) {
+                    SlotSummary counts = vault.slots();
+                    terminal.info(vaultLabel() + " has no master passphrase. It opens with:");
+                    terminal.info("  " + counts.passkeys() + " passkey(s), in the web app");
+                    if (counts.devices() > 0) {
+                        terminal.info("  " + counts.devices() + " device(s), in their app");
+                    }
+                    terminal.info("  the recovery code, to set a new master passphrase: hatch recover" + hint.option());
+                    return;
+                }
                 unlock();
                 List<SlotInfo> list = vault.slotList();
                 terminal.info(vaultLabel() + " opens with:");
@@ -2358,7 +2374,7 @@ public final class VaultCli {
                     }
                 }
                 if (list.stream().anyMatch(SlotInfo::removable)) {
-                    terminal.info("Remove a device that is lost or no longer used: hatch slots remove <id>" + hint.option());
+                    terminal.info("Remove a passkey or device that is lost or no longer used: hatch slots remove <id>" + hint.option());
                 }
             }
             case "remove" -> {
@@ -2384,14 +2400,16 @@ public final class VaultCli {
                     SlotInfo slot = matches.getFirst();
                     ReEntry.Master reEntry = new ReEntry.Master(master, keyFile);
                     if (!slot.removable()) {
-                        vault.removeDeviceSlot(reEntry, slot.id()); // refused with the reason, before anything is written
+                        vault.removeSlot(reEntry, slot.id()); // refused with the reason, before anything is written
                         return;
                     }
                     terminal.info("Remove " + slot.shortId() + "  " + describe(slot) + "?");
-                    terminal.info(DEVICE_REMOVAL);
+                    boolean passkey = slot.kind().equals("passkey");
+                    terminal.info(passkey ? PASSKEY_REMOVAL : DEVICE_REMOVAL);
                     String answer;
                     try {
-                        answer = args.flag("--yes") ? "y" : terminal.readLine("Remove this device? [y/N]:");
+                        answer = args.flag("--yes") ? "y" : terminal.readLine("Remove this "
+                                + (passkey ? "passkey" : "device") + "? [y/N]:");
                     } catch (Terminal.EndOfInputException e) {
                         answer = "";
                     }
@@ -2399,8 +2417,8 @@ public final class VaultCli {
                         terminal.info("Nothing was changed.");
                         return;
                     }
-                    vault.removeDeviceSlot(reEntry, slot.id());
-                    terminal.info("Removed: " + deviceName(slot) + " can no longer unlock " + vaultLabel() + ".");
+                    vault.removeSlot(reEntry, slot.id());
+                    terminal.info("Removed: " + (passkey ? "the passkey " : "") + deviceName(slot) + " can no longer unlock " + vaultLabel() + ".");
                     SlotSummary left = vault.slots();
                     terminal.info("If the device may be in someone else's hands, re-key the vault: "
                             + (left.passkeys() == 0 && left.devices() == 0 ? "hatch rekey" + hint.option()
@@ -2432,7 +2450,8 @@ public final class VaultCli {
 
     /** The label of a device slot, or its platform and id when it has none. */
     private static String deviceName(SlotInfo slot) {
-        return slot.label().isEmpty() ? "the " + slot.platform() + " device " + slot.shortId()
+        String unnamed = slot.kind().equals("passkey") ? slot.shortId() : "the " + slot.platform() + " device " + slot.shortId();
+        return slot.label().isEmpty() ? unnamed
                 : "\"" + Printable.of(slot.label()) + "\"";
     }
 
@@ -2534,6 +2553,18 @@ public final class VaultCli {
         unlock("Master passphrase:");
     }
 
+    /** The vault has no master slot, as far as its file says: this command line cannot unlock it (concept 8). */
+    private boolean withoutMaster() {
+        SlotSummary slots = vault.slots();
+        return !slots.master() && slots.unknown() == 0;
+    }
+
+    private void requireMasterSlot() {
+        if (vault.state() == VaultService.State.LOCKED && withoutMaster()) {
+            throw new NoMasterException(); // before the user types anything
+        }
+    }
+
     private void unlock(String prompt) throws WrongMasterException, WrongKeyFileException {
         switch (vault.state()) {
             case UNINITIALIZED -> throw new IllegalStateException(hint.noVaultMessage());
@@ -2541,6 +2572,7 @@ public final class VaultCli {
                 return;
             }
             case LOCKED -> {
+                requireMasterSlot();
                 Prompts.requireHeapFor(vault.kdfParameters());
                 if (vault.requiresKeyFile() && keyFilePath == null) {
                     throw new KeyFileRequiredException();
@@ -2609,6 +2641,7 @@ public final class VaultCli {
         if (vault.state() == VaultService.State.UNINITIALIZED) {
             throw new IllegalStateException(hint.noVaultMessage());
         }
+        requireMasterSlot();
         if (vault.requiresKeyFile() && keyFilePath == null) {
             throw new KeyFileRequiredException();
         }

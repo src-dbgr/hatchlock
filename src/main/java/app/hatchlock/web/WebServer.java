@@ -166,7 +166,8 @@ public final class WebServer implements AutoCloseable {
         this.guard = new RequestGuard(port, token);
         this.bridge = new BridgeService(vault, pairingStore(), random, java.time.Clock.systemDefaultZone(), nanoClock,
                 new BridgeHooks());
-        this.api = new ApiHandler(vault, idleLockSeconds, this::shutdownSoon, random, preloadedKeyFile, bridge);
+        this.api = new ApiHandler(vault, idleLockSeconds, this::shutdownSoon, random, preloadedKeyFile, bridge,
+                guard.origin(), nanoClock);
         this.files = new StaticHandler(staticRoot);
         this.executor = Executors.newFixedThreadPool(THREADS, runnable -> new Thread(runnable, "http"));
         this.clockObserver = Executors.newSingleThreadScheduledExecutor(runnable -> {

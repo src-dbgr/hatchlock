@@ -7,7 +7,7 @@ import java.util.Optional;
  * the same data key DK under a slot key derived from what the user holds. All four kinds are
  * defined from the first version with key slots (format 6) on, so that a version that cannot use a kind yet
  * still reads, keeps and verifies such slots (concept 15.7, rule 1). This version unlocks with
- * {@link #MASTER} only.
+ * {@link #MASTER} and {@link #PASSKEY}; {@link #RECOVERY} opens only the recover flow.
  * <p>
  * The code is the {@code kind} column; the name is part of the slot's associated data
  * ({@link Slot#aad()}). Neither ever changes.
