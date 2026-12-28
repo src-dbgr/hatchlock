@@ -226,6 +226,7 @@ describe("recovery code: the Security dialog", () => {
     await waitFor(() => expect(formError()).toBe("The master passphrase is wrong."));
     await user.type(within(recovery).getByLabelText("Current master passphrase"), SAMPLE_MASTER);
     await user.click(within(recovery).getByRole("button", { name: "Show the new code" }));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/slots/recovery/new")).toHaveLength(2)); // the refused one before
     const reEntry = parseSecretFrame(mock.callsTo("POST", "/api/slots/recovery/new").at(-1)!.body, 3).map(text);
     expect(reEntry).toEqual(["\u0001", "", SAMPLE_MASTER]);
     expect(mock.server.dir.current.currentRecoveryCode()).toBe(old); // not until confirmed
