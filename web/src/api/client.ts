@@ -339,13 +339,20 @@ type Body =
 
 /**
  * The single place that talks to the server. Nothing is sent without a session token, and nothing
- * before the server has proved that it knows it (proveInstance).
+ * before the server has proved that it knows it (proveInstance). `wanted` is asked once more after the
+ * proof, right before sending: false if the request is out of date by then.
  */
-async function request(method: string, path: string, body: Body = { kind: "none" }, extra: Record<string, string> = {}): Promise<Response> {
+async function request(
+  method: string,
+  path: string,
+  body: Body = { kind: "none" },
+  extra: Record<string, string> = {},
+  wanted: () => boolean = () => true,
+): Promise<Response> {
   const token = sessionToken;
   if (token === null) throw unverified();
   await proveInstance(token, method === "GET" && body.kind === "none");
-  if (sessionToken !== token) throw superseded();
+  if (sessionToken !== token || !wanted()) throw superseded();
   const headers = new Headers(extra);
   headers.set("Authorization", `Bearer ${token}`);
   let payload: BodyInit | undefined;
@@ -649,8 +656,9 @@ export const api = {
     await request("POST", "/api/vaults", { kind: "json", value: { name } });
   },
 
-  lock: async (): Promise<void> => {
-    await request("POST", "/api/lock");
+  /** Locks the vault; not sent if `wanted` says after the server's proof that it is out of date. */
+  lock: async (wanted?: () => boolean): Promise<void> => {
+    await request("POST", "/api/lock", { kind: "none" }, {}, wanted);
   },
 
   quit: async (): Promise<void> => {
