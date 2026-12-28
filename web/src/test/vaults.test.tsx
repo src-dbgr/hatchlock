@@ -30,7 +30,7 @@ describe("CSV import", () => {
     const importCall = mock.callsTo("POST", "/api/import/csv")[1]!;
     expect(importCall.url).toBe("/api/import/csv?mode=import&duplicates=skip");
     expect(text(importCall.body)).toBe(csv);
-    expect(mock.callsTo("GET", "/api/entries").length).toBe(before + 1);
+    await waitFor(() => expect(mock.callsTo("GET", "/api/entries").length).toBe(before + 1));
     expect(await screen.findByText("forum")).toBeTruthy();
   });
 });

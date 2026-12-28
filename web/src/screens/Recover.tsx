@@ -12,6 +12,7 @@ import { RecoveryCodeSteps } from "../components/RecoveryCode";
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
 import { useApiKeepAlive } from "../lib/useKeepAlive";
+import { leakCheckNotice } from "../lib/leakCheck";
 
 type Step = "code" | "master" | "newCode" | "done";
 
@@ -136,6 +137,7 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
       }
     }
     master.current = checked.passphrase;
+    if (choice.current.kind === "file" && choice.current !== next) choice.current.bytes.fill(0); // from an earlier try
     choice.current = next;
     setBusy(false);
     setStep("newCode");
@@ -144,9 +146,11 @@ export function Recover({ interrupted, onCancel, onDone }: { interrupted: boolea
   const finish = async (groups: [string, string]) => {
     const next = master.current;
     if (next === null) return;
-    await api.recoverFinish(choice.current, next, groups);
+    const leakCheck = await api.recoverFinish(choice.current, next, groups);
     wipe();
     notify(t("auth.recover.doneNotice"), "success");
+    const notice = leakCheckNotice(leakCheck);
+    if (notice !== null) notify(notice, "info");
     try {
       setCopies(await api.oldCopies());
     } catch {

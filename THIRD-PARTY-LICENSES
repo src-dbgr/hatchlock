@@ -5,7 +5,8 @@ Hatchlock itself is licensed under the GNU General Public License, version 3
 holds the full license texts and the notices the packages ask to be retained.
 
 ================================================================================
-@zxcvbn-ts/core 4.3.0, @zxcvbn-ts/language-common 4.2.0, @zxcvbn-ts/language-en 4.1.2
+@zxcvbn-ts/core 4.3.0, @zxcvbn-ts/language-common 4.2.0, @zxcvbn-ts/language-en 4.1.2,
+@zxcvbn-ts/language-de 4.1.2
 MIT License - LICENSE.txt of https://github.com/zxcvbn-ts/zxcvbn at tag @zxcvbn-ts/core@4.3.0
 (the npm packages ship no license file; the language packages come from the same repository)
 ================================================================================
@@ -112,6 +113,26 @@ Any redistribution of this package must retain this notice.
 
 ================================================================================
 @zxcvbn-ts/language-en 4.1.2 - NOTICE.md (retained verbatim)
+================================================================================
+
+This package includes data derived from OpenSubtitles via OPUS in commonWords.json
+(https://opus.nlpl.eu/).
+
+Source dataset: OpenSubtitles 2024
+Provider: Helsinki-NLP / OPUS
+
+License: ODC-BY (Open Data Commons Attribution License)
+
+Original data is attributed to subtitle contributors and rights holders.
+This package contains a processed derivative:
+- tokenized text
+- frequency aggregation
+- normalization and filtering
+
+Any redistribution of this package must retain this notice.
+
+================================================================================
+@zxcvbn-ts/language-de 4.1.2 - NOTICE.md (retained verbatim)
 ================================================================================
 
 This package includes data derived from OpenSubtitles via OPUS in commonWords.json

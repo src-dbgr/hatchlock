@@ -155,8 +155,9 @@ describe("fields", () => {
     await user.click(within(dialog).getByRole("button", { name: "Remove Network" }));
     expect(within(dialog).getByText(/This cannot be undone/)).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Remove field" }));
+    const done = await within(dialog).findByRole("button", { name: "Done" }); // back in the list: the field is removed
     await waitFor(() => expect(within(dialog).queryByRole("button", { name: "Remove Network" })).toBeNull());
-    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+    await user.click(done);
 
     // the card shows the hidden field, masked
     expect(within(card).getByLabelText("Wi-Fi password, hidden")).toBeTruthy();

@@ -54,7 +54,7 @@ class FieldsApiTest {
     void start() throws Exception {
         vaults = new SwitchableVault(new VaultDirectory(dir), "vault", new FastTestKdf(), new SecureRandom());
         server = WebServer.start(vaults, new SecureRandom(), IDLE_SECONDS, "/web-test", null, NO_BUDGET, nanos::get, millis::get);
-        base = "http://127.0.0.1:" + server.port();
+        base = "http://localhost:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
         HttpResponse<String> offer = send("POST", "/api/slots/recovery/new", null, null);
         String[] numbers = offer.headers().firstValue("X-Recovery-Groups").orElseThrow().split(",");

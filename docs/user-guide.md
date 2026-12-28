@@ -26,9 +26,15 @@ code** brings you back in (step 2); there is no reset by e-mail.
   anywhere. The app does not accept
   *Too weak* passphrases (fewer than about 10^8 guesses) and warns at *Fair*
   (up to 10^12); *Strong* (from 10^12) and *Very strong* (from 10^16) pass
-  without a warning. A suggested passphrase is *Very strong*. The command line
-  only requires the minimum of 12 characters (and so does the web app in the
-  rare case that the strength checker cannot be loaded).
+  without a warning. A suggested passphrase is *Very strong*. The estimate
+  knows common passwords and English and German words and names. The command line
+  only requires the minimum of 12 characters, and with `--breached <file>` also
+  refuses a passphrase found in the Pwned Passwords file (the web app too requires
+  only the length in the rare case that the strength checker cannot be loaded).
+- **Leaked passphrases:** if you set up the Pwned Passwords file (see
+  [below](#optional-check-for-leaked-passwords-offline)), a passphrase found
+  in it is refused, however strong it looks. Below the fields the app says
+  whether your passphrase will be checked against the file.
 - **With a key file** (see [below](#optional-key-file-second-factor)) a stolen vault file alone is useless, so
   the passphrase matters less; it still protects the vault if someone gets
   both.
@@ -230,6 +236,15 @@ on your computer, a few hundred bytes per password, without loading it.
 Leaked passwords come first in the report, with how often they were seen. The NTLM version of the
 list (`-n`) does not work here; Hatchlock names it if you pick it. Download the file again now and
 then to include newer leaks.
+
+Once the browser remembers the file, every **new master passphrase** (create the vault, *Forgot
+your master passphrase?*, *Change master passphrase*, *Something leaked?*) and every **export
+passphrase** is looked up in it too, on your computer, when you continue. A passphrase found there is
+refused ("Too weak: this passphrase appears … times in your Pwned Passwords file"); choose another
+one, or let the app suggest one. If the file has moved or cannot be read, the change still goes
+through and the app tells you that the check was skipped and why: choose the file again in *Check
+passwords*. In the terminal, add `--breached /path/to/pwnedpasswords.txt` to `hatch init`,
+`hatch recover`, `hatch master`, `hatch rekey` or `hatch export`.
 
 ## Optional: key file (second factor)
 

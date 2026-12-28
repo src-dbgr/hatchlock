@@ -2,14 +2,21 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { loadEstimator } from "../lib/strength";
 import { confirmRecoveryCode, createdMaster, installMock, renderApp, waitForVault } from "./harness";
 
-// The zxcvbn chunks cannot be loaded (e.g. a damaged installation): the dynamic import fails.
+// zxcvbn cannot be set up: the dynamic import fails.
 vi.mock("@zxcvbn-ts/core", () => {
-  throw new Error("chunk failed to load");
+  throw new Error("zxcvbn failed");
 });
 
 describe("strength estimate unavailable", () => {
+  it("stays unavailable for this page: no second attempt", async () => {
+    const first = loadEstimator();
+    expect(await first).toBeNull();
+    expect(loadEstimator()).toBe(first);
+  });
+
   it("says so instead of waiting forever and only checks the minimum length", async () => {
     const mock = installMock({ initial: "uninitialized" });
     const user = userEvent.setup();
