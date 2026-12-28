@@ -258,7 +258,8 @@ class ExportAttachmentsTest {
                 }
                 byte[] json = JSON.writeValueAsBytes(file);
                 if (change.equals("escape")) {
-                    json = new String(json, UTF_8).replace("Kg==", "K\\u0067==").getBytes(UTF_8);
+                    // the whole value: the random 1 MiB file may end with the same four characters
+                    json = new String(json, UTF_8).replace("\"Kg==\"", "\"K\\u0067==\"").getBytes(UTF_8);
                 }
                 try (SqliteVault target = created(change + ".db")) {
                     ImportReportAndWarnings result = importInto(target, json);

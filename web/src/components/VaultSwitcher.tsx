@@ -16,10 +16,12 @@ interface VaultSwitcherProps {
   /** The current vault is unlocked: switching asks first and locks it. */
   unlocked: boolean;
   ref?: Ref<SwitcherHandle>;
+  /** A conflict copy was merged into the open vault: its entries changed. */
+  onMerged?: () => void;
 }
 
 /** Menu button showing the current vault; lists all vaults and offers "New vault…". */
-export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
+export function VaultSwitcher({ unlocked, ref, onMerged }: VaultSwitcherProps) {
   const { info, clipboard, notify, handleError, reload } = useApp();
   const { t } = useI18n();
   const current = info.vault.name;
@@ -236,7 +238,7 @@ export function VaultSwitcher({ unlocked, ref }: VaultSwitcherProps) {
           <p>{t("vault.locksName", { name: current })}</p>
         </ConfirmDialog>
       ) : null}
-      {managing ? <ManageVaultsDialog unlocked={unlocked} onClose={() => setManaging(false)} /> : null}
+      {managing ? <ManageVaultsDialog unlocked={unlocked} onClose={() => setManaging(false)} {...(onMerged ? { onMerged } : {})} /> : null}
       {creating ? (
         <NewVaultDialog
           existing={(list?.vaults ?? []).map((v) => v.name)}

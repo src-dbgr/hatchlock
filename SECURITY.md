@@ -93,6 +93,17 @@ and a 512-bit tag
 (HMAC as a pseudorandom function, Bellare and Namprempre on encrypt-then-MAC), but no
 cryptographer has checked it.
 
+### Merging a conflict copy
+
+The merge of a sync conflict copy into a vault ([DESIGN.md](DESIGN.md), section 9.21) reads a
+file the user picks with SQLite before anything in it is authenticated, as restoring a copy does:
+the file is copied into a private local file first and read through a read-only connection with
+`trusted_schema = OFF`, the schema and every bound of the format are checked, and only then are
+its records opened with the vault's key, which authenticates each of them. Derived ids of
+conflict copies are an HMAC-SHA-512 of their inputs under a random per-vault id
+(docs/sync-1.md, section 2), and the merge rules are Hatchlock's own; they have not been
+reviewed by anyone outside the project. The merge never takes unlock methods from the copy.
+
 ### Post-quantum cryptography
 
 In December 2026 the U.S. government (the Office of the National Cyber Director, the NSA

@@ -61,6 +61,12 @@ record EntryV2(String kind, String title, String username, List<Url> urls, Strin
     }
 
     /** Whether format 7 knows the entry's kind; an entry of another kind is read-only (9.6). */
+    /** This entry with another {@code ext} (e.g. {@code ext.sync} written, which is not content). */
+    EntryV2 withExt(JsonValue.Obj newExt) {
+        return new EntryV2(kind, title, username, urls, token, secret, history, notes, fields, attachments, tags,
+                favorite, expires, reprompt, trashed, rev, created, updated, newExt, crit);
+    }
+
     boolean knownKind() {
         return KINDS.contains(kind);
     }

@@ -307,6 +307,72 @@ describe("a program that took the app's address", () => {
   });
 });
 
+describe("a lock the server does not confirm at once", () => {
+  const refused = (status: number) => new Response(JSON.stringify({ error: "Busy" }), { status, headers: { "Content-Type": "application/json" } });
+
+  it("hides the entries at once and asks again until the vault is locked", async () => {
+    const mock = installMock();
+    let refuse = true;
+    mock.overrides.push((method, url) => (refuse && method === "POST" && url === "/api/lock" ? refused(429) : null));
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /^Lock/ }));
+    await screen.findByText(/Your entries are hidden, but the app has not confirmed the lock yet/);
+    expect(screen.queryByRole("heading", { name: /Passwords/ })).toBeNull();
+    refuse = false;
+    await screen.findByLabelText("Master passphrase", {}, { timeout: RETRY_DELAY_MS + 2000 });
+    expect(mock.callsTo("POST", "/api/lock")).toHaveLength(2);
+    expect(mock.server.dir.current.state).toBe("LOCKED");
+  }, RETRY_DELAY_MS + 8000);
+
+  it("does not show the entries again for a state asked for before", async () => {
+    const mock = installMock();
+    mock.overrides.push((method, url) => (method === "POST" && url === "/api/lock" ? refused(429) : null));
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /^Lock/ }));
+    await screen.findByText(/Your entries are hidden/);
+    const asked = mock.callsTo("GET", "/api/state").length;
+    window.location.hash = "#token=test-token"; // a second start reads the state again: unlocked
+    await waitFor(() => expect(mock.callsTo("GET", "/api/state").length).toBeGreaterThan(asked));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.getByText(/Your entries are hidden/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /Passwords/ })).toBeNull();
+  });
+
+  it("neither hides nor ends an unlock that comes before the next try", async () => {
+    const mock = installMock();
+    mock.overrides.push((method, url) => (method === "POST" && url === "/api/lock" ? refused(429) : null));
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /^Lock/ }));
+    await screen.findByText(/Your entries are hidden/);
+    mock.server.dir.current.lock(); // locked by another tab
+    window.location.hash = "#token=test-token"; // a second start finds the vault locked
+    await user.type(await screen.findByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(screen.getByRole("button", { name: /^Unlock/ }));
+    await waitForVault();
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS + 300));
+    expect(screen.getByRole("heading", { name: /Passwords/ })).toBeTruthy();
+    expect(mock.callsTo("POST", "/api/lock")).toHaveLength(1);
+  }, RETRY_DELAY_MS + 8000);
+
+  it("offers to quit while the lock is not confirmed", async () => {
+    const mock = installMock();
+    mock.overrides.push((method, url) => (method === "POST" && url === "/api/lock" ? refused(500) : null));
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /^Lock/ }));
+    await user.click(await screen.findByRole("button", { name: "Quit the app" }));
+    await screen.findByText("The app has been closed");
+    expect(mock.callsTo("POST", "/api/quit")).toHaveLength(1);
+  });
+});
+
 describe("quit without an answer", () => {
   it("says that the app was closed only if the request went out", async () => {
     const mock = installMock({ initial: "locked" });

@@ -312,11 +312,13 @@ below are all the server sends (a test checks this list against the server and t
 | `MASTER_RE_ENTRY_ONLY` | 400 |  | a re-entry with a passkey where the master passphrase itself is needed (`POST /api/entries/import-with-master`) |
 | `MASTER_TOO_SHORT` | 400 | `min` | a new master passphrase is too short |
 | `MEMORY_LOW` | 409 |  | the heap check refused moving a file (see "Attachments", import, the complete export with attachments) |
+| `MERGE_REFUSED` | 409 | `problem`: `other-key` · `damaged` · `too-large` (above 128 MiB) · `attachment-limit` · `keyring-conflict` · `keyring-full`, or another limit of docs/sync-1.md 5.4 | a conflict copy is not merged (`POST /api/vault/merge`); nothing was written |
 | `METHOD_NOT_ALLOWED` | 405 |  | method not allowed for this path |
 | `NEWER_SLOT` | 409 | `slot`: `master` · `recovery` | the slot was written by a newer version |
 | `NOTE_TOO_LARGE` | 400 | `max` (bytes) | the secret body of a note too long |
 | `NOT_AN_AGE_FILE` | 400 |  | the field is not an age file |
 | `NOT_A_BITWARDEN_EXPORT` | 400 |  | a JSON file without `items` |
+| `NOT_A_CONFLICT_COPY` | 409 | `title` | *Keep this version* or *Delete this version* of an entry that is no conflict copy |
 | `NOT_A_COPY` | 400 | `file` | `POST /api/vault/backups/trash` with a file that is not a copy of this vault |
 | `NOT_A_LOGIN` | 409 | `title`, `kind` | a login endpoint on an entry of another kind |
 | `NOT_A_ONE_PASSWORD_EXPORT` | 400 |  | a ZIP archive with `export.data` that is no 1PUX export (not JSON, or no `accounts`) |
@@ -406,7 +408,7 @@ below are all the server sends (a test checks this list against the server and t
 | `URL_NOT_REMOVABLE` | 400 | `count` | the URL of an entry with several websites cannot be removed by `PUT /api/entries/{id}` |
 | `USERNAME_ONLY_LOGIN` | 400 |  | only a login has a username |
 | `VALUE_INVALID_CHARACTER` | 400 |  | a text with an unpaired surrogate |
-| `VALUE_REQUIRED` | 400 | `what`: `master` · `newMaster` · `exportPassphrase` · `kind` · `fieldKind` · `keyFile` · `files` · `order` · `enabled` · `breachFile` · `characterClasses` · `policy` | a required value is empty or missing |
+| `VALUE_REQUIRED` | 400 | `what`: `master` · `newMaster` · `exportPassphrase` · `kind` · `fieldKind` · `keyFile` · `files` · `order` · `enabled` · `breachFile` · `characterClasses` · `policy` · `file` | a required value is empty or missing |
 | `VAULT_ALREADY_CREATED` | 409 |  | `POST /api/vault` on a vault that exists |
 | `VAULT_CORRUPTED` | 500 |  | the vault data failed its integrity check |
 | `VAULT_EXISTS` | 409 |  | a vault of that name exists |
@@ -582,7 +584,8 @@ the English texts.
   "entryKind": "login",                  // login, note, card, identity, other, or a kind of a later version
   "details": {                           // null for a vault without kinds (its entries are logins)
     "kind": "card", "urls": ["…"], "fields": [Field, …], "tags": [], "favorite": false,
-    "expires": null, "reprompt": false, "hasPassword": false, "readOnly": false, "trashed": null, "rev": 3
+    "expires": null, "reprompt": false, "hasPassword": false, "readOnly": false, "trashed": null, "rev": 3,
+    "conflict": null                     // a conflict copy: see "Conflict copies"
   }
 }
 ```
@@ -952,7 +955,7 @@ vault too (`POST /api/vault/rekey/new`). The web app says so before the removal 
 
 ### Passkeys
 
-A passkey opens the vault through the WebAuthn PRF extension (DESIGN.md 9.21): only in the web app, at
+A passkey opens the vault through the WebAuthn PRF extension (DESIGN.md 9.22): only in the web app, at
 `http://localhost:<port>`, with the RP ID `localhost`. Binary values in JSON are base64url without padding.
 
 #### `POST /api/passkey/options` – what the browser needs to ask for a passkey
@@ -1192,9 +1195,32 @@ current vault is included even if it has not been created yet.
 `conflictCopies` lists the other `.db` files of the directory (file names,
 sorted; not hidden files, not subfolders): their names are no vault names, so
 they are typically copies a sync service made (DESIGN.md 9.4). `vault` is the
-vault whose name the file name starts with, or `null`. A hint only: no
-endpoint opens or changes them; `hatch vaults restore <file> <name>` takes one
-in as a new vault.
+vault whose name the file name starts with, or `null`. Listing opens nothing;
+no endpoint changes their content. `POST /api/vault/merge` merges one into the open
+vault; `hatch vaults restore <file> <name>` takes one in as a new vault.
+
+#### `POST /api/vault/merge` – merge a conflict copy into the open vault
+Body `{ "file": "vault (conflicted copy 2026-12-24).db" }`: a file name of
+`conflictCopies`, nothing else (no path). The vault must be unlocked and writable.
+The file is copied into a private temporary file and verified with the vault's
+key (DESIGN.md 9.22); it is never changed. Every version of every entry is kept
+(see "Conflict copies"); unlock methods are never taken from the copy. One
+transaction: a refusal writes nothing.
+→ `200 { "changed": true, "added": 1, "updated": 2, "removed": 0, "copies": ["<id>"], "heldSlots": 0, "settings": [] }`
+(`changed` false: the vault held everything already and nothing was written;
+`added`, `updated`, `removed`: entries; `copies`: the conflict copies made;
+`heldSlots`: unlock methods that differ and were not taken over; `settings`:
+`cardNumberHint` or `browserAccess` where the copy's value was taken)
+· `400 VALUE_REQUIRED` (`what: "file"`) not a listed copy
+· `400` not a vault file of this format · `409 MERGE_REFUSED` (`problem`)
+· `409 MEMORY_LOW` (too little free memory for this copy right now)
+· `409 VAULT_READ_ONLY` · `423`.
+
+#### `POST /api/vault/merge/trash` – move a merged conflict copy into the trash folder
+Body `{ "file": "vault (conflicted copy 2026-12-24).db" }`: a file name of `conflictCopies`, as for the
+merge. The file is moved to `.trash/` of the vault folder; nothing is deleted.
+→ `200 { "trashedTo": "/…/.trash/vault (conflicted copy 2026-12-24).db" }`
+· `400 VALUE_REQUIRED` (`what: "file"`) · `423`.
 
 #### `POST /api/vaults/open` – switch to another vault
 Body: `{ "name": "work" }`. Locks the current vault (wiping its keys) and
@@ -1625,6 +1651,25 @@ it.
 - `POST /api/entries/{id}/restore` → `200 Entry` · `409` not in the trash.
 - `GET /api/trash` → `200 [Entry, …]`, the entries in the trash, ordered like `GET /api/entries`.
 
+### Conflict copies
+`"conflict": { "of": "<id>", "why": "edit" | "purge" | "rekey", "main": "entry" | "trash" | "gone", "mainAttachments": true }`
+
+A merge of a conflict copy (`POST /api/vault/merge`) keeps every version of every entry: where the
+vault and the copy changed an entry differently, the later edit stays the entry and the other is kept
+as a **conflict copy**, an entry of its own whose `conflict` names the entry it was split from (`of`)
+and why (`edit`: changed in both; `purge`: changed in one, deleted in the other; `rekey`: changed
+before a re-key). `main` says where that entry is now: in the vault, in the trash, or deleted for good;
+`mainAttachments` whether it has attachments (one that both versions had is kept with it only). A copy
+is listed, searched and opened like any entry (docs/concepts/folder-sync.md 9.2).
+- `POST /api/entries/{id}/keep-version` → `200 EntryDetails` of the entry that now holds this version:
+  the entry it was split from becomes its content (`rev` + 1; its secrets sealed anew for that entry,
+  its attachments moved there, the entry's own attachments kept, `reprompt` set if either version has
+  it) and the copy is deleted for good. If
+  that entry is gone, the copy just loses its mark. · `409 NOT_A_CONFLICT_COPY` · `409 ENTRY_READ_ONLY`
+  · `400 TOO_MANY_ATTACHMENTS` (more than 10 attachments together).
+- `POST /api/entries/{id}/delete-version` → `204`: the copy is deleted for good (a tombstone keeps it
+  deleted in later merges). · `409 NOT_A_CONFLICT_COPY` · `409 ENTRY_READ_ONLY`.
+
 ### `POST /api/entries/{id}/password` – reveal a password
 Optional query `?history=<n>` (0 = most recent previous password).
 → `200`, `Content-Type: text/plain; charset=utf-8`, body = the password, nothing else ·
@@ -1653,6 +1698,7 @@ with `409`; an entry in the trash is refused with `409` until it is restored.
   "expires": "2029-03",                                        // YYYY-MM-DD, YYYY-MM or null
   "reprompt": false, "hasPassword": false, "readOnly": false,
   "trashed": null, "rev": 3, "created": "…", "updated": "…",
+  "conflict": null,                                            // see "Conflict copies"
   "fields": [
     { "id": "…", "kind": "text",   "label": "Holder", "role": "card.holder", "value": "Jane", "hint": null, "known": true },
     { "id": "…", "kind": "hidden", "label": "Number", "role": "card.number", "value": null, "hint": "4242", "known": true },

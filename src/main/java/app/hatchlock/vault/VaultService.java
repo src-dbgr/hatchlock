@@ -395,6 +395,33 @@ public interface VaultService {
     }
 
     /**
+     * <i>Keep this version</i> of a conflict copy (concept folder-sync 9.2): the entry it was split from becomes
+     * this content, and the copy is purged.
+     *
+     * @return the entry that holds the kept version
+     * @throws app.hatchlock.message.RefusedException {@code NOT_A_CONFLICT_COPY}
+     */
+    default EntryDetails keepConflictVersion(java.util.UUID id) {
+        throw new UnsupportedOperationException("This vault has no conflict copies");
+    }
+
+    /** <i>Delete this version</i> of a conflict copy: it is purged at once. */
+    default void deleteConflictVersion(java.util.UUID id) {
+        throw new UnsupportedOperationException("This vault has no conflict copies");
+    }
+
+    /**
+     * Merges a conflict copy of this vault into it (concept folder-sync 8.4); the copy is not changed. Needs the
+     * vault unlocked and writable.
+     *
+     * @throws app.hatchlock.message.RefusedException {@link app.hatchlock.message.Code#MERGE_REFUSED}: nothing
+     *                                                was written
+     */
+    default MergeOutcome mergeCopy(java.nio.file.Path copy) {
+        throw new UnsupportedOperationException("This vault cannot merge copies");
+    }
+
+    /**
      * The forget step after a re-key (concept 9.3), once every writable entry is checked off: removes the previous
      * passwords of every entry from before the re-key (their secret records deleted, the keys of their tokens
      * dropped from the keyring with the last token that needs them) and closes the rotation list.

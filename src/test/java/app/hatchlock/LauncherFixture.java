@@ -10,6 +10,6 @@ public final class LauncherFixture {
     }
 
     public static void main(String[] args) throws Exception {
-        System.exit(HardenedJvm.run(new ProcessBuilder("sh", "-c", "echo $$; exec sleep 300").inheritIO()));
+        System.exit(HardenedJvm.run(new ProcessBuilder("/bin/sh", "-c", "echo $$; exec sleep 300").inheritIO()));
     }
 }

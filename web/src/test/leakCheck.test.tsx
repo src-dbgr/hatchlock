@@ -84,7 +84,7 @@ describe("leak check of a new passphrase against the remembered Pwned Passwords 
     expect(second![1]).toBe(SAMPLE_MASTER);
   });
 
-  it("creates the vault with the key file saved last when the first passphrase was refused", async () => {
+  it("keeps the key file the user saved when the first passphrase was refused", async () => {
     const mock = installMock({ initial: "uninitialized" });
     refuseOnce(mock, "POST", "/api/vault");
     const user = userEvent.setup();
@@ -108,16 +108,51 @@ describe("leak check of a new passphrase against the remembered Pwned Passwords 
     await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
     await confirmRecoveryCode(user);
     await waitFor(() => expect(formError()?.trim()).toBe(REFUSED));
-    // the form is new, and so is its key file
+    // back at the form, the saved key file is still the vault's: shown as saved, no second one is made
     await passphrase(SAMPLE_MASTER);
-    const secondKey = await saveKeyFile();
-    expect(secondKey).not.toEqual(firstKey);
+    expect(keyFileBytesFromText(screen.getByLabelText("Key text").textContent!)).toEqual(firstKey);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "I have saved the key file" }).checked).toBe(true);
     await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
     await confirmRecoveryCode(user);
     await waitForVault();
     const sent = mock.callsTo("POST", "/api/vault").map((c) => parseSecretFrame(c.body, 4)[0]);
-    expect(sent).toEqual([firstKey, secondKey]);
+    expect(sent).toEqual([firstKey, firstKey]);
+    expect(mock.callsTo("POST", "/api/keyfile/new")).toHaveLength(1);
     expect(mock.callsTo("POST", "/api/slots/recovery/new")).toHaveLength(1); // the code stayed the same
+  });
+
+  it("sends no key file once the user decides against it after a refusal", async () => {
+    const mock = installMock({ initial: "uninitialized" });
+    refuseOnce(mock, "POST", "/api/vault");
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Create vault/ });
+    const passphrase = async (value: string) => {
+      for (const label of ["Master passphrase", "Repeat master passphrase"]) {
+        await user.clear(screen.getByLabelText(label));
+        await user.type(screen.getByLabelText(label), value);
+      }
+    };
+    await passphrase(LEAKED);
+    await user.click(screen.getByRole("button", { name: /Add a key file/ }));
+    await user.click(screen.getByRole("button", { name: "Create key file" }));
+    const dropped = (await screen.findByLabelText("Key text")).textContent;
+    await user.click(screen.getByRole("checkbox", { name: "I have saved the key file" }));
+    await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
+    await confirmRecoveryCode(user);
+    await waitFor(() => expect(formError()?.trim()).toBe(REFUSED));
+    await passphrase(SAMPLE_MASTER);
+    await user.click(screen.getByRole("button", { name: /without a key file|don.t use/i }));
+    // asked for again it is a new one
+    await user.click(screen.getByRole("button", { name: "Create key file" }));
+    expect((await screen.findByLabelText("Key text")).textContent).not.toBe(dropped);
+    await user.click(screen.getByRole("button", { name: /without a key file|don.t use/i }));
+    await user.click(screen.getByRole("button", { name: "Next: your recovery code" }));
+    await confirmRecoveryCode(user);
+    await waitForVault();
+    const keys = mock.callsTo("POST", "/api/vault").map((c) => parseSecretFrame(c.body, 4)[0]!.length);
+    expect(keys[0]).toBeGreaterThan(0);
+    expect(keys[1]).toBe(0);
   });
 
   it("goes on when the file cannot be used, and says the check was skipped and why", async () => {

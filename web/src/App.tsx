@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, forgetProof, isFatal, setSessionToken } from "./api/client";
 import type { StateInfo } from "./api/types";
 import { AlertIcon, PowerIcon } from "./components/Icons";
@@ -8,7 +8,7 @@ import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
 import { useI18n } from "./i18n";
 import { awayNotice, lockedMessage } from "./lib/format";
 import { RepromptCancelled } from "./lib/reprompt";
-import { forgetToken, goneReason, leaveAfterStop, type GoneReason } from "./lib/stopped";
+import { forgetToken, goneReason, leaveAfterStop, RETRY_DELAY_MS, type GoneReason } from "./lib/stopped";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
@@ -35,6 +35,8 @@ type Screen =
   | { kind: "locked"; notice: string | null }
   | { kind: "tooNew" }
   | { kind: "vault" }
+  /** The user locked, the server has not confirmed it yet; `failed` after a try that did not work. */
+  | { kind: "locking"; failed: boolean }
   | { kind: "recover"; interrupted: boolean };
 
 /** Reads the token (hash → sessionStorage, hash stripped) and hands it to the API client. */
@@ -75,6 +77,8 @@ export function App() {
   const checkingRef = useRef(false);
   /** Counts the sessions of this document (a second start hands over a new token): a retry of an older one is void. */
   const sessionRef = useRef(0);
+  /** The lock that is not confirmed yet: nothing may show the entries again meanwhile (see lock). */
+  const lockingRef = useRef<{ readonly notice: string | null } | null>(null);
   /** Set once the app is gone (or unmounted): nothing here asks it again. */
   const stoppedRef = useRef(false);
 
@@ -116,7 +120,11 @@ export function App() {
             return;
           }
           void clipboard.flush();
-          setScreen({ kind: "locked", notice: lockedMessage(infoRef.current?.idleLockSeconds ?? 0) });
+          setScreen({
+            kind: "locked",
+            // the user's own lock got through, only its answer did not come first
+            notice: lockingRef.current !== null ? lockingRef.current.notice : lockedMessage(infoRef.current?.idleLockSeconds ?? 0),
+          });
           return;
         case "session":
           setScreen({ kind: "fatal", reason: "session" });
@@ -154,6 +162,7 @@ export function App() {
       try {
         const next = await api.state();
         setInfo(next);
+        if (lockingRef.current !== null && next.state === "UNLOCKED") return; // asked before the lock got through
         setScreen(screenFor(next, notice));
       } catch (err) {
         handleError(err);
@@ -234,19 +243,48 @@ export function App() {
   // Leaving the page (unmount): do not leave a copied password behind.
   useEffect(() => () => void clipboard.flush(), [clipboard]);
 
+  // A lock is pending only as long as its screen shows: whatever replaces it (the lock screen after another
+  // answer, a message that the app is gone) ends it, so it can never hide or end a later unlock. In the
+  // commit itself: a later effect of the screen before could end a lock that has just begun.
+  useLayoutEffect(() => {
+    if (screen.kind !== "locking") lockingRef.current = null;
+  }, [screen]);
+
+  /**
+   * Hides the entries at once, whatever the server answers, then asks for the lock until it is confirmed
+   * (an earlier answer may have been lost, or the rate limit is used up by another program), the app is
+   * gone or this tab ends.
+   */
   const lock = useCallback(
     async (reason: "manual" | "idle") => {
-      await clipboard.flush();
+      if (lockingRef.current !== null) return;
+      const mine = { notice: reason === "idle" ? lockedMessage(infoRef.current?.idleLockSeconds ?? 0) : null };
+      lockingRef.current = mine;
+      const pending = () => lockingRef.current === mine && !stoppedRef.current;
+      const failed = () => setScreen((s) => (s.kind === "locking" ? { kind: "locking", failed: true } : s));
+      setScreen({ kind: "locking", failed: false });
+      void clipboard.flush();
+      const slow = setTimeout(() => pending() && failed(), RETRY_DELAY_MS); // no answer at all yet
       try {
-        await api.lock();
-      } catch (err) {
-        if (!(err instanceof ApiError && err.kind === "locked")) {
-          handleError(err);
-          return;
+        while (pending()) {
+          try {
+            await api.lock(pending);
+            break;
+          } catch (err) {
+            if (!pending()) return;
+            if (err instanceof ApiError && err.kind === "locked") break;
+            if (isFatal(err)) {
+              handleError(err); // no answer: it finds out whether the app is gone
+              if (!(err instanceof ApiError && err.kind === "network")) return;
+            }
+            failed();
+            await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+          }
         }
+        if (pending()) setScreen({ kind: "locked", notice: mine.notice });
+      } finally {
+        clearTimeout(slow);
       }
-      const notice = reason === "idle" ? lockedMessage(infoRef.current?.idleLockSeconds ?? 0) : null;
-      setScreen({ kind: "locked", notice });
     },
     [clipboard, handleError],
   );
@@ -327,13 +365,26 @@ export function App() {
         );
       case "loading":
         return <LoadingScreen />;
+      case "locking":
+        return (
+          <MessageScreen title={t("app.locking.title")}>
+            <p className="muted" role="status">
+              {screen.failed ? t("app.locking.failed") : null}
+            </p>
+            {screen.failed ? (
+              <button type="button" className="button" onClick={() => void quit()}>
+                <PowerIcon /> {t("app.quit.button")}
+              </button>
+            ) : null}
+          </MessageScreen>
+        );
       default:
         break;
     }
     if (services === null) return <LoadingScreen />;
     return (
       <AppContext.Provider value={services}>
-        {screen.kind === "create" ? <CreateVault onCreated={() => void refresh()} /> : null}
+        {screen.kind === "create" ? <CreateVault key={info?.vault.name} onCreated={() => void refresh()} /> : null}
         {screen.kind === "locked" ? (
           <Unlock
             notice={screen.notice}

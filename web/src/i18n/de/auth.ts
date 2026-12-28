@@ -35,6 +35,7 @@ export const auth: Translation<typeof source> = {
   "auth.keyFile.copyFailed": "Kopieren in die Zwischenablage nicht möglich.",
   "auth.keyFile.saving":
     "Ihr Browser speichert {fileName}. Legen Sie die Datei auf einen USB-Stick und bewahren Sie eine Sicherung auf – zum Beispiel diesen Schlüsseltext auf Papier.",
+  "auth.keyFile.kept": "Diese Schlüsseldatei haben Sie bereits als {fileName} gespeichert. Sie bleibt die Datei für diesen Tresor.",
   "auth.keyFile.keyText": "Schlüsseltext",
   "auth.keyFile.downloadAgain": "Erneut herunterladen",
   "auth.keyFile.saved": "Ich habe die Schlüsseldatei gespeichert",

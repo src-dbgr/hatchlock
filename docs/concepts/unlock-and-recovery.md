@@ -23,7 +23,7 @@ concept left open or could not foresee: the rotation list is derived instead of 
 step 4), a re-key of this version removes passkey and device slots with the user's consent (9.2 step 3), and the forget step removes every previous password of the entries from before the
 re-key (9.3). Phase 5 (memory hardening: `PR_SET_DUMPABLE` and `RLIMIT_CORE` through the Foreign Function
 API, section 11) is implemented after 2.2.0, as DESIGN 7.2 describes, for the app, `hatch` and the relay; on
-Windows nothing is done (DESIGN 7.2 says why). Phase 3 (passkey slots) is implemented after 2.3.0, as DESIGN 9.21
+Windows nothing is done (DESIGN 7.2 says why). Phase 3 (passkey slots) is implemented after 2.3.0, as DESIGN 9.22
 describes; section 16 lists the details this concept left open and what is not built. Everything else here is not implemented yet. Section numbers of the form
 "DESIGN 9.1" refer to [DESIGN.md](../../DESIGN.md), which describes what the code
 does.*
@@ -2051,7 +2051,7 @@ L. **localhost** (section 6), its own release after U, **after a second
    provider without PRF); end-to-end tests in Chrome with a CDP virtual
    authenticator with PRF (`WebAuthn.addVirtualAuthenticator`, `hasPrf`),
    including UV off → refused.
-   *Implemented* (DESIGN 9.21). Decided where this concept left it open, each time for the safer simple way:
+   *Implemented* (DESIGN 9.22). Decided where this concept left it open, each time for the safer simple way:
    * The server checks `clientDataJSON` as well (7.2).
    * The re-entry of an enrollment comes with the request for the options, with the passkey's name; the offer is
      then good for one commit within this unlock (as for a new recovery code), so a mistyped master is found before

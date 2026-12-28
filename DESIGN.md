@@ -453,6 +453,28 @@ garbage collector.** What remains is listed at the end of this section.
     `_JAVA_OPTIONS`, so the same check of the options in effect decides: a
     weakened JVM refuses to start, a variable that leaves the hardening intact
     (say a `-D` option) gets one note on standard error.
+  * Started from the desktop (macOS Finder or Dock, the Windows launcher,
+    which has no console, a Linux desktop entry), nobody sees standard error,
+    and the app would silently not appear. So when the browser app (no
+    command, no `--no-browser`) is refused and the JVM was started by the
+    app's own launcher (`jpackage.app-path` ends in `Hatchlock`, not `hatch`
+    or the relay), it also opens a page in the default browser
+    (`web.WeakenedJvmPage`) the way the app opens its own address
+    (`BrowserLauncher.showPage`: an owner-only temporary file, opened with
+    `open`, `rundll32 url.dll,FileProtocolHandler` or `xdg-open` with the
+    file's path as the one argument, deleted once the browser has read it).
+    The page has no script and a Content Security Policy of
+    `default-src 'none'`; it names the weakened settings and the variables
+    that are set (from the fixed lists of `JvmOptions`, reduced to plain
+    characters and escaped), never a value, and says where desktop apps get
+    such variables on that system (`launchctl setenv` on macOS, the user and
+    system environment variables on Windows, `~/.profile`, `environment.d`
+    or `/etc/environment` on Linux). The weakened process does nothing else:
+    no vault, no input, no server. A native dialog (`osascript`, PowerShell
+    or `msg`, `zenity`/`kdialog`) was not taken: three tools with their own
+    quoting, missing on many systems (`msg` on Windows Home, `zenity` and
+    `kdialog` on many Linux desktops), while a browser is what the app needs
+    anyway.
   * The relay of the browser bridge (`hatchlock-bridge`, 9.19) is a jpackage
     launcher as well, started by the browser with the browser's environment.
     It runs the same check against its own flags (`Relay.JVM_FLAGS`: no
@@ -582,7 +604,7 @@ recovery slot: SK_R = HKDF-Expand(Argon2id(32 secret bytes, recovery salt, slot 
 
 `seal` is the record encryption of section 9.2. Each **key slot** (a row of the `slots`
 table) wraps the same `DK` under the key of one way in: the master passphrase (with its
-optional key file), a passkey (WebAuthn PRF, 9.21), the recovery code (9.12), and the device
+optional key file), a passkey (WebAuthn PRF, 9.22), the recovery code (9.12), and the device
 keys of native apps, which this app lists and removes but never uses
 (docs/vault-format-7.md, section 4). The vault unlocks with the master slot or a passkey slot; the recovery
 slot opens nothing but the restricted recover flow (9.12). Opening a slot is the check of its
@@ -622,7 +644,7 @@ sequences of slot operations against a model of these sets (`SlotPolicyPropertyT
   request, a *re-entry*: an export (9.10), every change of the slots (the master, the key file, passkeys,
   a new recovery code, a removed device), a re-key and the forget step (9.20), and the import of a
   foreign token (9.5), which needs the master itself. The user chooses the master or, if the vault has
-  one, a passkey (9.21). For the master the vault derives `KEK` (one Argon2id run),
+  one, a passkey (9.22). For the master the vault derives `KEK` (one Argon2id run),
   opens its master slot with it (and the key file, if the slot has one); for a passkey it opens that
   passkey's slot. It compares the data
   key it yields with the one it holds, in constant time; a wrong secret changes nothing. There
@@ -1040,9 +1062,12 @@ the Epsilon GC.
   never vaults and edits in them are stranded. The vault list of the web app
   (*Manage vaults*) and `hatch vaults` name every other `.db` file of the folder
   (not hidden ones, not in subfolders) under "Possible sync conflict copies",
-  with the vault whose name it starts with, and point to `hatch vaults
-  restore`. Only names are read: nothing is opened (a cloud placeholder is not
-  downloaded), changed or deleted. Limits: a copy whose name happens to be a
+  with the vault whose name it starts with. Listing reads names only: nothing is
+  opened (a cloud placeholder is not downloaded), changed or deleted. *Merge into
+  <vault>* (web app, the open and unlocked vault; `POST /api/vault/merge` takes only
+  a file of that list, by name) and `hatch vaults merge <file> <vault>` bring a
+  copy's changes back (9.21); `hatch vaults restore` takes one in as a vault of
+  its own. Limits: a copy whose name happens to be a
   valid vault name (OneDrive's `vault-laptop.db` from a computer named in lower
   case) is listed as a vault of its own, not as a copy; on a case-insensitive
   file system a file renamed by hand to `Vault.db` is listed as a copy, and
@@ -1195,7 +1220,7 @@ Tokens alone (outside the vault, section 3) still give no oracle.
 **With a key file (section 9.3) this oracle disappears**, because without the
 key file the master slot cannot be checked. The other kinds of slot rest on 256-bit secrets
 and give no oracle for the master: the recovery code (9.12, with Argon2id on top), and
-passkeys (9.21) and device keys. A vault without a master slot has no such oracle at all.
+passkeys (9.22) and device keys. A vault without a master slot has no such oracle at all.
 
 ### 9.9 Read-only vaults and copies
 
@@ -1709,7 +1734,7 @@ write the new ones (new salts, sequence + 1); the vault is unlocked. Until that 
 is written: cancelling, the idle lock, closing the tab or a failed confirmation leave the vault
 byte-identical, and the old code and master keep working; the idle lock and the lock on wake
 end the flow like any other unlocked state. Recovery sets a new master, or leaves the vault
-without one if a passkey of the vault opened its slot in this flow (9.21). A read-only vault cannot be
+without one if a passkey of the vault opened its slot in this flow (9.22). A read-only vault cannot be
 recovered (the flow ends with a write); it is refused before the code is used.
 
 **A new code** (`hatch recovery-code new`, *Security → Create a new recovery code*) needs a
@@ -1820,9 +1845,10 @@ refers to, every attachment header and chunk of its attachments, the keyring key
 remaining token needs, and in its place a **tombstone**, a sealed record under the same id (aad
 `tombstone/<id>`) with the time of the purge, the entry's last `rev` + 1 and an empty `ext`.
 Nothing else of the entry remains, and an entry and a tombstone with the same id never exist
-together (checked on unlock). Tombstones tell the planned sync that an entry was deleted on
-purpose, so they are never removed in format 7 (about 150 bytes each); the sync decides later
-when they can go. `VaultService.delete` (`hatch rm`, `DELETE /api/entries/{id}`) is such a purge
+together (checked on unlock). Its `ext` holds the entry's `ext.sync` with one more edit of this
+device (9.21), so that a merge knows which versions the purge had seen. Tombstones tell a merge
+that an entry was deleted on purpose, so they are never removed in format 7 (about 150 bytes
+each). `VaultService.delete` (`hatch rm`, `DELETE /api/entries/{id}`) is such a purge
 at once (*delete for good*). An **interactive** unlock of a writable vault purges every entry
 trashed more than 30 days before (wall clock; a clock set forward purges early, only what the
 user deleted), all in one transaction; a non-interactive unlock never writes, and a read-only
@@ -2304,8 +2330,9 @@ itself at start (`CoreDumps`, 7.2), a failure as one line on standard error. Ste
    flag undone or code loaded (typically by `_JAVA_OPTIONS` or `JAVA_TOOL_OPTIONS` in the browser's
    environment) ends it with one line on standard error, naming the settings and the variables set but
    no value, and exit code 4, nothing sent. The extension sees a host that exited before any answer
-   (`HOST_EXITED`) and shows "The connection to Hatchlock stopped." with its general advice to set up
-   the browsers again; the cause is in the browser's log of native hosts.
+   (`HOST_EXITED`) and shows "The connection to Hatchlock stopped." with a list of likely causes,
+   Java option variables in the browser's environment among them; the exact cause is in the browser's
+   log of native hosts.
 1. The canonical caller `O` from the browser's arguments (`chrome-extension://<id>/`, Firefox's
    manifest path and add-on id); any other form ends it with exit code 2.
 2. Started from an installation, the installation check below on itself; if it fails, a line on
@@ -2612,7 +2639,64 @@ site has the new password the previous ones are no longer needed. It is irrevers
 and no passkey or device slots (concept 8; the others are pointed to the web app), `hatch rotation [done <entry> |
 forget]` for the list.
 
-### 9.21 Passkeys
+### 9.21 Version vectors and the merge of a conflict copy
+
+Concept docs/concepts/folder-sync.md (phase 1), rules docs/sync-1.md. Sync through a folder
+(snapshots per device, phase 2) is not built; what is built is what it rests on, and the manual
+merge of a conflict copy that a sync service left next to a vault in a synced folder.
+
+* **Device id.** Each vault has an id for this computer: 8 random hex digits in the local file
+  `sync/<sha256>.json` beside the lock files (9.4; `<sha256>` as for the lock file), never in
+  the vault or its folder, with the highest counter given out under it for every entry (the entry
+  id hashed). It is created at the first write and holds no secret. Losing it costs a new id, never
+  data. A counter must never stand for two contents, or a merge would drop an edit: at the first
+  write after an unlock the vault must hold exactly the recorded counters, otherwise (a sync service
+  put another computer's file in its place, a restore, a damaged local file) this computer takes a
+  new id. Counters are recorded on disk before the transaction that uses them commits
+  (`DeviceCounters`, `DeviceIdentity`; concept 3.3). An instance without a lock (a vault in `backups/`, a read-only folder)
+  has none and writes as a version without sync.
+* **`ext.sync` on every edit.** Every write that changes an entry's content (a new `rev`) sets
+  the entry's `ext.sync` (F7 §12.3): its version vector with one more edit of this device, its
+  bases, and `rev`. Edits of a version without sync since (a `rev` above `ext.sync.rev`) are
+  counted to this device first. A new entry has none: its vector is empty, which is what a merge
+  makes of it. `ext.sync` is not content (`rev` and `updated` stay) and not in the byte count of
+  F7 §9.9. A purge writes it into the tombstone (9.14).
+* **The merge.** `SqliteVault.mergeCopy` (CLI and web app) copies the file into a private
+  temporary file in the local folder `sync/tmp` (`VACUUM INTO` through a read-only connection with
+  `trusted_schema = OFF`; the source is never changed; a file left there by a killed merge of the
+  same vault is removed first), refuses one above 128 MiB before SQLite reads it, refuses one of another format, with a hot journal or in WAL mode
+  (as `hatch vaults restore`), and verifies the copy as an unlock verifies a vault (F7 §18.2),
+  with this vault's record key: a copy under another key (re-keyed since, another vault) is
+  refused. Every attachment the vault does not hold is read and checked against its digest
+  (F7 §14.4), since the manifest covers chunks by id only. The merge itself is section 5 of
+  docs/sync-1.md with two inputs, the materialised vault and the copy (`LocalMerge`): versions
+  that one side's vector dominates are replaced; concurrent versions are both kept, the later
+  `updated` as the entry and the other as a **conflict copy** under a derived id (its secrets and
+  attachments under derived ids too); tombstones delete what they had seen and leave a
+  concurrently changed version as a copy. The vault's sync id (`sync.vault`, made at the first
+  merge) is used for derived ids, also if the copy names another one. Slots are never taken
+  from the copy (the differences are reported); settings merge by docs/sync-1.md 9.2 and the
+  outcome names any that changed. No sequence number is recorded.
+* **All or nothing.** Only what differs is written, in one transaction (`BEGIN IMMEDIATE`, the
+  manifest compared). Before the commit the vault as the write would leave it is read back and
+  verified as an unlock verifies it. Any refusal (damage, another key, a secret id with other
+  content, 32 MiB of attachments in the union, a full keyring) writes nothing and is reported as
+  `MERGE_REFUSED` with its `problem`. A second merge of the same copy finds nothing to write.
+  Secrets are opened into byte arrays that are wiped after the merge (7).
+* **Memory.** Before it reads the records, before it checks the copy's attachments and before it
+  seals anything, the merge asks `HeapCheck` (7.2) for what the step allocates, computed from the
+  number and length of the records (`MergeMemoryTest`: 502 MiB for 2 × 2 000 entries that all
+  differ, about 6 bytes per byte of new attachments). Too little is refused as `MEMORY_LOW`.
+* **Conflict review** (concept 9.2). A conflict copy carries `ext.sync.copy` (the entry it was
+  split from, and why). The web app marks it ("Second version"), shows a banner and a filter
+  *Conflicts*, says when both versions were changed and whether the other one is in the list, in the
+  trash or gone, and offers *Keep this version* (the entry becomes the copy's content, `rev` + 1,
+  an edit like any other for its vector, the copy's secrets sealed anew for it and its attachments moved,
+  the entry's own attachments kept, the re-prompt flag set if either version has it; the copy is then
+  purged) and *Delete this version* (the copy is purged; the question says what is left). A copy
+  that is read-only for this version offers neither.
+
+### 9.22 Passkeys
 
 A passkey slot wraps `DK` under a key only that passkey can make again (concept
 [unlock-and-recovery](docs/concepts/unlock-and-recovery.md), 3.2 and 7; docs/vault-format-7.md, section 4; docs/API.md,
