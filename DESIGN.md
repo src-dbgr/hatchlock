@@ -1397,7 +1397,10 @@ memory 1 MiB to 1 GiB, parallelism 1 to 64, and **memory in MiB × passes at mos
 650 million rounds. The import runs once, so this budget is accepted: the web app runs the preview and the
 import as jobs it polls (`POST /api/import/keepass`, `GET /api/import/jobs/{job}`; a request may not last
 10 s, section 10) and shows the elapsed time against an estimate from the speed of the last run; the user can
-cancel. The AES-KDF loop looks at the cancel flag every 2^20 rounds; Bouncy Castle's Argon2 cannot be stopped,
+cancel. The AES-KDF loop encrypts from one array of 32 bytes into another in turn and wipes both: with the same
+array for input and output the JDK allocates a copy of the input at every call, which under the Epsilon GC would
+fill the heap within 100 million rounds, before the file is authenticated, and leave key material in it. It looks
+at the cancel flag every 2^20 rounds; Bouncy Castle's Argon2 cannot be stopped,
 so a cancelled Argon2 run finishes under the pool's lock and its result is wiped unused. Jobs run on one worker,
 one after the other: a job cancelled while it waits never starts, and Argon2 looks at the flag again once it holds
 the pool's lock, so cancelling and starting again delays an unlock by at most the one run already going; a second

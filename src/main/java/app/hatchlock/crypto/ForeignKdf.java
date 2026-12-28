@@ -338,7 +338,9 @@ public final class ForeignKdf {
     /**
      * AES-KDF of KeePass: the 32-byte key encrypted {@code rounds} times with AES-256 in ECB mode under the seed
      * (two independent blocks), then hashed with SHA-256. The seed is no secret (it is in the file's header); the key
-     * passes only through arrays of this method, which are wiped. Runs on the JCE's AES (hardware instructions).
+     * passes only through two arrays of this method, which are wiped. Runs on the JCE's AES (hardware instructions),
+     * from one array into the other in turn: with the same array for input and output the JDK copies the input at
+     * every call, and under the Epsilon GC those copies, key material, would fill the heap round by round.
      *
      * @param cancelled looked at every 2^20 rounds
      * @return the transformed key (32 bytes); the caller wipes it
@@ -350,6 +352,7 @@ public final class ForeignKdf {
             throw new IllegalArgumentException("The AES-KDF key must have 32 bytes");
         }
         byte[] block = key.clone();
+        byte[] next = new byte[32];
         try {
             javax.crypto.Cipher aes = javax.crypto.Cipher.getInstance("AES/ECB/NoPadding");
             aes.init(javax.crypto.Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(seed, "AES"));
@@ -357,7 +360,10 @@ public final class ForeignKdf {
             for (long done = 0; done < rounds; ) {
                 long step = Math.min(AES_KDF_CANCEL_INTERVAL, rounds - done);
                 for (long i = 0; i < step; i++) {
-                    aes.update(block, 0, 32, block, 0);
+                    aes.update(block, 0, 32, next, 0);
+                    byte[] previous = block;
+                    block = next;
+                    next = previous;
                 }
                 done += step;
                 if (done < rounds && cancelled.getAsBoolean()) {
@@ -376,6 +382,7 @@ public final class ForeignKdf {
             throw new IllegalStateException("AES is not available", e);
         } finally {
             Arrays.fill(block, (byte) 0);
+            Arrays.fill(next, (byte) 0);
         }
     }
 }
