@@ -2590,11 +2590,12 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   differ, about 6 bytes per byte of new attachments). Too little is refused as `MEMORY_LOW`.
 * **Conflict review** (concept 9.2). A conflict copy carries `ext.sync.copy` (the entry it was
   split from, and why). The web app marks it ("Second version"), shows a banner and a filter
-  *Conflicts*, and offers *Keep this version* (the entry becomes the copy's content, `rev` + 1,
+  *Conflicts*, says when both versions were changed and whether the other one is in the list, in the
+  trash or gone, and offers *Keep this version* (the entry becomes the copy's content, `rev` + 1,
   an edit like any other for its vector, the copy's secrets sealed anew for it and its attachments moved,
   the entry's own attachments kept, the re-prompt flag set if either version has it; the copy is then
-  purged) and *Delete this version* (the copy
-  is purged). A copy that is read-only for this version offers neither.
+  purged) and *Delete this version* (the copy is purged; the question says what is left). A copy
+  that is read-only for this version offers neither.
 
 ## 10. Local web app
 

@@ -174,6 +174,48 @@ class MergeApiTest {
     }
 
     @Test
+    void theSecondVersionSaysWhereTheEntryIs() throws Exception {
+        start();
+        unlock();
+        String copyId = JSON.readTree(merge(COPY).body()).get("copies").get(0).asText();
+        String mainId = conflict(copyId).get("of").asText();
+        assertEquals("entry", conflict(copyId).get("main").asText());
+        assertFalse(conflict(copyId).get("mainAttachments").asBoolean());
+        vaults.attach(UUID.fromString(mainId), "a.txt", new byte[10]);
+        assertTrue(conflict(copyId).get("mainAttachments").asBoolean());
+        assertEquals(200, send("POST", "/api/entries/" + mainId + "/trash", null, null).statusCode());
+        assertEquals("trash", conflict(copyId).get("main").asText());
+        vaults.delete(UUID.fromString(mainId));
+        assertEquals("gone", conflict(copyId).get("main").asText());
+    }
+
+    private JsonNode conflict(String id) throws Exception {
+        return entries().stream().filter(e -> e.get("id").asText().equals(id)).findFirst().orElseThrow()
+                .get("details").get("conflict");
+    }
+
+    @Test
+    void aMergedCopyIsMovedToTheTrashFolderOnlyByItsListedName() throws Exception {
+        start();
+        String path = "/api/vault/merge/trash";
+        assertReason(send("POST", path, "application/json", JSON.writeValueAsBytes(java.util.Map.of("file", COPY))), 423,
+                "VAULT_LOCKED");
+        unlock();
+        for (String file : List.of("vault.db", "../" + COPY, ".trash/x.db")) {
+            assertReason(send("POST", path, "application/json", JSON.writeValueAsBytes(java.util.Map.of("file", file))),
+                    400, "VALUE_REQUIRED");
+        }
+        assertEquals(200, merge(COPY).statusCode());
+        assertTrue(Files.exists(dir.resolve(COPY)), "the merge leaves it");
+        HttpResponse<String> moved = send("POST", path, "application/json",
+                JSON.writeValueAsBytes(java.util.Map.of("file", COPY)));
+        assertEquals(200, moved.statusCode(), moved.body());
+        Path trashed = Path.of(JSON.readTree(moved.body()).get("trashedTo").asText());
+        assertTrue(Files.isRegularFile(trashed) && trashed.getParent().endsWith(".trash"), trashed.toString());
+        assertFalse(Files.exists(dir.resolve(COPY)));
+    }
+
+    @Test
     void deletingTheSecondVersionKeepsTheEntry() throws Exception {
         start();
         unlock();

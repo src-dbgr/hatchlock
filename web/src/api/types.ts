@@ -506,6 +506,10 @@ export interface EntryDetails {
 export interface ConflictMark {
   of: string;
   why: string;
+  /** Where that entry is now: in the vault, in the trash, or deleted for good. */
+  main: "entry" | "trash" | "gone";
+  /** Whether that entry has attachments: those both versions had are with it only. */
+  mainAttachments: boolean;
 }
 
 /** POST /api/vault/merge: what the merge of a conflict copy did. */

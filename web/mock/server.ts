@@ -240,6 +240,15 @@ export class MockServer {
       await this.delay(800);
       return json(200, vault.mergeCopy(file));
     }
+    if (route === "POST /api/vault/merge/trash") {
+      vault.requireUnlocked();
+      const { file } = parseJson(body) as { file?: unknown };
+      if (typeof file !== "string" || !dir.conflictCopies.includes(file)) {
+        throw new HttpError(400, "Choose one of the possible conflict copies of the vault folder", "VALUE_REQUIRED", { what: "file" });
+      }
+      dir.conflictCopies = dir.conflictCopies.filter((f) => f !== file);
+      return json(200, { trashedTo: `${dir.directory}/.trash/${file}` });
+    }
     if (route === "GET /api/vault/backups") return json(200, { files: vault.listOldCopies() });
     if (route === "POST /api/vault/backups/trash") {
       return json(200, { trashed: vault.trashOldCopies(parseJson(body), `${dir.directory}/.trash`) });

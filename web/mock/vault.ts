@@ -74,8 +74,8 @@ export interface EntryDetails {
   rev: number;
   created: string;
   updated: string;
-  /** a conflict copy: the entry it was split from, and why (concept folder-sync 5.4) */
-  conflict: { of: string; why: string } | null;
+  /** a conflict copy: the entry it was split from, why, and where that entry is now (concept folder-sync 5.4) */
+  conflict: { of: string; why: string; main: "entry" | "trash" | "gone"; mainAttachments: boolean } | null;
 }
 
 interface StoredField {
@@ -904,7 +904,17 @@ export class MockVault {
       rev: e.rev,
       created: e.created,
       updated: e.updated,
-      conflict: e.conflict ?? null,
+      conflict: this.conflictOf(e),
+    };
+  }
+
+  private conflictOf(e: StoredEntry): EntryDetails["conflict"] {
+    if (e.conflict == null) return null;
+    const main = this.entries.get(e.conflict.of);
+    return {
+      ...e.conflict,
+      main: main === undefined ? "gone" : main.trashed === null ? "entry" : "trash",
+      mainAttachments: main !== undefined && main.attachments.length > 0,
     };
   }
 

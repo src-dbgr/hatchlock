@@ -2549,7 +2549,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     @Override
     public synchronized EntryDetails details(UUID id) {
         requireUnlocked();
-        return EntryDetails.of(existing(id));
+        return EntryDetails.of(existing(id), entries::get);
     }
 
     @Override
@@ -2576,7 +2576,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         StoredEntry entry = LoginView.view(id, v2);
         change.insertEntry(entry);
         change.commit();
-        return EntryDetails.of(entry);
+        return EntryDetails.of(entry, entries::get);
     }
 
     @Override
@@ -3398,12 +3398,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private EntryDetails commitEntry(Change change, StoredEntry old, EntryV2 next) {
         EntryV2 revised = LoginView.revised(old.v2(), next, Instant.now());
         if (revised == old.v2() && change.isEmpty()) {
-            return EntryDetails.of(old);
+            return EntryDetails.of(old, entries::get);
         }
         StoredEntry updated = LoginView.view(old.id(), revised);
         change.updateEntry(updated);
         change.commit();
-        return EntryDetails.of(updated);
+        return EntryDetails.of(updated, entries::get);
     }
 
     /**
@@ -4783,7 +4783,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             opened.forEach(SqliteVault::wipe);
         }
         change.commit();
-        return EntryDetails.of(entries.get(target));
+        return EntryDetails.of(entries.get(target), entries::get);
     }
 
     /** <i>Delete this version</i> of a conflict copy (concept folder-sync 9.2): the copy is purged at once. */

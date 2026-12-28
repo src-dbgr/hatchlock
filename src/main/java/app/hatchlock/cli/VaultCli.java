@@ -2335,8 +2335,9 @@ public final class VaultCli {
                     + ".");
             if (!outcome.copies().isEmpty()) {
                 terminal.warning(outcome.copies().size() + (outcome.copies().size() == 1 ? " entry was" : " entries were")
-                        + " changed in both. Both versions were kept: the later edit is the entry, the other one a"
-                        + " conflict copy next to it. Review them in the app (filter Conflicts), keep one version and"
+                        + " changed in both. No change was lost: the later edit is the entry, the other one a conflict"
+                        + " copy next to it (if one side deleted the entry, the changed version is the copy). Review them"
+                        + " in the app (filter Conflicts), keep one version and"
                         + " delete the other.");
             }
         }

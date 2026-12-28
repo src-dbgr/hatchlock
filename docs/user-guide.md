@@ -356,12 +356,14 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   copy of this vault under its current key can be merged; the master
   passphrase, recovery code and passkeys of the vault are never taken from the
   copy, and a damaged copy is refused with nothing changed. Merging the same copy
-  again changes nothing. The file itself is not changed: delete it yourself
-  afterwards. The summary names any setting (card number hints, browser access)
+  again changes nothing. The file itself is not changed: afterwards the app
+  offers to move it to the trash folder of the vaults (`.trash`), and after the
+  command you delete it yourself. The summary names any setting (card number hints, browser access)
   that was taken from the copy; check it in the app.
 - **Review second versions:** after a merge the list says how many entries were
   changed in two places, and the filter *Conflicts* shows their second versions
-  (marked "Second version"). Open one: it names the other version. *Keep this
+  (marked "Second version"). Open one: it names the other version and says when
+  each was changed, or that the other one is in the trash or was deleted. *Keep this
   version* makes the entry this version (its attachments move with it; the
   entry's own attachments stay) and removes the second version; *Delete this
   version* deletes the second version for good. Until then both are ordinary

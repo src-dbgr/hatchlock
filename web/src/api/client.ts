@@ -550,6 +550,10 @@ export const api = {
   mergeCopy: async (file: string): Promise<MergeResult> =>
     json<MergeResult>(await request("POST", "/api/vault/merge", { kind: "json", value: { file } })),
 
+  /** Moves a file of `conflictCopies` into the trash folder, once merged; returns the new path. */
+  trashConflictCopy: async (file: string): Promise<string> =>
+    (await json<{ trashedTo: string }>(await request("POST", "/api/vault/merge/trash", { kind: "json", value: { file } }))).trashedTo,
+
   /** Keep this version of a conflict copy: the entry it was split from becomes it; the copy is purged. */
   keepConflictVersion: async (id: string): Promise<EntryDetails> =>
     json<EntryDetails>(await request("POST", `${entryPath(id)}/keep-version`)),

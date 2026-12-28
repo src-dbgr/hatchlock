@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, isReadOnlyRefusal } from "../api/client";
-import type { Entry } from "../api/types";
+import type { ConflictMark, Entry } from "../api/types";
 import { LanguageSelect } from "../components/LanguageSelect";
 import { AppVersion } from "../components/AppVersion";
 import { Brand, useOpenFavicon } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
 import { CsvImportDialog } from "../components/CsvImportDialog";
 import { AddEntryDialog, ChangePasswordDialog, EditEntryDialog, ImportDialog, RotateDialog } from "../components/EntryDialogs";
-import { EntryCard, type EntryAction } from "../components/EntryCard";
+import { EntryCard, type EntryAction, type SecondVersion } from "../components/EntryCard";
 import { ExportDialog } from "../components/ExportDialog";
 import { FieldsDialog } from "../components/FieldsDialog";
 import { EditContentDialog } from "../components/KindEntryForms";
@@ -48,7 +48,7 @@ type DialogState =
   | { kind: "browsers" }
   | { kind: "renameTag"; tag: string; count: number }
   | { kind: "health"; focus?: string }
-  | { kind: "deleteVersion"; entry: Entry }
+  | { kind: "deleteVersion"; entry: Entry; main: ConflictMark["main"] }
   | { kind: EntryAction; entry: Entry }
   | null;
 
@@ -298,11 +298,23 @@ export function Vault() {
       if (isReadOnlyRefusal(err)) void refreshInfo();
     }
   };
+  // What is left after the deletion is asked for anew: the other version may have been deleted since the list was read.
+  const askDeleteVersion = async (entry: Entry) => {
+    try {
+      const { conflict } = await api.entryDetails(entry.id);
+      setDialog({ kind: "deleteVersion", entry, main: conflict?.main ?? "gone" });
+    } catch (err) {
+      handleError(err);
+    }
+  };
   const conflictOf = (entry: Entry) => {
     const mark = entry.details?.conflict;
     if (mark == null) return undefined;
-    const main = (entries ?? []).find((e) => e.id === mark.of) ?? null;
-    return { why: mark.why, mainTitle: main?.site ?? null, onKeep: () => void keepVersion(entry), onDelete: () => setDialog({ kind: "deleteVersion", entry }) };
+    const found = (entries ?? []).find((e) => e.id === mark.of);
+    // the list has no entry of the trash: one that is not in it was moved there, unless the server said it is gone
+    const main: SecondVersion["main"] =
+      found !== undefined ? { at: "entry", title: found.site, updated: found.updated } : { at: mark.main === "gone" ? "gone" : "trash" };
+    return { why: mark.why, main, mainAttachments: mark.mainAttachments, onKeep: () => void keepVersion(entry), onDelete: () => void askDeleteVersion(entry) };
   };
 
   const onAction = (kind: EntryAction, entry: Entry) => {
@@ -639,7 +651,7 @@ export function Vault() {
             onClose={closeDialog}
             onConfirm={() => deleteVersion(dialog.entry)}
           >
-            <p>{t("vault.conflict.deleteText")}</p>
+            <p>{t(DELETE_VERSION_TEXT[dialog.main])}</p>
           </ConfirmDialog>
         ) : null}
         {dialog?.kind === "delete" ? (
@@ -743,6 +755,13 @@ function SortSelect({ value, onChange, expiring }: { value: SortOrder; onChange:
 
 /** What the list shows besides the search: everything, the favourites, or the entries with a tag. */
 type Filter = { kind: "all" } | { kind: "favorites" } | { kind: "expiring" } | { kind: "conflicts" } | { kind: "tag"; tag: string };
+
+/** What deleting a second version leaves, by where the other version is. */
+const DELETE_VERSION_TEXT = {
+  entry: "vault.conflict.deleteText",
+  trash: "vault.conflict.deleteTextTrash",
+  gone: "vault.conflict.deleteTextGone",
+} as const;
 
 /** A second version kept by a merge (a conflict copy, concept folder-sync 9.2). */
 const isConflict = (entry: Entry): boolean => entry.details?.conflict != null;

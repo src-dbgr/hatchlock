@@ -59,7 +59,7 @@ class MergeCliTest {
         assertEquals(VaultCli.OK, run(merged, true, VaultCli.MERGE_COMMAND, copy.toString()), merged.errors.toString());
         String text = String.join("\n", merged.output);
         assertTrue(text.contains("Merged: 0 new, 0 changed, 0 deleted entries."), text);
-        assertTrue(text.contains("1 entry was changed in both. Both versions were kept"), text);
+        assertTrue(text.contains("1 entry was changed in both. No change was lost"), text);
         assertTrue(text.contains("The copy itself was not changed."), text);
 
         ScriptedTerminal again = new ScriptedTerminal(MASTER);

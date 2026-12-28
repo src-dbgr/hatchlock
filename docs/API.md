@@ -533,7 +533,7 @@ the English texts.
   "details": {                           // null for a vault without kinds (its entries are logins)
     "kind": "card", "urls": ["…"], "fields": [Field, …], "tags": [], "favorite": false,
     "expires": null, "reprompt": false, "hasPassword": false, "readOnly": false, "trashed": null, "rev": 3,
-    "conflict": null                     // a conflict copy: { "of": "<id>", "why": "edit" | "purge" | "rekey" }
+    "conflict": null                     // a conflict copy: see "Conflict copies"
   }
 }
 ```
@@ -994,7 +994,7 @@ current vault is included even if it has not been created yet.
 sorted; not hidden files, not subfolders): their names are no vault names, so
 they are typically copies a sync service made (DESIGN.md 9.4). `vault` is the
 vault whose name the file name starts with, or `null`. Listing opens nothing;
-no endpoint changes them. `POST /api/vault/merge` merges one into the open
+no endpoint changes their content. `POST /api/vault/merge` merges one into the open
 vault; `hatch vaults restore <file> <name>` takes one in as a new vault.
 
 #### `POST /api/vault/merge` – merge a conflict copy into the open vault
@@ -1013,6 +1013,12 @@ transaction: a refusal writes nothing.
 · `400` not a vault file of this format · `409 MERGE_REFUSED` (`problem`)
 · `409 MEMORY_LOW` (too little free memory for this copy right now)
 · `409 VAULT_READ_ONLY` · `423`.
+
+#### `POST /api/vault/merge/trash` – move a merged conflict copy into the trash folder
+Body `{ "file": "vault (conflicted copy 2026-12-24).db" }`: a file name of `conflictCopies`, as for the
+merge. The file is moved to `.trash/` of the vault folder; nothing is deleted.
+→ `200 { "trashedTo": "/…/.trash/vault (conflicted copy 2026-12-24).db" }`
+· `400 VALUE_REQUIRED` (`what: "file"`) · `423`.
 
 #### `POST /api/vaults/open` – switch to another vault
 Body: `{ "name": "work" }`. Locks the current vault (wiping its keys) and
@@ -1442,11 +1448,15 @@ it.
 - `GET /api/trash` → `200 [Entry, …]`, the entries in the trash, ordered like `GET /api/entries`.
 
 ### Conflict copies
+`"conflict": { "of": "<id>", "why": "edit" | "purge" | "rekey", "main": "entry" | "trash" | "gone", "mainAttachments": true }`
+
 A merge of a conflict copy (`POST /api/vault/merge`) keeps every version of every entry: where the
 vault and the copy changed an entry differently, the later edit stays the entry and the other is kept
 as a **conflict copy**, an entry of its own whose `conflict` names the entry it was split from (`of`)
 and why (`edit`: changed in both; `purge`: changed in one, deleted in the other; `rekey`: changed
-before a re-key). It is listed, searched and opened like any entry (docs/concepts/folder-sync.md 9.2).
+before a re-key). `main` says where that entry is now: in the vault, in the trash, or deleted for good;
+`mainAttachments` whether it has attachments (one that both versions had is kept with it only). A copy
+is listed, searched and opened like any entry (docs/concepts/folder-sync.md 9.2).
 - `POST /api/entries/{id}/keep-version` → `200 EntryDetails` of the entry that now holds this version:
   the entry it was split from becomes its content (`rev` + 1; its secrets sealed anew for that entry,
   its attachments moved there, the entry's own attachments kept, `reprompt` set if either version has

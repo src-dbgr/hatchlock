@@ -39,7 +39,7 @@ describe("possible sync conflict copies", () => {
     await user.click(within(dialog).getByRole("button", { name: "Merge vault (conflicted copy 2026-12-24).db into vault" }));
     const merged = await screen.findByRole("dialog", { name: "Copy merged" });
     expect(merged.textContent).toContain("was merged into vault");
-    expect(merged.textContent).toContain("1 entry was changed in both. Both versions were kept");
+    expect(merged.textContent).toContain("1 entry was changed in both. No change was lost");
     expect(merged.textContent).toContain("The file itself was not changed");
     expect(mock.callsTo("POST", "/api/vault/merge")).toHaveLength(1);
     expect(await axeViolations()).toEqual([]);
@@ -86,6 +86,102 @@ describe("possible sync conflict copies", () => {
     await waitFor(() => expect(toasts().join()).toContain("This version of github.com was kept."));
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Conflicts/ })).toBeNull());
     expect(vault.list().find((e) => e.site === "github.com")?.notes).toBe("the other computer's notes");
+  });
+
+  /** Opens the second version of github.com and its delete dialog; returns the card and the dialog's text. */
+  async function openDelete(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: "Conflicts, 1" }));
+    const card = screen.getAllByRole("listitem").find((li) => li.classList.contains("entry"))!;
+    await user.click(within(card).getByRole("button", { name: "Show details for github.com" }));
+    await user.click(within(card).getByRole("button", { name: "Delete this version of github.com" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete this version of github.com?" });
+    return { card, text: dialog.textContent! };
+  }
+
+  it("says that the other version stays only if it does", async () => {
+    const mock = installMock();
+    mock.server.dir.current.seedConflictCopy("github.com", "there");
+    renderApp();
+    await waitForVault();
+    const { card, text } = await openDelete(userEvent.setup());
+    expect(card.textContent).toContain("The other version is github.com.");
+    expect(text).toContain("The other version stays.");
+  });
+
+  it("says that nothing is left of an entry deleted on the other computer", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const main = vault.list().find((e) => e.site === "github.com")!.id;
+    vault.seedConflictCopy("github.com", "changed here", "purge");
+    vault.remove(main);
+    renderApp();
+    await waitForVault();
+    const { card, text } = await openDelete(userEvent.setup());
+    expect(card.textContent).toContain("deleted on one computer while it was changed on another");
+    expect(text).toContain("There is no other version");
+    expect(text).not.toContain("stays");
+    expect(await axeViolations()).toEqual([]);
+  });
+
+  it("says that the other version is in the trash", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const main = vault.list().find((e) => e.site === "github.com")!.id;
+    vault.seedConflictCopy("github.com", "there");
+    vault.moveToTrash(main);
+    renderApp();
+    await waitForVault();
+    const { card, text } = await openDelete(userEvent.setup());
+    expect(card.textContent).toContain("The other version is in the trash.");
+    expect(text).toContain("The other version is in the trash");
+    expect(text).not.toContain("stays");
+  });
+
+  it("asks anew where the other version is before it says what a deletion leaves", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const main = vault.list().find((e) => e.site === "github.com")!.id;
+    vault.seedConflictCopy("github.com", "there");
+    renderApp();
+    await waitForVault();
+    vault.remove(main); // after the list was read
+    const { text } = await openDelete(userEvent.setup());
+    expect(text).toContain("There is no other version");
+  });
+
+  it("shows when each version was changed, and where the attachments are", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    vault.seedConflictCopy("github.com", "there");
+    const main = vault.list().find((e) => e.site === "github.com" && e.details?.conflict == null)!;
+    vault.attach(main.id, "scan.pdf", new Uint8Array([1, 2, 3]));
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(await screen.findByRole("button", { name: "Conflicts, 1" }));
+    const card = screen.getAllByRole("listitem").find((li) => li.classList.contains("entry"))!;
+    await user.click(within(card).getByRole("button", { name: "Show details for github.com" }));
+    expect(card.textContent).toMatch(/This version was changed on .*\d{4}.*\d:\d{2}.*, the other one on .*\d{4}/);
+    expect(card.textContent).toContain("Attachments that both versions had are with the other version.");
+  });
+
+  it("offers to move the merged file to the trash folder", async () => {
+    const mock = installMock({ conflictCopies: ["vault 2.db"] });
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    const dialog = await openManageVaults();
+    await user.click(within(dialog).getByRole("button", { name: "Merge vault 2.db into vault" }));
+    const merged = await screen.findByRole("dialog", { name: "Copy merged" });
+    expect(mock.callsTo("POST", "/api/vault/merge/trash")).toHaveLength(0);
+    await user.click(within(merged).getByRole("button", { name: "Move the file to the trash folder" }));
+    await waitFor(() => expect(merged.textContent).toContain(".trash/vault 2.db"));
+    expect(within(merged).queryByRole("button", { name: "Move the file to the trash folder" })).toBeNull();
+    expect(mock.callsTo("POST", "/api/vault/merge/trash")).toHaveLength(1);
+    expect(await axeViolations()).toEqual([]);
+    await user.click(within(merged).getByRole("button", { name: "Done" }));
+    await screen.findByRole("dialog", { name: "Manage vaults" });
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Possible sync conflict copies" })).toBeNull());
   });
 
   it("offers no merge while the vault is locked", async () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, isFatal, vaultFailure, vaultFailureMessage } from "../api/client";
 import type { MergeResult, VaultList } from "../api/types";
 import { useApp } from "../context";
@@ -14,7 +14,7 @@ type View =
   | { kind: "delete"; name: string }
   | { kind: "backedUp"; name: string; file: string }
   | { kind: "deleted"; name: string; trashedTo: string }
-  | { kind: "merged"; file: string; result: MergeResult };
+  | { kind: "merged"; file: string; result: MergeResult; trashedTo?: string };
 
 /**
  * Rename, back up and delete vaults. The current vault cannot be deleted. A possible sync conflict copy of the
@@ -94,6 +94,23 @@ export function ManageVaultsDialog({ unlocked, onClose, onMerged }: { unlocked: 
   const names = list?.vaults.map((v) => v.name) ?? [current];
   const anyBusy = busy !== null;
   const [formDirty, setFormDirty] = useState(false);
+  // The merged file is of no use any more: it can go to the trash folder, never by itself.
+  const doneRef = useRef<HTMLButtonElement>(null);
+  const trashCopy = async (file: string) => {
+    setBusy(`trash:${file}`);
+    try {
+      const trashedTo = await api.trashConflictCopy(file);
+      setView((v) => (v.kind === "merged" ? { ...v, trashedTo } : v));
+      doneRef.current?.focus(); // the button pressed is gone
+      await load();
+    } catch (err) {
+      if (err instanceof ApiError && !isFatal(err)) notify(err.message, "error");
+      else handleError(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const back = () => {
     setFormDirty(false);
     setView({ kind: "list" });
@@ -328,9 +345,23 @@ export function ManageVaultsDialog({ unlocked, onClose, onMerged }: { unlocked: 
             </p>
           ) : null}
           {view.result.heldSlots > 0 ? <p className="small muted">{t("vault.manage.mergedSlots")}</p> : null}
-          <p className="small muted">{t("vault.manage.mergedFile")}</p>
+          {view.trashedTo === undefined ? (
+            <p className="small muted">{t("vault.manage.mergedFile")}</p>
+          ) : (
+            <>
+              <p className="small" role="status">
+                {t("vault.manage.mergedMoved")}
+              </p>
+              <PathBox path={view.trashedTo} onCopy={() => void copyPath(view.trashedTo!)} />
+            </>
+          )}
           <div className="dialog-actions">
-            <button type="button" className="button button-primary" onClick={back} data-autofocus>
+            {view.trashedTo === undefined ? (
+              <button type="button" className="button" onClick={() => void trashCopy(view.file)} disabled={anyBusy}>
+                <TrashIcon /> {t("vault.manage.mergedTrash")}
+              </button>
+            ) : null}
+            <button ref={doneRef} type="button" className="button button-primary" onClick={back} data-autofocus>
               {t("common.done")}
             </button>
           </div>

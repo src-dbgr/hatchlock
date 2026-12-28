@@ -351,10 +351,14 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
-    /** A conflict copy's mark (concept folder-sync 5.4): the id of the entry it was split from, and why. */
-    record ConflictDto(String of, String why) {
+    /**
+     * A conflict copy's mark (concept folder-sync 5.4): the id of the entry it was split from, why, where that entry is
+     * now ({@code entry}, {@code trash} or {@code gone}) and whether it has attachments.
+     */
+    record ConflictDto(String of, String why, String main, boolean mainAttachments) {
         static ConflictDto of(EntryDetails.Conflict conflict) {
-            return conflict == null ? null : new ConflictDto(conflict.of().toString(), conflict.why());
+            return conflict == null ? null : new ConflictDto(conflict.of().toString(), conflict.why(),
+                    conflict.main().name().toLowerCase(java.util.Locale.ROOT), conflict.mainAttachments());
         }
     }
 
@@ -367,7 +371,7 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
-    /** POST /api/vault/merge: a file of {@code conflictCopies} (GET /api/vaults), by its name. */
+    /** POST /api/vault/merge and /api/vault/merge/trash: a file of {@code conflictCopies} (GET /api/vaults), by its name. */
     record MergeRequest(String file) {
     }
 
@@ -896,6 +900,7 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/vaults/delete" -> deleteVault(exchange);
             case "POST /api/vaults/backup" -> backupVault(exchange);
             case "POST /api/vault/merge" -> mergeCopy(exchange);
+            case "POST /api/vault/merge/trash" -> trashConflictCopy(exchange);
             default -> routeEntry(exchange, method, path);
         }
     }
@@ -1198,14 +1203,26 @@ final class ApiHandler implements HttpHandler {
     private void mergeCopy(HttpExchange exchange) throws IOException {
         requireVaults();
         requireUnlocked();
+        Http.sendJson(exchange, 200, MergeDto.of(vault.mergeCopy(conflictCopy(exchange))));
+    }
+
+    /** Moves a conflict copy, once merged, into the trash folder of the vault folder; nothing is deleted. */
+    private void trashConflictCopy(HttpExchange exchange) throws IOException {
+        requireVaults();
+        requireUnlocked();
+        Path trashed = vaults.directory().moveToTrash(conflictCopy(exchange));
+        Http.sendJson(exchange, 200, new TrashedDto(trashed.toString()));
+    }
+
+    /** The file a {@link MergeRequest} names: one that {@code conflictCopies} lists, never a path from the request. */
+    private Path conflictCopy(HttpExchange exchange) throws IOException {
         MergeRequest request = Http.readJson(exchange, MergeRequest.class);
-        Path file = vaults.directory().conflictCopies().stream()
+        return vaults.directory().conflictCopies().stream()
                 .map(VaultDirectory.ConflictCopy::file)
                 .filter(f -> request.file() != null && f.getFileName().toString().equals(request.file()))
                 .findFirst()
                 .orElseThrow(() -> new InvalidInputException(Code.VALUE_REQUIRED, "Choose one of the possible conflict"
                         + " copies of the vault folder", Map.of("what", "file")));
-        Http.sendJson(exchange, 200, MergeDto.of(vault.mergeCopy(file)));
     }
 
     private void backupVault(HttpExchange exchange) throws IOException {

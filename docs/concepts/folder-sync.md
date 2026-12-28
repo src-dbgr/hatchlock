@@ -1155,7 +1155,8 @@ which needs no sync set-up: *Manage vaults* → "Possible sync conflict copies" 
   conflict copy) and nothing is decided by guesswork.
 * A file above 128 MiB (3.5) is refused before SQLite reads it, and the merge checks the heap like a
   re-key before every step that allocates much.
-* The source file is never changed. After the merge, the app offers to move it to `.trash/`.
+* The source file is never changed. After the merge, the app offers to move it to `.trash/`;
+  `hatch vaults merge`, which takes a file from anywhere, leaves it where it is and says so.
 
 The sync service that made the copy has usually put the other device's file in the place of this
 device's vault, often with a higher generation. The next edit here must then not count on in this
@@ -1182,11 +1183,12 @@ vectors.
 ### 9.2 Conflicts
 
 After a merge that made conflict copies: a banner "2 entries were changed on two devices at the
-same time. Both versions were kept." with *Review*. The list filter *Conflicts* shows copies (from
+same time. No change was lost." with *Review*. The list filter *Conflicts* shows copies (from
 `ext.sync.copy`). The detail view of a copy says "Version from iMac, 14 Dec 10:02. The other version
 is in <title>." and offers *Keep this version* (moves it over the main entry: the main entry
 becomes this content, `rev` + 1, and the copy is purged at once) and *Delete this version* (purges
-the copy). For `why = "purge"`: "This entry was deleted on MacBook while it was changed here."
+the copy; the question says whether the other version stays, is in the trash, or does not exist). For
+`why = "purge"`: "This entry was deleted on MacBook while it was changed here."
 For `why = "rekey"`: "Changed before this vault was re-keyed; check it and change its password."
 A copy that is read-only for this version (F7 §12 rule 3) shows both versions but offers neither
 action; a newer Hatchlock resolves it.
@@ -1638,11 +1640,18 @@ refusal rather than a lost edit or an applied change):
   The copy's vector and bases are not joined into it. They count edits of the copy's own id, where
   the same (device, counter) stands for other content, and the entry would then dominate edits of
   it that nobody saw. Neither old version comes back: the main entry's vector has held the losing
-  version's since the merge, and the copy leaves a tombstone.
+  version's since the merge, and the copy leaves a tombstone. The re-prompt flag is set if either
+  version has it, since taking it off asks for the master passphrase.
+* *Decided (2026-12-28):* the detail view of a copy (9.2) shows when both versions were changed, but not on
+  which device: there are no device labels before the registry of phase 2. "Attachment kept in the
+  other version" (5.4) is said once for the copy, if the main entry has attachments, not per attachment:
+  a copy does not record which ones it dropped, and doing so would change its content hash.
 * *Decided (2026-12-15):* a sync-aware writer of phase 1 writes `ext.sync` on every change of an
   entry's content and into the tombstone of every purge; a new entry carries none (its vector is
   empty, which is what materialisation makes of it). Setting and slot changes record nothing in
-  the state key `sync`; materialisation (5.2, 5.8, 5.9) counts them at the next merge.
+  the state key `sync`. A removed slot is recorded by materialisation at the next merge (5.8, once
+  the first merge wrote `sync.slots`). A changed setting is **not**: materialisation counts it only on
+  top of an `lww` item (docs/sync-1.md 9.3), and nothing writes the first one before phase 2.
 * *Decided (2026-12-15):* the manual merge (8.4) refuses a copy made under another key with
   "re-keyed since, or another vault" instead of asking for the copy's master passphrase: the
   catch-up of 7.2 comes with phase 3, and the copy can still be taken in as a vault of its own
@@ -1660,8 +1669,10 @@ refusal rather than a lost edit or an applied change):
   or attachment id with other content, a capacity limit) refuses the whole merge, since the copy
   is its only peer; the refusal writes nothing.
 * *Decided (2026-12-15):* settings that no input recorded in `sync.lww` merge by the value-hash
-  tie of docs/sync-1.md 9.2, the same on every device, rather than "the live vault's stays";
-  the outcome of a merge names every setting that changed, so the user can check it.
+  tie of docs/sync-1.md 9.2, the same on every device, rather than "the live vault's stays". In
+  phase 1 that is every setting that differs: which side changed it, and when, plays no part, so a
+  merge can undo a change made in the live vault. The outcome of a merge names every setting of
+  the live vault that changed (card number hints, browser access), so the user can check it.
 * *Decided (2026-12-15):* *Keep this version* (9.2) keeps the attachments of both versions on the
   entry (a copy's list does not show which shared attachment the losing version had dropped),
   and refuses with "too many attachments" if they are more than 10 together.
