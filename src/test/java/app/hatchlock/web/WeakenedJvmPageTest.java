@@ -33,7 +33,7 @@ class WeakenedJvmPageTest {
         String linux = WeakenedJvmPage.html(List.of("DisableAttachMechanism"), variables, "Linux");
         assertTrue(linux.contains("environment.d"), linux);
         String none = WeakenedJvmPage.html(List.of("java.class.path"), List.of(), "Linux");
-        assertTrue(none.contains("No Java option variable is set"), none);
+        assertTrue(none.contains("No Java option variable that applies to Hatchlock is set"), none);
         assertFalse(none.contains("environment.d"), none);
     }
 

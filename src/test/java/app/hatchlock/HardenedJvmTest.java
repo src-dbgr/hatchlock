@@ -173,9 +173,11 @@ class HardenedJvmTest {
         assertFalse(Files.readString(copy).contains("JDK_JAVA_OPTIONS"), Files.readString(copy));
 
         long start = System.nanoTime();
-        Run hanging = refusedWithOpener(dir, "sleep 40 &\nexec sleep 40\n", "-XX:-DisableAttachMechanism");
+        Run hanging = refusedWithOpener(dir, "(sleep 15; cp \"$1\" '" + dir.resolve("late.html") + "') &\nexec sleep 90\n",
+                "-XX:-DisableAttachMechanism");
         assertEquals(1, hanging.exitCode(), hanging.toString());
-        assertTrue(System.nanoTime() - start < 30_000_000_000L, "does not wait for the opener to end");
+        assertTrue(System.nanoTime() - start < 60_000_000_000L, "does not wait for the opener to end");
+        assertTrue(Files.exists(dir.resolve("late.html")), "a slow browser still finds the page");
 
         Run noFolder = refusedWithOpener(dir, "exit 0\n",
                 "-XX:-DisableAttachMechanism -Djava.io.tmpdir=" + dir.resolve("missing"));

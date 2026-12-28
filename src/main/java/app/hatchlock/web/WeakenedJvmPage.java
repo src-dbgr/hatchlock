@@ -59,8 +59,8 @@ public final class WeakenedJvmPage {
         }
         page.append("</ul>");
         if (variables.isEmpty()) {
-            page.append("<p>No Java option variable is set, so the way Hatchlock was started or installed was"
-                    + " changed. Start it from its original shortcut, or install it again.</p>");
+            page.append("<p>No Java option variable that applies to Hatchlock is set, so the way it was started or"
+                    + " installed was changed. Start it from its original shortcut, or install it again.</p>");
         } else {
             List<String> names = variables.stream().map(WeakenedJvmPage::name).toList();
             page.append("<p>The likely cause: these Java option variables are set in your environment, and Java"
