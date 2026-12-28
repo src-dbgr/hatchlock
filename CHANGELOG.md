@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.4.0](https://github.com/src-dbgr/hatchlock/compare/v2.3.0...v2.4.0) (2026-12-28)
+
+
+### Features
+
+* check new passphrases against the Pwned Passwords file ([#144](https://github.com/src-dbgr/hatchlock/issues/144)) ([bfc52f7](https://github.com/src-dbgr/hatchlock/commit/bfc52f70e041a4531ab0ff55a03c7ea1ff5044a0))
+* **start:** show why the app refuses to start when the JVM is weakened ([#142](https://github.com/src-dbgr/hatchlock/issues/142)) ([cd3c6a2](https://github.com/src-dbgr/hatchlock/commit/cd3c6a2d17797227d9785719ed5b1d3cfac02101))
+* **sync:** merge conflict copies of a vault ([#152](https://github.com/src-dbgr/hatchlock/issues/152)) ([7e35fbc](https://github.com/src-dbgr/hatchlock/commit/7e35fbc28057efc62810c5aca65ff45a12f16942))
+* **web:** serve the app on http://localhost from both loopback addresses ([#141](https://github.com/src-dbgr/hatchlock/issues/141)) ([dbd33e1](https://github.com/src-dbgr/hatchlock/commit/dbd33e1e024de89da4b227904acc9a6f97b1cc45))
+
+
+### Bug Fixes
+
+* **web:** create the vault with the key file the user saved ([#153](https://github.com/src-dbgr/hatchlock/issues/153)) ([ec40b68](https://github.com/src-dbgr/hatchlock/commit/ec40b686332e7266d8c51be01220058540ee9dbe))
+* **web:** hide the entries at once when locking ([#157](https://github.com/src-dbgr/hatchlock/issues/157)) ([31e3845](https://github.com/src-dbgr/hatchlock/commit/31e38458691223ab7281585e89805028ec3becf6))
+* **web:** keep the saved key file when the form of a new vault comes back ([#156](https://github.com/src-dbgr/hatchlock/issues/156)) ([1eb0bcf](https://github.com/src-dbgr/hatchlock/commit/1eb0bcf53d6c53432e8b6e91299a902606e55c1e))
+
+
+### Build and Dependencies
+
+* **deps:** bump com.fasterxml.jackson.core:jackson-databind from 2.23.0 to 2.23.1 in the maven-minor-patch group ([#147](https://github.com/src-dbgr/hatchlock/issues/147)) ([c1c69e5](https://github.com/src-dbgr/hatchlock/commit/c1c69e5a5795b45a71f8d221ba2c5fbbf57ee3d5))
+
 ## [2.3.0](https://github.com/src-dbgr/hatchlock/compare/v2.2.0...v2.3.0) (2026-12-15)
 
 
