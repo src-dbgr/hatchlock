@@ -159,6 +159,40 @@ class HardenedJvmTest {
         assertFalse(app.stdout().contains("s3cret"), app.stdout());
     }
 
+    /**
+     * The page is only a help: an opener that fails, that outlives the time limit with its output open, or a
+     * temporary folder that cannot be used does not change the refusal. {@code JDK_JAVA_OPTIONS}, which the
+     * packaged launcher does not read, is not named as a cause.
+     */
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void theRefusalStandsWhateverHappensToThePage(@TempDir Path dir) throws Exception {
+        Path copy = dir.resolve("page.html");
+        Run failing = refusedWithOpener(dir, "cp \"$1\" '" + copy + "'\nexit 1\n", "-XX:-DisableAttachMechanism");
+        assertEquals(1, failing.exitCode(), failing.toString());
+        assertFalse(Files.readString(copy).contains("JDK_JAVA_OPTIONS"), Files.readString(copy));
+
+        long start = System.nanoTime();
+        Run hanging = refusedWithOpener(dir, "sleep 40 &\nexec sleep 40\n", "-XX:-DisableAttachMechanism");
+        assertEquals(1, hanging.exitCode(), hanging.toString());
+        assertTrue(System.nanoTime() - start < 30_000_000_000L, "does not wait for the opener to end");
+
+        Run noFolder = refusedWithOpener(dir, "exit 0\n",
+                "-XX:-DisableAttachMechanism -Djava.io.tmpdir=" + dir.resolve("missing"));
+        assertEquals(1, noFolder.exitCode(), noFolder.toString());
+    }
+
+    private static Run refusedWithOpener(Path dir, String script, String options) throws Exception {
+        Path bin = Files.createDirectories(dir.resolve("bin"));
+        for (String opener : List.of("open", "xdg-open")) {
+            Path stub = bin.resolve(opener);
+            Files.writeString(stub, "#!/bin/sh\n" + script);
+            assertTrue(stub.toFile().setExecutable(true));
+        }
+        return run(launcher(dir.resolve(Main.APP_LAUNCHER)), Main.class.getName(), Map.of("_JAVA_OPTIONS", options,
+                "JDK_JAVA_OPTIONS", "-Dnote=1", "PATH", bin + java.io.File.pathSeparator + System.getenv("PATH")));
+    }
+
     /** The hardening flags as a packaged launcher at {@code launcher} passes them. */
     private static List<String> launcher(Path launcher) {
         List<String> options = new ArrayList<>(HardenedJvm.FLAGS);

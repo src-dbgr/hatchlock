@@ -157,11 +157,16 @@ public final class Main {
         }
         // Started hardened (relaunched, or by a packaged launcher): the flags must also be in effect
         if (!HardenedJvm.verify(System.getenv(), System.err)) {
-            if (showsRefusalPage(arguments, System.getProperty("jpackage.app-path"))) {
-                // started from the desktop, where nobody sees standard error: say it in the browser (names only)
-                WeakenedJvmPage.show(HardenedJvm.weakenings(), JvmOptions.setVariables(System.getenv()));
+            try {
+                if (showsRefusalPage(arguments, System.getProperty("jpackage.app-path"))) {
+                    // started from the desktop, where nobody sees standard error: say it in the browser (names only)
+                    WeakenedJvmPage.show(HardenedJvm.weakenings(), JvmOptions.setVariables(System.getenv()));
+                }
+            } catch (RuntimeException e) {
+                // the page is only a help (an invalid java.io.tmpdir, say); the reason is on standard error
+            } finally {
+                System.exit(1);
             }
-            System.exit(1);
             return;
         }
         // Before any input is read or any key exists: no core dump of this process (a failure stops nothing)

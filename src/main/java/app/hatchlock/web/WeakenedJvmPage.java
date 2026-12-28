@@ -34,7 +34,9 @@ public final class WeakenedJvmPage {
      * @return true if a browser was asked to open the page
      */
     public static boolean show(List<String> weakenings, List<String> variables) {
-        return show(weakenings, variables, System.getProperty("os.name", ""), html -> BrowserLauncher.showPage(html, true));
+        // the launcher that shows this page does not read JDK_JAVA_OPTIONS (only the java command does): not a cause
+        List<String> applied = variables.stream().filter(name -> !name.equals("JDK_JAVA_OPTIONS")).toList();
+        return show(weakenings, applied, System.getProperty("os.name", ""), html -> BrowserLauncher.showPage(html, true));
     }
 
     static boolean show(List<String> weakenings, List<String> variables, String osName, Predicate<String> showPage) {
@@ -49,8 +51,8 @@ public final class WeakenedJvmPage {
                 + "<body style=\"font-family:system-ui,sans-serif;max-width:40em;margin:4em auto;padding:0 1em;line-height:1.5\">"
                 + "<h1 style=\"font-size:1.4em\">" + TITLE + "</h1>"
                 + "<p>Hatchlock runs in a Java runtime set up to protect your secrets in memory: nothing can attach to"
-                + " it, it writes no heap or core dumps, and it loads no code but its own. When it started now, part of"
-                + " this protection was undone, so it stopped before opening any vault.</p>"
+                + " it, it writes no heap or core dumps, and it loads no code but its own. This time part of that"
+                + " protection was undone, so it stopped before opening any vault.</p>"
                 + "<p>Weakened:</p><ul>");
         for (String weakening : weakenings) {
             page.append("<li><code>").append(name(weakening)).append("</code></li>");
