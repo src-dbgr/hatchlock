@@ -8,6 +8,8 @@ import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.token.Token;
 
+import java.nio.file.Files;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -146,6 +148,25 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
             throw new CurrentVaultException(name);
         }
         return directory.delete(name);
+    }
+
+    /**
+     * Moves a merged conflict copy into {@code .trash/} (see {@link VaultDirectory#moveToTrash}), never the
+     * current vault's own file under another spelling of its name.
+     *
+     * @return the file in the trash
+     * @throws IllegalArgumentException if it is the current vault, or does not exist
+     */
+    public synchronized Path trashCopy(Path copy) {
+        Path open = directory.fileOf(currentName);
+        try {
+            if (Files.exists(copy) && Files.exists(open) && Files.isSameFile(copy, open)) {
+                throw new IllegalArgumentException("That is the vault itself: choose a copy of it.");
+            }
+        } catch (IOException e) {
+            throw new VaultStorageException("Cannot read " + copy + ": " + e.getMessage(), e);
+        }
+        return directory.moveToTrash(copy);
     }
 
     /**

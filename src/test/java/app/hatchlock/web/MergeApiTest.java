@@ -12,6 +12,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.net.URI;
@@ -213,6 +215,19 @@ class MergeApiTest {
         Path trashed = Path.of(JSON.readTree(moved.body()).get("trashedTo").asText());
         assertTrue(Files.isRegularFile(trashed) && trashed.getParent().endsWith(".trash"), trashed.toString());
         assertFalse(Files.exists(dir.resolve(COPY)));
+    }
+
+    /** A listed name can be the open vault itself (another spelling where case does not matter; here a hard link). */
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void theOpenVaultIsNeverMovedToTheTrashFolder() throws Exception {
+        start();
+        unlock();
+        Path same = Files.createLink(dir.resolve("vault (conflicted copy 2026-12-25).db"), dir.resolve("vault.db"));
+        HttpResponse<String> answer = send("POST", "/api/vault/merge/trash", "application/json",
+                JSON.writeValueAsBytes(java.util.Map.of("file", same.getFileName().toString())));
+        assertEquals(400, answer.statusCode(), answer.body());
+        assertTrue(Files.exists(same));
     }
 
     @Test

@@ -1210,7 +1210,7 @@ final class ApiHandler implements HttpHandler {
     private void trashConflictCopy(HttpExchange exchange) throws IOException {
         requireVaults();
         requireUnlocked();
-        Path trashed = vaults.directory().moveToTrash(conflictCopy(exchange));
+        Path trashed = vaults.trashCopy(conflictCopy(exchange));
         Http.sendJson(exchange, 200, new TrashedDto(trashed.toString()));
     }
 
