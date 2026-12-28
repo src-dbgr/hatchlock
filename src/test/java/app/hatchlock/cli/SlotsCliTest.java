@@ -1,14 +1,20 @@
 package app.hatchlock.cli;
 
 import app.hatchlock.FastTestKdf;
+import app.hatchlock.TestAuthenticator;
+import app.hatchlock.crypto.Secret;
 import app.hatchlock.vault.DeviceSlotFixture;
+import app.hatchlock.vault.ReEntry;
+import app.hatchlock.vault.RecoveryCodeOffer;
 import app.hatchlock.vault.SqliteVault;
+import app.hatchlock.vault.TestVaults;
 import app.hatchlock.vault.VaultDirectory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -89,5 +95,59 @@ class SlotsCliTest {
             assertTrue(tooShort.prompts.isEmpty(), "refused before the master is asked for");
         }
         assertTrue(String.join("\n", ok("slots", MASTER).output).contains("02020202"), "--yes with a short prefix removes nothing");
+    }
+
+    /** A vault with a master, its recovery code and the passkey "Laptop"; without the master if {@code removeMaster}. */
+    private String passkeyVault(boolean removeMaster) throws Exception {
+        TestAuthenticator laptop = new TestAuthenticator(1);
+        try (SqliteVault vault = new SqliteVault(dir.resolve("vault.db"), kdf, new SecureRandom());
+             Secret master = Secret.fromPassphrase(MASTER.toCharArray())) {
+            String code = TestVaults.create(vault, master);
+            byte[] salt = vault.offerPasskey(new ReEntry.Master(master, null), "Laptop").prfSalt();
+            vault.commitPasskey(laptop.answer(salt), List.of("internal"));
+            if (removeMaster) {
+                vault.removeMaster(laptop.answer(salt));
+            }
+            return code;
+        }
+    }
+
+    @Test
+    void listsAndRemovesAPasskey() throws Exception {
+        passkeyVault(false);
+        String list = String.join("\n", ok("slots", MASTER).output);
+        String line = list.lines().filter(l -> l.contains("passkey \"Laptop\"")).findFirst().orElseThrow();
+        ScriptedTerminal removed = ok("slots remove " + line.strip().substring(0, 8), MASTER, "y");
+        String text = String.join("\n", removed.output);
+        assertTrue(text.contains("This passkey can no longer unlock the current vault. Copies of the vault made before now"), text);
+        assertTrue(text.contains("Removed: the passkey \"Laptop\" can no longer unlock"), text);
+        assertFalse(String.join("\n", ok("slots", MASTER).output).contains("Laptop"));
+    }
+
+    @Test
+    void aVaultWithoutAMasterPointsToTheWebAppAndRecovers() throws Exception {
+        String code = passkeyVault(true);
+        for (String command : new String[] {"list", "master", "recovery-code", "slots remove 01234567 --yes"}) {
+            ScriptedTerminal refused = new ScriptedTerminal(MASTER);
+            assertEquals(VaultCli.FAILED, run(refused, command.split(" ")), command);
+            assertTrue(String.join("\n", refused.errors).contains("This vault has no master passphrase. Unlock it with a passkey"),
+                    command + ": " + refused.errors);
+            assertTrue(refused.prompts.isEmpty(), command + ": nothing is asked first");
+        }
+        ScriptedTerminal rekey = new ScriptedTerminal(MASTER);
+        assertEquals(VaultCli.FAILED, run(rekey, "rekey"));
+        assertTrue(String.join("\n", rekey.errors).contains("1 passkey(s)"), rekey.errors.toString());
+
+        ScriptedTerminal slots = ok("slots");
+        String text = String.join("\n", slots.output);
+        assertTrue(text.contains("has no master passphrase. It opens with:\n  1 passkey(s), in the web app\n  the recovery code"), text);
+        assertTrue(slots.prompts.isEmpty());
+        assertTrue(code.startsWith("spmr1:"));
+        try (SqliteVault vault = new SqliteVault(dir.resolve("vault.db"), kdf, new SecureRandom());
+             RecoveryCodeOffer offer = vault.startRecovery(code.toCharArray());
+             Secret next = Secret.fromPassphrase("a new master passphrase".toCharArray())) {
+            vault.finishRecovery(next, null, TestVaults.confirm(offer)); // what hatch recover does
+        }
+        assertTrue(String.join("\n", ok("slots", "a new master passphrase").output).contains("passkey \"Laptop\""));
     }
 }
