@@ -459,13 +459,21 @@ class DeviceIdentityTest {
         DeviceIdentity.follow(dir.resolve("missing").resolve("a.json"), dir.resolve("missing").resolve("b.json"));
     }
 
+    /** The first move is the configuration's, the second the high-water file's. No error may leave the rename. */
+    private static Runnable stopBeforeMove(int number) {
+        int[] move = {0};
+        return () -> {
+            if (++move[0] == number) {
+                throw new OutOfMemoryError("test");
+            }
+        };
+    }
+
     @Test
     void aMoveThatStopsBeforeTheHighWaterFileGivesANewIdAndKeepsTheFolder() throws Exception {
         String device = syncing().device();
         Path to = config.resolveSibling("renamed.json");
-        Files.delete(highFile);
-        Files.createDirectory(highFile); // replaces no file
-        DeviceIdentity.follow(config, to);
+        DeviceIdentity.follow(config, to, stopBeforeMove(2));
         assertTrue(Files.exists(to));
         DeviceIdentity after = DeviceIdentity.of(to, vault(device), live(), random);
         assertNotEquals(device, after.device());
@@ -486,17 +494,15 @@ class DeviceIdentityTest {
         Path toHigh = config.resolveSibling("renamed.hw");
 
         // under the old name, and the high-water file cannot be moved
-        Files.delete(highFile);
-        Files.createDirectory(highFile);
-        DeviceIdentity.follow(config, to);
+        DeviceIdentity.follow(config, to, stopBeforeMove(2));
         assertEquals(old, Files.readString(to));
         assertNotEquals(before.device(), DeviceIdentity.of(to, vault(before.device()), live(), random).device());
 
-        // left under the new name, and nothing can replace the configuration there
+        // left under the new name, and the configuration there is not replaced
         Files.writeString(to, old);
         Files.writeString(toHigh, high);
-        Files.createDirectory(config);
-        DeviceIdentity.follow(config, to);
+        Files.writeString(config, "of the renamed vault");
+        DeviceIdentity.follow(config, to, stopBeforeMove(1));
         assertEquals(old, Files.readString(to));
         assertNotEquals(before.device(), DeviceIdentity.of(to, vault(before.device()), live(), random).device());
     }
