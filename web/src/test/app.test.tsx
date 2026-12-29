@@ -149,6 +149,7 @@ describe("the tab after the app is gone", () => {
     const mock = installMock();
     renderApp();
     await waitForVault();
+    await screen.findByText("github.com"); // the list is loaded: on a slow machine it asks for a proof of its own
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
     const calls = mock.calls.length;
     const proofs = mock.proofs.length;
