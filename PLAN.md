@@ -1,3 +1,4 @@
+Approved: 2026-12-29 (reviewer)
 # Plan: make this device's snapshot
 
 ## Task
