@@ -21,6 +21,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -376,7 +377,7 @@ public final class VaultDirectory {
     Path restore(Path source, String name, Runnable beforeCommit) {
         requireNewName(name);
         Path from = source.toAbsolutePath().normalize();
-        requireReadableSource(from, "restore the copy");
+        requireReadableSource(from, "restore the copy", IllegalArgumentException::new);
         try {
             createPrivateDirectory(directory);
         } catch (IOException e) {
@@ -412,10 +413,11 @@ public final class VaultDirectory {
      * unfinished transaction, which SQLite would have to change to read it.
      *
      * @param what what the user does with the file afterwards, for the message about a -journal file
+     * @param unfinished makes the exception for an unfinished transaction from that message
      * @throws VaultTooNewException     if the file has a newer format than this version reads
      * @throws IllegalArgumentException if the file is no vault file this version can read
      */
-    static void requireReadableSource(Path from, String what) {
+    static void requireReadableSource(Path from, String what, Function<String, RuntimeException> unfinished) {
         if (!Files.isRegularFile(from)) {
             throw new IllegalArgumentException("There is no file " + from);
         }
@@ -434,7 +436,7 @@ public final class VaultDirectory {
             throw new IllegalArgumentException(from + " is not a Hatchlock vault");
         }
         if (isHotJournal(from.resolveSibling(from.getFileName() + "-journal"))) {
-            throw new IllegalArgumentException(from + " has an unfinished transaction (a -journal file next to it), so it"
+            throw unfinished.apply(from + " has an unfinished transaction (a -journal file next to it), so it"
                     + " cannot be read without changing it. Copy it together with its -journal file to another folder,"
                     + " under a vault name (e.g. copy.db and copy.db-journal), open that copy once with --vault, then"
                     + " " + what + ".");

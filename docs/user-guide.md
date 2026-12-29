@@ -382,6 +382,11 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   service has replaced it since: then merge it again first — and after the
   command you delete it yourself. The summary names any setting (card number hints, browser access)
   that was taken from the copy; check it in the app.
+  If a file `<copy>-journal` lies next to the copy, a change in it was not
+  finished, and Hatchlock does not merge it. Wait until the sync service is
+  done. If the file stays: copy both files in the same folder as `copy.db` and
+  `copy.db-journal`, open the vault `copy` and unlock it once, switch back,
+  rename `copy.db` to `copy 2.db` and merge that.
 - **Review second versions:** after a merge the list says how many entries were
   changed in two places, and the filter *Conflicts* shows their second versions
   (marked "Second version"). Open one: it names the other version and says when
