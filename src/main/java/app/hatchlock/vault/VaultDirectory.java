@@ -674,11 +674,12 @@ public final class VaultDirectory {
             if (vault != null) {
                 requireNoHotJournal(vault); // first: where case is ignored, both names have one journal
             }
+            // before the copy's own journal: its message leaves the move to the user, which fits the merged file only
+            requireSameFile(source, sha256, meanwhile);
             String name = source.getFileName().toString();
             if (isHotJournal(source.resolveSibling(name + "-journal"))) {
                 throw new CopyUnfinishedException(name);
             }
-            requireSameFile(source, sha256, meanwhile);
             return moveToTrash(source);
         }
     }

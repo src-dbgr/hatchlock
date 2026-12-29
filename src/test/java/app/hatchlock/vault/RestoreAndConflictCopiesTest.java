@@ -311,6 +311,16 @@ class RestoreAndConflictCopiesTest {
     }
 
     @Test
+    void aReplacedFileWithAJournalIsCalledChanged() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path copy = Files.writeString(dir.resolve("vault 2.db"), "merged");
+        String merged = hash(copy);
+        Files.writeString(copy, "MERGED");
+        Files.writeString(dir.resolve("vault 2.db-journal"), "hot");
+        assertThrows(CopyChangedException.class, () -> directory.trashConflictCopy(copy, merged));
+    }
+
+    @Test
     void aNewTimeStampAloneDoesNotKeepTheCopy() throws Exception {
         VaultDirectory directory = new VaultDirectory(dir);
         Path copy = Files.writeString(dir.resolve("vault 2.db"), "merged");
@@ -324,10 +334,11 @@ class RestoreAndConflictCopiesTest {
         VaultDirectory directory = new VaultDirectory(dir);
         Path copy = Files.writeString(dir.resolve("vault 2.db"), "merged");
         String merged = hash(copy);
-        Path next = Files.writeString(dir.resolve("next"), "newer changes");
+        Path next = Files.writeString(dir.resolve("next"), "MERGED"); // the same size: file key and time tell
+        Files.setLastModifiedTime(next, FileTime.fromMillis(1_000_000));
         assertThrows(CopyChangedException.class, () -> directory.trashConflictCopy(copy, merged,
                 () -> Files.move(next, copy, StandardCopyOption.REPLACE_EXISTING)));
-        assertEquals("newer changes", Files.readString(copy));
+        assertEquals("MERGED", Files.readString(copy));
         assertFalse(Files.exists(directory.trashFolder()));
     }
 

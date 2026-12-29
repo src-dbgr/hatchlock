@@ -1036,7 +1036,7 @@ the Epsilon GC.
   never with a hot journal next to it. The merge answers the file's SHA-256, read before it copied the
   file, and only a file that still has it is moved: a sync service may have replaced the copy since,
   with changes nobody merged. A replacement in the instant before the rename goes unnoticed; the file is
-  then in `.trash/`, not lost.
+  then in `.trash/` (on the vault folder's file system, where the move is one rename).
 * *Backup* writes `<name>-<UTC time>.db` (`600`) with SQLite's `VACUUM INTO`
   on a read-only connection. SQLite's own locking makes the copy consistent,
   so it works while the vault is open, and the copy contains no free pages
