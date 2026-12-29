@@ -1,3 +1,5 @@
+Approved: 2026-12-30 (reviewer)
+
 # Plan: set folder sync up and keep the device registry
 
 ## Task
