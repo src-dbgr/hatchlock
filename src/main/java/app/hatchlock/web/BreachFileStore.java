@@ -59,9 +59,6 @@ final class BreachFileStore {
     private final Location location;
     private boolean read;
     private String path;
-    /** The path known to be in the file, or null. */
-    private String saved;
-
     BreachFileStore(Location location) {
         this.location = location;
     }
@@ -86,7 +83,6 @@ final class BreachFileStore {
                     // not private, a link, damaged: as if there were none
                 }
             }
-            saved = path;
         }
         return path;
     }
@@ -103,17 +99,20 @@ final class BreachFileStore {
         } catch (CharacterCodingException | RuntimeException e) {
             return Remembered.NO;
         }
-        if (absolute.equals(path()) && absolute.equals(saved)) {
-            return Remembered.SAVED;
-        }
+        read = true;
         path = absolute;
-        saved = null;
+        try {
+            if (absolute.equals(load())) { // as it is on the disk now: another instance may have changed it
+                return Remembered.SAVED;
+            }
+        } catch (IOException | RuntimeException e) {
+            // written below
+        }
         try {
             if (content.length > PrivateFiles.MAX_SIZE) {
                 throw new IOException("the path is too long");
             }
             write(content);
-            saved = absolute;
             return Remembered.SAVED;
         } catch (IOException | RuntimeException e) {
             try {
@@ -138,7 +137,6 @@ final class BreachFileStore {
         }
         read = true;
         path = null;
-        saved = null;
     }
 
     /** Strict UTF-8: a name with half a surrogate pair (possible on Windows) is refused, not altered. */

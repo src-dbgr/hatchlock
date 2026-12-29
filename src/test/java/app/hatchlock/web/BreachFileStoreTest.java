@@ -89,6 +89,18 @@ class BreachFileStoreTest {
     }
 
     @Test
+    void theSameFileIsWrittenAgainIfAnotherInstanceForgotIt() throws Exception {
+        Path used = home.resolve("a.txt");
+        assertEquals(SAVED, store().remember(used));
+        BreachFileStore first = store();
+        BreachFileStore second = store();
+        assertEquals(first.path(), second.path());
+        second.forget();
+        assertEquals(SAVED, first.remember(used));
+        assertEquals(used.toString(), store().path());
+    }
+
+    @Test
     void forgettingRemovesWhatACrashLeftToo() throws Exception {
         assertEquals(SAVED, store().remember(home.resolve("a.txt")));
         Files.writeString(file.resolveSibling("breach-file-1.tmp"), "/data/a.txt");

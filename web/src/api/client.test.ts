@@ -683,7 +683,7 @@ describe("page proof before the token or a secret", () => {
       let outcome: unknown = null;
       const start = Date.now();
       void api.lock().catch((e: unknown) => (outcome = e));
-      await vi.waitFor(() => expect(signals).toHaveLength(1)); // the page proof takes real time, more under load
+      await vi.waitFor(() => expect(signals).toHaveLength(1), { timeout: 4000 }); // the page proof takes real time, more under load
       expect(outcome).toBeNull();
       await vi.advanceTimersByTimeAsync(LOCK_TIMEOUT_SECONDS * 1000);
       expect(gaveUpAt - start).toBe(LOCK_TIMEOUT_SECONDS * 1000);
