@@ -826,7 +826,7 @@ master or trigger a passkey prompt. The frontend therefore:
   reason or value of that answer is used or shown, only its status.
 * **On a `429` to the proof** (too many requests): it asks up to three more
   times within two seconds, each time with a fresh nonce, then says that nothing
-  was sent; the tab stays as it is.
+  was done; the tab stays as it is.
 * **On a failed request** (no answer at all, to the proof or the request, or no
   proof within ten seconds, counted while the computer is awake): it
   retries once after five seconds, because transient failures exist (Chrome's

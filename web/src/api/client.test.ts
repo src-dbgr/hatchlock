@@ -590,7 +590,7 @@ describe("page proof before the token or a secret", () => {
       await vi.advanceTimersByTimeAsync(5000);
       const err = await refused;
       expect(err).toMatchObject({ kind: "other", status: 429, reason: null, data: {}, sent: false });
-      expect(err.message).toBe("Too many requests right now; nothing was sent. Try again in a moment.");
+      expect(err.message).toBe("Too many requests right now; nothing was done. Try again in a moment.");
       expect(err.serverMessage).not.toContain("555");
       expect(always.proofs).toHaveLength(1 + PROOF_BUSY_RETRIES_MS.length);
       expect(always.sent).toEqual([]);

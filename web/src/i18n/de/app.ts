@@ -102,7 +102,7 @@ export const app: Translation<typeof source> = {
   "app.http.413": "Die Anfrage ist zu gross.",
   "app.http.421": "Die App konnte nicht bestätigt werden; es wurde nichts gesendet. Starten Sie die App erneut.",
   "app.http.423": "Der Tresor ist gesperrt.",
-  "app.http.429": "Zurzeit zu viele Anfragen; es wurde nichts gesendet. Versuchen Sie es gleich noch einmal.",
+  "app.http.429": "Zurzeit zu viele Anfragen; es wurde nichts ausgeführt. Versuchen Sie es gleich noch einmal.",
   "app.http.503": "Die App wird beendet. Starten Sie sie erneut.",
   "app.http.other": "Unerwarteter Fehler (HTTP {status}).",
   "app.http.badAnswer": "Unerwartete Antwort der App.",

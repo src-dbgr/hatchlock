@@ -34,7 +34,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     private final SecureRandom random;
 
     private SqliteVault current;
-    private String currentName;
+    /** Written under this object's monitor, read without it (see {@link #currentName()}). */
+    private volatile String currentName;
 
     /**
      * @throws VaultInUseException if the initial vault is open in another instance
@@ -47,7 +48,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         this.currentName = initialName;
     }
 
-    public synchronized String currentName() {
+    /** Never waits for a running operation: the app names its vault to a second start during a long one too. */
+    public String currentName() {
         return currentName;
     }
 

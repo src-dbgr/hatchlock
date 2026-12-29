@@ -980,7 +980,7 @@ busy app from one that is gone. But the tab asks
 for a page proof before them, so a local process that floods the page proof
 with well-formed nonces keeps the tab from sending anything, Lock and Quit
 included, for as long as it goes on. The tab repeats a limited proof request
-three times within two seconds and then says that nothing was sent; the
+three times within two seconds and then says that nothing was done; the
 auto-lock does not depend on the tab. That is availability only, like the
 memory flood below.
 
