@@ -12,13 +12,15 @@ import app.hatchlock.web.WindowsSecurity;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.sun.management.ThreadMXBean;
+
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -28,6 +30,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
@@ -35,7 +38,9 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.function.Consumer;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import static app.hatchlock.sync.SyncFixtures.A;
@@ -59,7 +64,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * in it at the worst moment ({@link Client}), a file is authenticated as a whole or not used at all, no link is
  * followed, and publishing replaces a snapshot in one step or not at all.
  */
-@Timeout(60) // a FIFO that is waited for would hang
 class ExchangeFolderTest {
 
     private static final byte[] KEY = bytes("exchange/key", 64);
@@ -114,6 +118,11 @@ class ExchangeFolderTest {
         /** Runs once, after the first read of payload bytes. */
         Step duringCopy;
         boolean notDownloaded;
+        /** Names that the system lists before the real ones. */
+        List<String> listedFirst = List.of();
+        boolean endless;
+        Step whenPublished = () -> { };
+        int failReadAt = -1;
         int opened;
         long bytesRead;
 
@@ -122,8 +131,18 @@ class ExchangeFolderTest {
         }
 
         @Override
-        public int list(Consumer<String> names) throws IOException {
-            return real.list(names);
+        public void list(Predicate<String> goOn) throws IOException {
+            boolean ended = false;
+            for (int i = 0; i < listedFirst.size() && !ended; i++) {
+                ended = !goOn.test(listedFirst.get(i));
+            }
+            for (int i = 0; endless && !ended; i++) {
+                assertTrue(i < 100_000, "the listing is never ended");
+                ended = !goOn.test(String.format("%06d.hlsync", i));
+            }
+            if (!ended) {
+                real.list(goOn);
+            }
         }
 
         @Override
@@ -146,6 +165,9 @@ class ExchangeFolderTest {
 
         @Override
         public int read(long file, byte[] buffer, int offset, int length) throws IOException {
+            if (failReadAt >= 0 && bytesRead >= failReadAt) {
+                throw new Failure(Cause.OTHER, "input/output error");
+            }
             int count = real.read(file, buffer, offset, length);
             bytesRead += count;
             if (length > 32 * 1024 && duringCopy != null) {
@@ -191,6 +213,11 @@ class ExchangeFolderTest {
         @Override
         public void syncFolder() {
             real.syncFolder();
+            try {
+                whenPublished.run();
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
         }
 
         @Override
@@ -304,6 +331,134 @@ class ExchangeFolderTest {
         assertEquals(B + ".hlsync", scan.files().getFirst().name());
         assertEquals("0062.hlsync", scan.files().getLast().name());
         assertEquals(2, scan.excess());
+        assertFalse(scan.more());
+    }
+
+    @Test
+    void aDeviceIsFoundBehindThousandsOfOtherFiles() throws Exception {
+        for (int i = 0; i < 3000; i++) {
+            Files.createFile(exchange.resolve(String.format("%05d.txt", i)));
+        }
+        plant(B + ".hlsync", snapshot(B, 7, payload("good", 1000)));
+        folder.scan(Set.of(A, B)); // links the native calls
+
+        long before = allocated();
+        Scan scan = folder.scan(Set.of(A, B));
+        long cost = allocated() - before;
+
+        assertEquals(B + ".hlsync", scan.files().getFirst().name());
+        assertEquals(64, scan.files().size());
+        assertTrue(scan.more());
+        assertTrue(cost < 4_000_000, "a scan costs " + cost + " bytes");
+        folder.publish(A, prepared(snapshot(A, 1, payload("mine", 1000)))); // its own search is bounded as well
+    }
+
+    @Test
+    void anEndlessListingIsEnded() throws Exception {
+        plant(B + ".hlsync", snapshot(B, 7, payload("good", 1000)));
+        client.endless = true;
+        Scan scan = folder.scan(Set.of(B));
+        assertEquals(List.of(B + ".hlsync"), names(scan));
+        assertTrue(scan.more());
+        folder.publish(A, prepared(snapshot(A, 1, payload("mine", 1000))));
+    }
+
+    /** The app's JVM never frees memory, and a scan runs every 30 seconds. */
+    @Test
+    void aScanThatFindsNothingNewCostsLittle() throws Exception {
+        for (String device : List.of(A, B, C)) {
+            plant(device + ".hlsync", snapshot(device, 7, payload("good", 1000)));
+        }
+        int rounds = 200;
+        long before = 0;
+        for (int i = 0; i < 2 * rounds; i++) {
+            if (i == rounds) {
+                before = allocated();
+            }
+            try (ExchangeFolder opened = ExchangeFolder.open(exchange)) {
+                assertEquals(3, opened.scan(Set.of(A, B, C)).files().size());
+            }
+        }
+        long cost = (allocated() - before) / rounds;
+        assertTrue(cost < 40_000, "a scan costs " + cost + " bytes");
+    }
+
+    private static long allocated() {
+        return ((ThreadMXBean) ManagementFactory.getThreadMXBean()).getCurrentThreadAllocatedBytes();
+    }
+
+    @Test
+    void aNameNobodyCanOpenIsCountedAndDoesNotStopTheScan() throws Exception {
+        plant(B + ".hlsync", new byte[3]);
+        plant("notes.txt", new byte[3]);
+        client.listedFirst = Arrays.asList("x".repeat(800), "x".repeat(2000), "\u20ac".repeat(400), "a/b", null);
+        Scan scan = folder.scan(Set.of(B));
+        assertEquals(List.of(B + ".hlsync", "notes.txt"), names(scan));
+        assertEquals(5, scan.unusable());
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void aStreamOfAFileIsNoName() throws Exception {
+        plant("notes.txt", new byte[3]);
+        client.listedFirst = List.of("notes.txt:stream", "a\\b", "C:");
+        Scan scan = folder.scan(Set.of());
+        assertEquals(List.of("notes.txt"), names(scan));
+        assertEquals(3, scan.unusable());
+    }
+
+    /** {@code readdir} returns null for an error as for the end: a part of the folder must not pass for all of it. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aListingThatFailsHalfwayIsAnError() throws Exception {
+        for (int i = 0; i < 3000; i++) { // more than the system hands over at once
+            Files.createFile(exchange.resolve(String.format("%05d.txt", i)));
+        }
+        try (FolderAccess access = FolderAccess.open(exchange)) {
+            Set<String> before = openOnTheFolder();
+            boolean[] closed = {false};
+            assertThrows(IOException.class, () -> access.list(name -> {
+                if (!closed[0]) {
+                    closed[0] = true;
+                    try {
+                        Set<String> own = openOnTheFolder();
+                        own.removeAll(before);
+                        assertEquals(1, own.size());
+                        access.close(Long.parseLong(own.iterator().next()));
+                    } catch (IOException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+                return true;
+            }));
+            assertTrue(closed[0]);
+        }
+    }
+
+    /** This process's descriptors of the exchange folder. */
+    private Set<String> openOnTheFolder() throws IOException {
+        Path real = exchange.toRealPath();
+        Set<String> open = new TreeSet<>();
+        for (String descriptor : names(Path.of("/proc/self/fd"))) {
+            try {
+                if (Files.readSymbolicLink(Path.of("/proc/self/fd", descriptor)).equals(real)) {
+                    open.add(descriptor);
+                }
+            } catch (java.nio.file.NoSuchFileException e) {
+                // the one that listed /proc/self/fd
+            }
+        }
+        return open;
+    }
+
+    @Test
+    void onlyAMissingFullSyncIsReplacedByFsync() {
+        for (int unsupported : new int[]{45, 102, 22, 25}) { // ENOTSUP, EOPNOTSUPP, EINVAL, ENOTTY of macOS
+            assertTrue(PosixFolder.fullSyncUnsupported(unsupported));
+        }
+        for (int lost : new int[]{5, 28, 9, 4}) { // EIO, ENOSPC, EBADF, EINTR
+            assertFalse(PosixFolder.fullSyncUnsupported(lost));
+        }
     }
 
     @Test
@@ -389,6 +544,19 @@ class ExchangeFolderTest {
         Pulled read = folder.read(B + ".hlsync", EPOCH, bytes("other", 64), local, header -> false);
         assertEquals(Status.DAMAGED, read.status());
         assertEquals("tag", read.reason());
+        assertEquals(HEX.formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(Files.readAllBytes(exchange.resolve(B + ".hlsync")))), read.sha256(), "to know it again");
+        assertNothingLocal();
+    }
+
+    @Test
+    void aReadThatFailsTellsWhatItCost() throws Exception {
+        plant(B + ".hlsync", snapshot(B, 7, payload("good", 200_000)));
+        client.failReadAt = 100_000;
+        Pulled read = read(B + ".hlsync");
+        assertEquals(Status.UNREADABLE, read.status());
+        assertEquals(client.bytesRead, read.bytesRead());
+        assertTrue(read.bytesRead() >= 100_000);
         assertNothingLocal();
     }
 
@@ -543,11 +711,19 @@ class ExchangeFolderTest {
 
         Files.delete(name);
         plant(B + ".hlsync", snapshot(B, 7, payload("good", 1000)));
-        client.beforeOpen = () -> {
-            Files.delete(name);
-            run("mkfifo", name.toString());
-        };
-        assertEquals(Status.NOT_REGULAR, read(B + ".hlsync").status());
+        // a native open that waits cannot be interrupted: in a thread of its own, with a folder of its own
+        FutureTask<Status> swapped = new FutureTask<>(() -> {
+            Client client = new Client(FolderAccess.open(exchange));
+            client.beforeOpen = () -> {
+                Files.delete(name);
+                run("mkfifo", name.toString());
+            };
+            try (ExchangeFolder folder = new ExchangeFolder(client, MAX_PAYLOAD, InstantSource.fixed(NOW))) {
+                return folder.read(B + ".hlsync", EPOCH, KEY, local, header -> false).status();
+            }
+        });
+        Thread.ofPlatform().daemon().start(swapped);
+        assertEquals(Status.NOT_REGULAR, swapped.get(20, TimeUnit.SECONDS));
         assertNothingLocal();
     }
 
@@ -623,6 +799,18 @@ class ExchangeFolderTest {
             assertEquals("rw-------",
                     PosixFilePermissions.toString(Files.getPosixFilePermissions(exchange.resolve(A + ".hlsync"))));
         }
+        assertEquals(Status.VERIFIED, read(A + ".hlsync").status());
+    }
+
+    @Test
+    void aLocalFileThatCannotBeDeletedDoesNotMakeAPublishFail() throws Exception {
+        Path prepared = prepared(snapshot(A, 1, payload("mine", 1000)));
+        client.whenPublished = () -> { // a folder that is not empty cannot be deleted, by nobody
+            Files.delete(prepared);
+            Files.createDirectory(prepared);
+            Files.createFile(prepared.resolve("x"));
+        };
+        folder.publish(A, prepared);
         assertEquals(Status.VERIFIED, read(A + ".hlsync").status());
     }
 

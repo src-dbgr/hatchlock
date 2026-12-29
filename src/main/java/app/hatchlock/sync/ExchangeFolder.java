@@ -8,6 +8,7 @@ import app.hatchlock.web.WindowsSecurity;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -15,6 +16,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.InstantSource;
 import java.util.ArrayList;
@@ -23,6 +25,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -35,26 +38,28 @@ import java.util.regex.Pattern;
  * is judged once it is open, every length is bounded before it is read, and the bytes that were authenticated are the
  * bytes of the local copy. Nothing here opens SQLite, and only whole envelopes are ever written into the folder.
  * <p>
- * Opened once per sync cycle, used by one thread.
+ * Opened once per sync cycle, used by one thread. A cycle that finds nothing new must cost next to no heap, since the
+ * app's JVM never frees any: a listing is bounded, and the buffer exists only once a file is read.
  */
 public final class ExchangeFolder implements Closeable {
 
     /** Files taken per cycle. */
     public static final int MAX_FILES = 64;
-    /** Names kept while listing; of more, the first by name. */
-    private static final int MAX_NAMES = 1024;
+    /** Entries looked at in one listing, of any kind: far more than a real exchange folder ever holds. */
+    static final int MAX_LISTED = 1024;
     private static final int MAX_ATTEMPTS = 8;
     private static final long STALE_SECONDS = 3600;
     private static final String SUFFIX = ".hlsync";
     private static final Pattern DEVICE = Pattern.compile("[0-9a-f]{8}");
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\.(.+)\\.icloud");
+    private static final String PLACEHOLDER = ".icloud";
 
     private final FolderAccess access;
     private final long maxPayload;
     private final InstantSource clock;
-    private final SecureRandom random = new SecureRandom();
-    /** The one buffer everything goes through; larger than the longest header with its tag. */
-    private final byte[] buffer = new byte[64 * 1024];
+    /** The one buffer everything goes through; larger than the longest header with its tag. Null until it is needed. */
+    private byte[] buffer;
+    /** Bytes of the current file read so far. */
+    private long bytesRead;
 
     ExchangeFolder(FolderAccess access, long maxPayload, InstantSource clock) {
         this.access = access;
@@ -81,46 +86,52 @@ public final class ExchangeFolder implements Closeable {
     /**
      * @param files         the files to read, in this order; at most {@link #MAX_FILES}
      * @param excess        how many further names were left out ("the sync folder holds too many files")
+     * @param more          whether the listing was ended early, so that there are more names than were counted
      * @param notDownloaded names of files that a sync client shows but has not downloaded yet
      * @param unusable      how many names stand for something else: a link, a folder, a FIFO, or are no valid text
      */
-    public record Scan(List<Entry> files, int excess, List<String> notDownloaded, int unusable) {
+    public record Scan(List<Entry> files, int excess, boolean more, List<String> notDownloaded, int unusable) {
     }
 
     /**
-     * What is in the folder (3.4 step 1): first the canonical names of these devices, then the others by name, so
-     * that no number of planted files keeps a peer's snapshot out. Hidden files, transient names and placeholders
-     * are skipped.
+     * What is in the folder (3.4 step 1): first the canonical names of these devices, which are looked up and not
+     * searched for, so that no number of planted files keeps a peer's snapshot out; then the others by name. Hidden
+     * files, transient names and placeholders are skipped.
      *
      * @param devices the ids of the devices in the vault's registry
      */
     public Scan scan(Set<String> devices) throws IOException {
-        TreeSet<String> canonical = new TreeSet<>(ExchangeFolder::compareAsBytes);
+        List<String> names = new ArrayList<>();
+        for (String device : new TreeSet<>(devices)) {
+            if (DEVICE.matcher(device).matches()) {
+                names.add(device + SUFFIX);
+            }
+        }
         TreeSet<String> others = new TreeSet<>(ExchangeFolder::compareAsBytes);
         TreeSet<String> placeholders = new TreeSet<>(ExchangeFolder::compareAsBytes);
-        int[] excess = {0};
-        int unusable = access.list(name -> {
-            var placeholder = PLACEHOLDER.matcher(name);
-            if (placeholder.matches()) {
-                add(placeholders, placeholder.group(1), MAX_FILES);
-            } else if (isCanonical(name, devices)) {
-                canonical.add(name);
-            } else if (!isTransient(name) && !add(others, name, MAX_NAMES)) {
-                excess[0]++;
+        int[] noNames = {0};
+        boolean more = list(name -> {
+            if (name == null) {
+                noNames[0]++;
+            } else if (name.startsWith(".") && name.endsWith(PLACEHOLDER) && name.length() > 1 + PLACEHOLDER.length()) {
+                add(placeholders, name.substring(1, name.length() - PLACEHOLDER.length()));
+            } else if (!isTransient(name) && !names.contains(name)) {
+                others.add(name);
             }
         });
-        List<String> names = new ArrayList<>(canonical);
         names.addAll(others);
+        int unusable = noNames[0];
+        int excess = 0;
         List<Entry> files = new ArrayList<>();
         for (String name : names) {
             if (files.size() == MAX_FILES) {
-                excess[0]++;
+                excess++;
                 continue;
             }
             Stat stat;
             try {
                 stat = access.stat(name);
-            } catch (Failure e) {
+            } catch (Failure | IllegalArgumentException e) { // or a name that the system lists but nobody can open
                 unusable++;
                 continue;
             }
@@ -130,28 +141,34 @@ public final class ExchangeFolder implements Closeable {
             if (!stat.regular()) {
                 unusable++;
             } else if (!stat.local()) {
-                add(placeholders, name, MAX_FILES);
+                add(placeholders, name);
             } else {
                 Stamp stamp = stat.stamp();
                 files.add(new Entry(name, stamp.size(), stamp.seconds(), stamp.nanos()));
             }
         }
-        return new Scan(List.copyOf(files), excess[0], List.copyOf(placeholders), unusable);
+        return new Scan(List.copyOf(files), excess, more, List.copyOf(placeholders), unusable);
     }
 
-    /** Adds a name and keeps the first {@code limit}; false if a name fell out. */
-    private static boolean add(TreeSet<String> names, String name, int limit) {
+    /** Adds a name and keeps the first {@link #MAX_FILES}. */
+    private static void add(TreeSet<String> names, String name) {
         names.add(name);
-        if (names.size() > limit) {
+        if (names.size() > MAX_FILES) {
             names.pollLast();
-            return false;
         }
-        return true;
     }
 
-    private static boolean isCanonical(String name, Set<String> devices) {
-        return name.endsWith(SUFFIX) && devices.contains(name.substring(0, name.length() - SUFFIX.length()))
-                && DEVICE.matcher(name.substring(0, name.length() - SUFFIX.length())).matches();
+    /** Passes on the first {@link #MAX_LISTED} entries, null for one without a usable name; true if there are more. */
+    private boolean list(Consumer<String> names) throws IOException {
+        int[] listed = {0};
+        access.list(name -> {
+            if (++listed[0] > MAX_LISTED) {
+                return false;
+            }
+            names.accept(name);
+            return true;
+        });
+        return listed[0] > MAX_LISTED;
     }
 
     /** Hidden by its name (this app's and most tools' transient files) or a tool's visible transient name. */
@@ -204,18 +221,21 @@ public final class ExchangeFolder implements Closeable {
      * @param reason  for {@code DAMAGED} and {@code NOT_A_SNAPSHOT} the code of sync-1, 14.3, else null
      * @param header  authenticated only if {@code VERIFIED}; null if none was read
      * @param size    the size of the file, 0 if it is not known
+     * @param bytesRead how many bytes were read from the folder, whatever came of it
+     * @param sha256  the hash of the whole file if its tag is wrong, to know the content again; else null (a file
+     *                refused before that was not read to its end)
      * @param payload if {@code VERIFIED} the local copy of the payload, the caller's to delete; else null
      */
-    public record Pulled(String name, Status status, String reason, Envelope.Header header, long size, Path payload,
-                           Stamp stamp) {
+    public record Pulled(String name, Status status, String reason, Envelope.Header header, long size, long bytesRead,
+                         String sha256, Path payload, Stamp stamp) {
+    }
 
-        private static Pulled of(String name, Status status, Stat stat) {
-            return new Pulled(name, status, null, null, stat == null ? 0 : stat.stamp().size(), null, null);
-        }
+    private Pulled refused(String name, Status status, Stat stat) {
+        return refused(name, status, null, null, stat);
+    }
 
-        private static Pulled refused(String name, Status status, String reason, Envelope.Header header, Stat stat) {
-            return new Pulled(name, status, reason, header, stat.stamp().size(), null, null);
-        }
+    private Pulled refused(String name, Status status, String reason, Envelope.Header header, Stat stat) {
+        return new Pulled(name, status, reason, header, stat == null ? 0 : stat.stamp().size(), bytesRead, null, null, null);
     }
 
     /**
@@ -230,13 +250,14 @@ public final class ExchangeFolder implements Closeable {
      */
     public Pulled read(String name, String epoch, byte[] snapshotKey, Path temporaryFolder,
                          Predicate<Envelope.Header> known) throws IOException {
+        bytesRead = 0;
         try {
             Stat named = access.stat(name);
             if (named == null) {
-                return Pulled.of(name, Status.GONE, null);
+                return refused(name, Status.GONE, null);
             }
             if (!named.regular() || !named.local()) {
-                return Pulled.of(name, named.regular() ? Status.NOT_DOWNLOADED : Status.NOT_REGULAR, null);
+                return refused(name, named.regular() ? Status.NOT_DOWNLOADED : Status.NOT_REGULAR, null);
             }
             long file = access.open(name);
             try {
@@ -245,7 +266,7 @@ public final class ExchangeFolder implements Closeable {
                 closeQuietly(file);
             }
         } catch (Failure e) {
-            return Pulled.of(name, switch (e.why()) {
+            return refused(name, switch (e.why()) {
                 case GONE -> Status.GONE;
                 case NOT_REGULAR -> Status.NOT_REGULAR;
                 case BUSY -> Status.CHANGING;
@@ -258,38 +279,39 @@ public final class ExchangeFolder implements Closeable {
                           Predicate<Envelope.Header> known) throws IOException {
         Stat stat = access.stat(file); // of the open file: what the name stood for a moment ago does not count
         if (!stat.regular() || !stat.local()) {
-            return Pulled.of(name, stat.regular() ? Status.NOT_DOWNLOADED : Status.NOT_REGULAR, stat);
+            return refused(name, stat.regular() ? Status.NOT_DOWNLOADED : Status.NOT_REGULAR, stat);
         }
         long size = stat.stamp().size();
         if (size > maxPayload + Envelope.MAX_HEADER + Envelope.TAG) {
-            return Pulled.of(name, Status.TOO_LARGE, stat);
+            return refused(name, Status.TOO_LARGE, stat);
         }
+        needBuffer();
         Envelope.Header header;
         try {
             int first = (int) Math.min(size, Envelope.FIXED);
             if (!fill(file, 0, first)) {
-                return Pulled.of(name, Status.CHANGING, stat);
+                return refused(name, Status.CHANGING, stat);
             }
             int headerLength = Envelope.headerLength(buffer, size);
             if (size - headerLength - Envelope.TAG > maxPayload) {
-                return Pulled.of(name, Status.TOO_LARGE, stat);
+                return refused(name, Status.TOO_LARGE, stat);
             }
             if (!fill(file, first, headerLength)) {
-                return Pulled.of(name, Status.CHANGING, stat);
+                return refused(name, Status.CHANGING, stat);
             }
             header = Envelope.parse(buffer, size);
         } catch (Envelope.Refused e) {
             if (changed(file, stat)) {
-                return Pulled.of(name, Status.CHANGING, stat);
+                return refused(name, Status.CHANGING, stat);
             }
             boolean other = e.reason().equals("truncated") || e.reason().equals("magic");
-            return Pulled.refused(name, other ? Status.NOT_A_SNAPSHOT : Status.DAMAGED, e.reason(), null, stat);
+            return refused(name, other ? Status.NOT_A_SNAPSHOT : Status.DAMAGED, e.reason(), null, stat);
         }
         if (!header.epochHex().equals(epoch)) {
-            return Pulled.refused(name, Status.OTHER_EPOCH, null, header, stat);
+            return refused(name, Status.OTHER_EPOCH, null, header, stat);
         }
         if (known.test(header)) {
-            return Pulled.refused(name, Status.KNOWN, null, header, stat);
+            return refused(name, Status.KNOWN, null, header, stat);
         }
         return copy(name, file, stat, header, snapshotKey, temporaryFolder);
     }
@@ -304,15 +326,18 @@ public final class ExchangeFolder implements Closeable {
                 WindowsSecurity.setPrivate(copy, false, List.of(WindowsSecurity.currentUser()));
             }
             hmac.update(buffer, 0, header.headerLength());
+            MessageDigest whole = sha256();
+            whole.update(buffer, 0, header.headerLength());
             if (!fill(file, 0, Envelope.TAG)) {
-                return Pulled.of(name, Status.CHANGING, stat);
+                return refused(name, Status.CHANGING, stat);
             }
             byte[] tag = Arrays.copyOf(buffer, Envelope.TAG);
+            whole.update(tag);
             try (FileChannel out = FileChannel.open(copy, StandardOpenOption.WRITE)) {
                 for (long left = header.payloadLength(); left > 0; ) {
-                    int count = access.read(file, buffer, 0, (int) Math.min(left, buffer.length));
+                    int count = readOn(file, 0, (int) Math.min(left, buffer.length));
                     if (count <= 0) {
-                        return Pulled.of(name, Status.CHANGING, stat);
+                        return refused(name, Status.CHANGING, stat);
                     }
                     hmac.update(buffer, 0, count);
                     ByteBuffer bytes = ByteBuffer.wrap(buffer, 0, count);
@@ -322,13 +347,21 @@ public final class ExchangeFolder implements Closeable {
                     left -= count;
                 }
             }
-            if (access.read(file, buffer, 0, 1) > 0 || changed(file, stat)) {
-                return Pulled.of(name, Status.CHANGING, stat);
+            if (readOn(file, 0, 1) > 0 || changed(file, stat)) {
+                return refused(name, Status.CHANGING, stat);
             }
             verified = MessageDigest.isEqual(tag, hmac.doFinal());
-            return verified
-                    ? new Pulled(name, Status.VERIFIED, null, header, stat.stamp().size(), copy, stat.stamp())
-                    : Pulled.refused(name, Status.DAMAGED, "tag", header, stat);
+            if (verified) {
+                return new Pulled(name, Status.VERIFIED, null, header, stat.stamp().size(), bytesRead, null, copy, stat.stamp());
+            }
+            // the rest of the hash from the copy: only a wrong tag costs this second pass
+            try (InputStream in = Files.newInputStream(copy)) {
+                for (int count; (count = in.read(buffer)) > 0; ) {
+                    whole.update(buffer, 0, count);
+                }
+            }
+            return new Pulled(name, Status.DAMAGED, "tag", header, stat.stamp().size(), bytesRead,
+                    HexFormat.of().formatHex(whole.digest()), null, null);
         } finally {
             if (!verified) {
                 Files.deleteIfExists(copy);
@@ -339,13 +372,33 @@ public final class ExchangeFolder implements Closeable {
     /** Reads the file on until the buffer is filled from {@code from} to {@code to}; false if it ends before. */
     private boolean fill(long file, int from, int to) throws IOException {
         for (int at = from; at < to; ) {
-            int count = access.read(file, buffer, at, to - at);
+            int count = readOn(file, at, to - at);
             if (count <= 0) {
                 return false;
             }
             at += count;
         }
         return true;
+    }
+
+    private int readOn(long file, int offset, int length) throws IOException {
+        int count = access.read(file, buffer, offset, length);
+        bytesRead += Math.max(0, count);
+        return count;
+    }
+
+    private void needBuffer() {
+        if (buffer == null) {
+            buffer = new byte[64 * 1024];
+        }
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private boolean changed(long file, Stat before) throws IOException {
@@ -375,8 +428,8 @@ public final class ExchangeFolder implements Closeable {
     /**
      * Puts this device's snapshot into the folder (3.5 steps 3 to 5): a transient file that did not exist before,
      * brought to the disk, then renamed in one step over {@code <device>.hlsync}. The others see the previous
-     * snapshot or this one, never a part. Afterwards the local file is deleted; if publishing fails it stays, and the
-     * previous snapshot with it.
+     * snapshot or this one, never a part. Afterwards the local file is deleted (if that fails it stays until the
+     * temporary folder is emptied); if publishing fails it stays, and the previous snapshot with it.
      *
      * @param device   this device's id
      * @param snapshot a local file with the whole envelope
@@ -386,10 +439,12 @@ public final class ExchangeFolder implements Closeable {
         if (!DEVICE.matcher(device).matches()) {
             throw new IllegalArgumentException("not a device id");
         }
+        needBuffer();
         try (FileChannel in = FileChannel.open(snapshot, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
             long size = in.size();
             requireEnvelope(in, size, device);
             deleteStale(device);
+            SecureRandom random = new SecureRandom();
             String name = null;
             long file = -1;
             for (int i = 0; name == null; i++) {
@@ -415,7 +470,11 @@ public final class ExchangeFolder implements Closeable {
             }
         }
         access.syncFolder();
-        Files.deleteIfExists(snapshot);
+        try {
+            Files.deleteIfExists(snapshot);
+        } catch (IOException e) {
+            // the snapshot is published: a failure here must not say otherwise
+        }
     }
 
     /** Nothing but this device's own envelope goes into the folder: no bare vault file, nothing the others refuse. */
@@ -468,9 +527,9 @@ public final class ExchangeFolder implements Closeable {
     private void deleteStale(String device) throws IOException {
         Pattern own = Pattern.compile(Pattern.quote(transientPrefix(device)) + "[0-9a-f]{16}");
         TreeSet<String> names = new TreeSet<>();
-        access.list(name -> {
-            if (own.matcher(name).matches()) {
-                add(names, name, MAX_NAMES);
+        list(name -> {
+            if (name != null && own.matcher(name).matches()) {
+                names.add(name);
             }
         });
         long limit = clock.instant().getEpochSecond() - STALE_SECONDS;

@@ -4,7 +4,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Locale;
-import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * The exchange folder as an open handle (concept folder-sync 3.6 step 0): every name is looked up relative to it, no
@@ -47,6 +47,12 @@ interface FolderAccess extends Closeable {
         Cause why() {
             return cause;
         }
+
+        /** None: a folder can hold a thousand names that fail, and in this JVM no garbage is ever collected. */
+        @Override
+        public synchronized Throwable fillInStackTrace() {
+            return this;
+        }
     }
 
     /**
@@ -65,11 +71,13 @@ interface FolderAccess extends Closeable {
     }
 
     /**
-     * Passes on every name in the folder but {@code .} and {@code ..}, in no order.
+     * Passes on the names in the folder but {@code .} and {@code ..}, in no order and one at a time, until there are
+     * no more or {@code goOn} returns false: a folder on a network can go on for ever.
      *
-     * @return how many names were left out because they are no valid text
+     * @param goOn gets null for a name that no file can be opened by (no valid text, too long, a character that
+     *             means something else)
      */
-    int list(Consumer<String> names) throws IOException;
+    void list(Predicate<String> goOn) throws IOException;
 
     /** What has this name, a link itself and not its target; null if nothing has. */
     Stat stat(String name) throws IOException;

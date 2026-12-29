@@ -14,7 +14,7 @@ import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
@@ -26,12 +26,14 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * {@link FolderAccess} on Windows, whose {@code CreateFileW} knows no open relative to a folder. The same promise is
  * kept in another way:
  * <ul>
- *   <li>the folder is held open <b>without sharing deletion</b>, so nobody can rename it, delete it or put a junction
- *       in its place while it is used;</li>
+ *   <li>the folder is held open <b>without sharing deletion</b>, so nobody can rename it, delete it or put another
+ *       one in its place while it is used. A program on this computer can still turn the folder itself, while it is
+ *       empty, into a mount point that leads elsewhere; the last rule is what contains that;</li>
  *   <li>every file is opened with {@code FILE_FLAG_OPEN_REPARSE_POINT}, which opens a link itself and never its
  *       target, and is judged by {@code GetFileInformationByHandle} on the open handle;</li>
  *   <li>of every open handle the system is asked where it really lies ({@code GetFinalPathNameByHandleW}): anywhere
- *       but directly in the folder that is held is a refusal, whatever turned the path away.</li>
+ *       but directly in the folder that is held is a refusal, whatever turned the path away. (A rename needs no such
+ *       question: with the transient file in it, the folder is not empty.)</li>
  * </ul>
  * Files get the access rights the folder hands down: there is no mode, and a sync client may run as another account.
  */
@@ -89,7 +91,7 @@ final class WindowsFolder implements FolderAccess {
     private final Path path;
     private final String prefix;
     private long folder = INVALID_HANDLE;
-    /** Where the folder really lies, as the system names it. */
+    /** Where the folder really lies, as the system names it, with a backslash at the end. */
     private String location;
 
     private WindowsFolder(Path path) {
@@ -118,7 +120,7 @@ final class WindowsFolder implements FolderAccess {
             if ((attributes & ATTRIBUTE_DIRECTORY) == 0 || opened.leadsElsewhere(opened.folder, attributes)) {
                 throw new Failure(Cause.NOT_REGULAR, "Exchange folder: not a folder, or a link");
             }
-            opened.location = opened.location(opened.folder);
+            opened.location = opened.location();
             return opened;
         } catch (Throwable e) {
             if (opened != null) {
@@ -140,14 +142,16 @@ final class WindowsFolder implements FolderAccess {
         arena.close();
     }
 
-    /** By path: it cannot lead anywhere else while the folder is held. */
+    /** By path: names are only hints, and every file is opened and judged as described above. */
     @Override
-    public int list(Consumer<String> names) throws IOException {
+    public void list(Predicate<String> goOn) throws IOException {
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(path)) {
             for (Path entry : entries) {
-                names.accept(entry.getFileName().toString());
+                String name = entry.getFileName().toString();
+                if (!goOn.test(isName(name) ? name : null)) {
+                    return;
+                }
             }
-            return 0;
         } catch (DirectoryIteratorException e) {
             throw e.getCause();
         }
@@ -235,9 +239,7 @@ final class WindowsFolder implements FolderAccess {
             long file = createFile(full, access, share, disposition, flags);
             boolean inside = false;
             try {
-                String real = location(file);
-                inside = real.substring(0, Math.max(0, real.lastIndexOf('\\')))
-                        .equals(location.endsWith("\\") ? location.substring(0, location.length() - 1) : location);
+                inside = liesInFolder(file);
                 if (!inside) {
                     throw new Failure(Cause.NOT_REGULAR, "Exchange folder: the path leads elsewhere");
                 }
@@ -255,9 +257,14 @@ final class WindowsFolder implements FolderAccess {
         }
     }
 
+    /** Whether a name stands for a file in the folder: not a path, a stream of a file ({@code a:b}) or the like. */
+    private static boolean isName(String name) {
+        return !name.isEmpty() && !name.equals(".") && !name.equals("..") && name.indexOf('\\') < 0
+                && name.indexOf('/') < 0 && name.indexOf(':') < 0 && name.indexOf('\0') < 0;
+    }
+
     private static String checked(String name) {
-        if (name.isEmpty() || name.equals(".") || name.equals("..") || name.indexOf('\\') >= 0 || name.indexOf('/') >= 0
-                || name.indexOf(':') >= 0 || name.indexOf('\0') >= 0) {
+        if (!isName(name)) {
             throw new IllegalArgumentException("not a name within the folder");
         }
         return name;
@@ -274,15 +281,39 @@ final class WindowsFolder implements FolderAccess {
         }
     }
 
-    /** The path of an open file as the system knows it (a link's own, since links are opened themselves). */
-    private String location(long file) throws Throwable {
+    private String location() throws Throwable {
+        char[] text = new char[locate(folder)];
+        MemorySegment.copy(buffer, JAVA_CHAR, 0, text, 0, text.length);
+        String real = new String(text);
+        return real.endsWith("\\") ? real : real + "\\";
+    }
+
+    /** Whether an open file lies directly in the folder; compared in place, without an object per file. */
+    private boolean liesInFolder(long file) throws Throwable {
+        int length = locate(file);
+        int start = location.length();
+        if (length <= start) {
+            return false;
+        }
+        for (int i = 0; i < length; i++) {
+            char c = buffer.getAtIndex(JAVA_CHAR, i);
+            if (i < start ? c != location.charAt(i) : c == '\\') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Puts the path of an open file, as the system knows it (a link's own, since links are opened themselves), into
+     * {@link #buffer} and returns its length.
+     */
+    private int locate(long file) throws Throwable {
         int length = (int) Native.GET_FINAL_PATH.invokeExact(state, file, buffer, BUFFER / 2, VOLUME_NAME_NT);
         if (length <= 0 || length >= BUFFER / 2) {
             throw failure("GetFinalPathNameByHandle");
         }
-        char[] text = new char[length];
-        MemorySegment.copy(buffer, JAVA_CHAR, 0, text, 0, length);
-        return new String(text);
+        return length;
     }
 
     @Override

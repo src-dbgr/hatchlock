@@ -9,12 +9,10 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.StructLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.VarHandle;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.file.Path;
 import java.util.Locale;
-import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
@@ -77,19 +75,27 @@ final class PosixFolder implements FolderAccess {
     private static final int ENXIO = 6;
     private static final int EEXIST = 17;
     private static final int ENOTDIR = 20;
+    private static final int EINVAL = 22;
+    private static final int ENOTTY = 25;
+    /** macOS only: there {@code ENOTSUP} and {@code EOPNOTSUPP} are two numbers. */
+    private static final int MAC_ENOTSUP = 45;
+    private static final int MAC_EOPNOTSUPP = 102;
     private static final int ELOOP = MAC ? 62 : 40;
     /** What macOS answers to an open of a socket (Linux: {@code ENXIO}). */
-    private static final int EOPNOTSUPP = MAC ? 102 : 95;
+    private static final int EOPNOTSUPP = MAC ? MAC_EOPNOTSUPP : 95;
 
     private static final int BUFFER = 64 * 1024;
-    /** 255 UTF-16 units (macOS) or bytes (Linux), and the end. */
-    private static final int MAX_NAME = 3 * 255 + 1;
+    /** With the end; most systems allow 255 bytes, macOS 255 UTF-16 units (765 bytes). */
+    private static final int MAX_NAME = 1024;
+    /** All memory, to read what the system points to without an object for each pointer. */
+    private static final MemorySegment MEMORY = MemorySegment.NULL.reinterpret(Long.MAX_VALUE);
 
     private final Arena arena = Arena.ofConfined();
     private final MemorySegment state = arena.allocate(Native.CAPTURED);
     private final MemorySegment name = arena.allocate(MAX_NAME);
     private final MemorySegment stat = arena.allocate(256, 8);
     private final MemorySegment buffer = arena.allocate(BUFFER);
+    private final byte[] listed = new byte[MAX_NAME];
     private final Abi abi;
     private int folder = -1;
 
@@ -129,7 +135,7 @@ final class PosixFolder implements FolderAccess {
     }
 
     @Override
-    public int list(Consumer<String> names) throws IOException {
+    public void list(Predicate<String> goOn) throws IOException {
         try {
             // a descriptor of its own: the stream takes it over, and its position is not shared
             int own = openAt(folder, text("."), O_RDONLY | abi.directory() | abi.closeOnExec());
@@ -139,20 +145,15 @@ final class PosixFolder implements FolderAccess {
                 close(own);
                 throw failure;
             }
-            int unreadable = 0;
             try {
-                while (true) {
-                    MemorySegment entry = (MemorySegment) Native.READDIR.invokeExact(stream);
-                    if (entry.address() == 0) {
-                        return unreadable;
+                String found;
+                do {
+                    long entry = nextEntry(stream);
+                    if (entry == 0) {
+                        return;
                     }
-                    String found = entryName(entry);
-                    if (found == null) {
-                        unreadable++;
-                    } else if (!found.equals(".") && !found.equals("..")) {
-                        names.accept(found);
-                    }
-                }
+                    found = entryName(entry);
+                } while (".".equals(found) || "..".equals(found) || goOn.test(found));
             } finally {
                 int ignored = (int) Native.CLOSEDIR.invokeExact(stream);
             }
@@ -162,23 +163,39 @@ final class PosixFolder implements FolderAccess {
     }
 
     /**
-     * The name in a {@code struct dirent}; null if it is not UTF-8. The record's length is at 16 on both systems; the
-     * name starts at 19 on Linux and, after its length and the type, at 21 on macOS.
+     * The address of the next {@code struct dirent}, 0 at the end. {@code readdir} returns null for an error as well
+     * and tells the two apart only by {@code errno}, which it leaves alone at the end; so that is cleared before. The
+     * JVM may use {@code errno} between the two calls, so an error counts only if it comes twice.
      */
-    private static String entryName(MemorySegment pointer) {
-        int length = Short.toUnsignedInt(pointer.reinterpret(18).get(JAVA_SHORT, 16));
-        MemorySegment entry = pointer.reinterpret(length);
-        int start = MAC ? 21 : 19;
-        int end = start;
-        while (end < length && entry.get(JAVA_BYTE, end) != 0) {
-            end++;
+    private long nextEntry(MemorySegment stream) throws Throwable {
+        for (int attempt = 0; ; attempt++) {
+            MEMORY.set(JAVA_INT, (long) Native.ERRNO_LOCATION.invokeExact(), 0);
+            long entry = (long) Native.READDIR.invokeExact(state, stream);
+            if (entry != 0 || errno() == 0) {
+                return entry;
+            }
+            if (attempt == 1) {
+                throw failure("readdir");
+            }
         }
-        ByteBuffer bytes = ByteBuffer.wrap(entry.asSlice(start, end - start).toArray(JAVA_BYTE));
-        try {
-            return UTF_8.newDecoder().decode(bytes).toString();
-        } catch (CharacterCodingException e) {
-            return null;
+    }
+
+    /**
+     * The name in a {@code struct dirent}; null if it is not UTF-8 or too long. The record's length is at 16 on both
+     * systems; the name starts at 19 on Linux and, after its length and the type, at 21 on macOS.
+     */
+    private String entryName(long entry) {
+        int most = Short.toUnsignedInt(MEMORY.get(JAVA_SHORT, entry + 16)) - (MAC ? 21 : 19);
+        long start = entry + (MAC ? 21 : 19);
+        int length = 0;
+        for (byte b; length < most && (b = MEMORY.get(JAVA_BYTE, start + length)) != 0; length++) {
+            if (length == MAX_NAME - 1) {
+                return null;
+            }
+            listed[length] = b;
         }
+        String text = new String(listed, 0, length, UTF_8);
+        return text.indexOf('\ufffd') >= 0 ? null : text; // what stands for bytes that are no UTF-8
     }
 
     @Override
@@ -190,11 +207,10 @@ final class PosixFolder implements FolderAccess {
                     : (int) Native.Linux.STATX.invokeExact(state, folder, text, abi.atNoFollow(),
                             Native.Linux.STATX_BASIC_STATS, stat);
             if (result != 0) {
-                Failure failure = failure("stat");
-                if (failure.why() == Cause.GONE) {
+                if (errno() == ENOENT) {
                     return null;
                 }
-                throw failure;
+                throw failure("stat");
             }
             return stat();
         } catch (Throwable e) {
@@ -307,9 +323,17 @@ final class PosixFolder implements FolderAccess {
     @Override
     public void sync(long file) throws IOException {
         try {
-            // macOS: fsync leaves the bytes in the drive's cache; some file systems (network shares) know only fsync
-            if (MAC && (int) Native.Mac.FCNTL.invokeExact(state, (int) file, F_FULLFSYNC, 0) != -1) {
-                return;
+            // macOS: fsync leaves the bytes in the drive's cache
+            while (MAC) {
+                if ((int) Native.Mac.FCNTL.invokeExact(state, (int) file, F_FULLFSYNC, 0) != -1) {
+                    return;
+                }
+                if (fullSyncUnsupported(errno())) {
+                    break;
+                }
+                if (errno() != EINTR) {
+                    throw failure("F_FULLFSYNC");
+                }
             }
             while ((int) Native.FSYNC.invokeExact(state, (int) file) != 0) {
                 if (errno() != EINTR) {
@@ -319,6 +343,15 @@ final class PosixFolder implements FolderAccess {
         } catch (Throwable e) {
             throw unchecked(e);
         }
+    }
+
+    /**
+     * Whether macOS says that a file system (a network share, for one) has no {@code F_FULLFSYNC}, so that
+     * {@code fsync} is the best there is. After any other error, {@code EIO} above all, a following {@code fsync}
+     * could succeed although the bytes are lost.
+     */
+    static boolean fullSyncUnsupported(int errno) {
+        return errno == MAC_ENOTSUP || errno == MAC_EOPNOTSUPP || errno == EINVAL || errno == ENOTTY;
     }
 
     @Override
@@ -432,8 +465,10 @@ final class PosixFolder implements FolderAccess {
                 FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
         static final MethodHandle UNLINKAT = function("unlinkat", FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
         static final MethodHandle FDOPENDIR = function("fdopendir" + INODE64, FunctionDescriptor.of(ADDRESS, JAVA_INT));
-        static final MethodHandle READDIR = LINKER.downcallHandle(
-                LINKER.defaultLookup().findOrThrow("readdir" + INODE64), FunctionDescriptor.of(ADDRESS, ADDRESS));
+        static final MethodHandle READDIR = function("readdir" + INODE64, FunctionDescriptor.of(JAVA_LONG, ADDRESS));
+        /** {@code int *__errno_location(void)}, on macOS {@code __error}: where this thread's {@code errno} lies. */
+        static final MethodHandle ERRNO_LOCATION = LINKER.downcallHandle(
+                LINKER.defaultLookup().findOrThrow(MAC ? "__error" : "__errno_location"), FunctionDescriptor.of(JAVA_LONG));
         static final MethodHandle CLOSEDIR = LINKER.downcallHandle(
                 LINKER.defaultLookup().findOrThrow("closedir"), FunctionDescriptor.of(JAVA_INT, ADDRESS));
 
