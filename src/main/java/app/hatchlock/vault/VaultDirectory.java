@@ -660,24 +660,31 @@ public final class VaultDirectory {
     }
 
     /**
-     * The vault that a file of this folder is under another spelling of its name, or null: its name in lower case is a
-     * vault name that opens the same file, or that opens a file although the folder lists none of that name.
+     * The vault that a file of this folder is under another name, or null: one that is the same file (a link), or the
+     * one its name in lower case opens although the folder lists none of that name (the file system ignores case).
      */
     private String vaultOfSameFile(Path file) {
         String name = stemOf(file).toLowerCase(java.util.Locale.ROOT);
-        if (!NAME.matcher(name).matches() || !directory.equals(file.getParent()) || !exists(name)) {
+        if (!directory.equals(file.getParent())) {
             return null;
         }
+        List<String> names = names();
         try {
-            return !names().contains(name) || Files.isSameFile(file, fileOf(name)) ? name : null;
+            for (String vault : names) {
+                if (Files.isSameFile(file, fileOf(vault))) {
+                    return vault;
+                }
+            }
+            return NAME.matcher(name).matches() && !names.contains(name) && exists(name) ? name : null;
         } catch (IOException e) {
             throw new VaultStorageException("Cannot read " + file + ": " + e.getMessage(), e);
         }
     }
 
-    private static String stemOf(Path file) {
+    /** The file name without {@code .db}, in any case: Windows lists {@code Work.DB} as well. */
+    static String stemOf(Path file) {
         String fileName = file.getFileName().toString();
-        return fileName.endsWith(SUFFIX) ? fileName.substring(0, fileName.length() - SUFFIX.length()) : fileName;
+        return fileName.toLowerCase(java.util.Locale.ROOT).endsWith(SUFFIX) ? fileName.substring(0, fileName.length() - SUFFIX.length()) : fileName;
     }
 
     /**

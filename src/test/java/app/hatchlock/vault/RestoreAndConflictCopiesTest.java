@@ -262,6 +262,23 @@ class RestoreAndConflictCopiesTest {
     }
 
     @Test
+    void theExtensionIsLeftOutInAnyCase() {
+        assertEquals("Work", VaultDirectory.stemOf(Path.of("Work.DB")));
+        assertEquals("vault 2", VaultDirectory.stemOf(Path.of("vault 2.db")));
+        assertEquals("notes.txt", VaultDirectory.stemOf(Path.of("notes.txt")));
+    }
+
+    @Test
+    void aCopyThatIsAVaultUnderAnyOtherNameNeedsThatVaultsLock() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path copy = Files.writeString(dir.resolve("vault 2.db"), "x");
+        try (VaultLock open = VaultLock.acquire(Files.createLink(dir.resolve("job.db"), copy))) {
+            assertThrows(VaultInUseException.class, () -> directory.trashConflictCopy(copy));
+        }
+        assertTrue(Files.exists(directory.trashConflictCopy(copy)));
+    }
+
+    @Test
     void aDifferentFileOfTheSameNameInOtherCaseIsNoObstacle() throws Exception {
         VaultDirectory directory = new VaultDirectory(dir);
         Path copy = Files.writeString(dir.resolve("Work.db"), "x");
