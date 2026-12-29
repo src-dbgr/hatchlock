@@ -218,8 +218,9 @@ export const PROOF_BUSY_RETRIES_MS: readonly number[] = [250, 500, 1000];
 export const PROOF_TIMEOUT_SECONDS = 10;
 /**
  * A lock that has not been answered after this many seconds awake counts as no answer, so that it is asked for
- * again. Long on purpose: the server answers a lock only after the operation under way, and a request given up
- * here still waits there, on one of its four threads.
+ * again. Behind a long operation the server itself closes the connection after about 10 seconds; this limit is for
+ * an app that cannot do that either, for example a suspended one. It counts ticks, which browsers slow down in a
+ * hidden tab, so there it can take much longer.
  */
 export const LOCK_TIMEOUT_SECONDS = 60;
 
