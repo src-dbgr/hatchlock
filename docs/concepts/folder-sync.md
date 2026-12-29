@@ -5,8 +5,10 @@ re-review, 12.4; revision 2: a second independent adversarial review, 12.3; revi
 author's attacker review and a first independent review, 12.1 and 12.2). The attacker review has no
 open high or critical finding. Phase 0 (specification) and phase 1 (merge engine and manual merge,
 section 14) are built; of folder sync (phase 2) only listing, reading and writing the exchange
-folder is (3.4 step 1, 3.5 steps 3 to 5, 3.6 steps 0 to 3), not yet used by the app; of 3.4 step 2
-the byte budgets, the cache of verdicts and the back-off are still missing. Section numbers of the form "DESIGN 9.4" refer to
+folder is (3.4 step 1, 3.5 steps 3 to 5, 3.6 steps 0 to 3), and what a device remembers of it (3.3: the
+configuration, the high-water file, the sequence numbers, the new device id; 3.5 step 2), neither yet
+used by the app; of 3.4 step 2 the byte budgets, the cache of verdicts and the back-off are still
+missing, of 3.3 the registry, the messages, and that the files follow a renamed vault. Section numbers of the form "DESIGN 9.4" refer to
 [DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
 [docs/vault-format-7.md](../vault-format-7.md), "EM2 9.1" to the concept
 [entry-model-2.md](entry-model-2.md) and "UR 15.5" to the concept
@@ -190,16 +192,21 @@ never mistakes one for a vault or for a conflict copy of one.
   for a vault, unique within the vault's device registry (4.2; a collision is re-drawn when the
   device joins). It names the device's snapshot file and its component in version vectors (5.2).
   It is not secret.
-* **Where it lives:** in the sync configuration (3.1), in the live vault's `sync.pub.dev`, and in
-  the **high-water file** below. On unlock all must agree.
+* **Where it lives:** in the sync configuration (3.1), in the live vault's `sync.pub.dev` once this
+  device published, and in the **high-water file** below. Before the first commit after an unlock, of any
+  kind, the configuration and the high-water file must agree with each other and with the vault. Another
+  device in `sync.pub.dev` is no contradiction: computers that take turns on one vault file name each other.
 * **The high-water file** `sync/<sha256>.hw`, beside the configuration, holds the device id, the
-  epoch, the last sequence number published, and the manifest generation of the live vault after the
-  last write of a sync-aware writer on this device. It is written (with `fsync`) **only after a
+  epoch, the last sequence number published, the sum of the counters given out (below), and the manifest
+  generation of the live vault after the last write of a sync-aware writer on this device. It is written (with `fsync`) **only after a
   write transaction has committed**, with the generation that commit wrote (never before the commit,
   never for a merge that was refused or rolled back), and by every publish (3.5 step 2). A crash
   between a commit and this write leaves the file one generation behind the vault, which reads as
   "only writers without sync wrote" and changes nothing; the opposite order would leave it ahead of
-  the vault and burn a device id for nothing. It is **kept out of backups**: on macOS with the Time
+  the vault and burn a device id for nothing. A file that **cannot be written** after a commit is deleted (a new
+  id at the next unlock), since one that stays behind for long would accept a restored vault; if it cannot be
+  deleted either, the next commit is refused. With a new id it is written at once, with the generation the vault
+  has. It is **kept out of backups**: on macOS with the Time
   Machine exclusion attribute (`tmutil addexclusion`), on Windows it lies in `%LOCALAPPDATA%`, which
   File History does not back up by default; on Linux backup tools have no common exclusion, and the
   help says to exclude the folder. A backup therefore usually cannot bring it back together with an
@@ -213,7 +220,9 @@ never mistakes one for a vault or for a conflict copy of one.
   **another device id**, or records a **later state than the live vault** (a larger generation or
   sequence number: the vault went back), the vault's counters may already have been used for other
   content (a whole-device restore, a vault restored from a backup, a vault copied to another
-  computer). The device then takes a **new device id** without asking, marks the old id as a
+  computer). So it is if its epoch is not one of the vault's, and if the **configuration** is behind it (a smaller
+  sum of counters or last sequence number: an old configuration under another computer's vault file would agree
+  with that file). The device then takes a **new device id** without asking, marks the old id as a
   removed stub in the registry (4.2), merges the old id's snapshot in the folder like a peer's,
   deletes it after the merge, and tells the user ("This computer syncs as a new device, because
   its vault was restored"). Its new component starts at 0, so no counter is ever reused. A
@@ -239,7 +248,9 @@ never mistakes one for a vault or for a conflict copy of one.
   The counters are written, with `fsync`, **before** the transaction that uses them commits, and
   taken back only if it certainly did not commit. A crash in between leaves them ahead of the vault:
   a new id, never a counter used twice. If they cannot be written, the file is deleted (no file: a
-  new id at the next unlock), or else the edit is refused. Devices that take turns on one file
+  new id at the next unlock), with folder sync the high-water file instead, which keeps the folder's settings; if
+  that fails too, the edit is refused. If a new id is due and cannot be written, none is used: the high-water file
+  is deleted and the vault is written as by a version without sync. Devices that take turns on one file
   keep their ids, since every file then holds all earlier counters. A new id is used up only when a
   file really went missing from the line, so the 32 of 4.1 and 4.2 last.
 * **Two devices with one id.** A direct computer-to-computer migration may copy the high-water file
@@ -1251,7 +1262,8 @@ other devices*:
 * **Restores rely on the high-water file staying out of backups** (3.3; the same holds for the
   counters in the configuration: an old vault that comes back *together with* the equally old
   configuration looks unchanged, as does the first use after a computer was cloned). It comes back, and a
-  restore or clone can keep the old device id, with: Linux backup tools; a direct
+  restore or clone can keep the old device id, with: Linux backup tools; a volume that cannot hold the Time
+  Machine attribute; a direct
   computer-to-computer migration; Windows system image backups and other whole-disk images (they
   ignore File History's choice of folders); macOS clone tools that copy the disk and ignore Time
   Machine's exclusions. The split detection then needs the folder to show both devices' files.

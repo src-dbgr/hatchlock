@@ -1,0 +1,195 @@
+package app.hatchlock.sync;
+
+import app.hatchlock.sync.DeviceCounters.Held;
+import app.hatchlock.sync.Sequences.Publish;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** What this computer remembers of folder sync, and when it may go on under its id (concept folder-sync 3.3). */
+class LocalRecordTest {
+
+    private static final String ME = "3f9c01ab";
+    private static final String PEER = "a07e55d2";
+    private static final String NEW = "77c0de11";
+    private static final String SYNC_ID = "ab".repeat(32);
+    private static final String EPOCH = "c3a9000000000001";
+    private static final String NEXT_EPOCH = "c3a9000000000002";
+    private static final String IDENT = "0f".repeat(32);
+    private static final String ENTRY = "00000000-0000-4000-8000-000000000001";
+
+    private static LiveState live(String publisher, long sequence, long generation) {
+        return new LiveState(SYNC_ID, EPOCH, List.of(EPOCH), publisher, sequence, generation);
+    }
+
+    private static LiveState rekeyed(long sequence, long generation) {
+        return new LiveState(SYNC_ID, NEXT_EPOCH, List.of(EPOCH, NEXT_EPOCH), ME, sequence, generation);
+    }
+
+    private static HighWater high(long sequence, long generation) {
+        return new HighWater(ME, EPOCH, sequence, 4, generation);
+    }
+
+    private static List<Held> vault(long counter) {
+        return List.of(new Held(ENTRY, Json.parse("{\"sync\":{\"vv\":{\"" + ME + "\":" + counter
+                + "},\"base\":[\"00112233aabbccdd\"],\"rev\":9}}"), 9, false));
+    }
+
+    private static LocalRecord counted(long counter) {
+        return new LocalRecord(DeviceCounters.none(ME).with(vault(counter)), null);
+    }
+
+    /** Counter 4 given out, number 7 published at generation 20. */
+    private static LocalRecord syncing() {
+        return counted(4).syncingThrough("/home/me/Dropbox", "vault", live(ME, 6, 19)).published(live(ME, 7, 20), IDENT);
+    }
+
+    // ------------------------------------------------------------------ text
+
+    @Test
+    void withoutFolderSyncTheTextIsWhatEarlierVersionsWriteAndRead() {
+        assertEquals("{\"device\":\"3f9c01ab\",\"counters\":{},\"check\":\""
+                + "470303ca81f2d548f0aa3fbdf0da64fd4155be54523329be534875a3d6c32a9a\"}\n",
+                new LocalRecord(DeviceCounters.none(ME), null).toText());
+        String text = counted(4).toText();
+        assertTrue(text.matches("\\{\"device\":\"3f9c01ab\",\"counters\":\\{\"[0-9a-f]{32}\":4},\"check\":\"[0-9a-f]{64}\"}\n"), text);
+        assertEquals(text, LocalRecord.parse(text).toText());
+        assertNull(LocalRecord.parse(text).folder());
+    }
+
+    @Test
+    void theSetupSurvivesTheTextWithAnyFolderName() {
+        for (String folder : List.of("/home/me/Dropbox", "C:\\Users\\me\\\"One\"Drive", "/a}{,\"check\":\"\n\u2028\u0085/ü 🔑")) {
+            LocalRecord record = syncing();
+            FolderSetup setup = record.folder();
+            LocalRecord moved = new LocalRecord(record.counters(), new FolderSetup(setup.vault(), folder, setup.exchange(),
+                    setup.epoch(), setup.publishes(), List.of(PEER, NEW)));
+            LocalRecord read = LocalRecord.parse(moved.toText());
+            assertEquals(moved.folder(), read.folder());
+            assertEquals(moved.toText(), read.toText());
+        }
+        assertFalse(syncing().toText().contains(SYNC_ID), "the sync id is a secret of the vault");
+    }
+
+    @Test
+    void aTextChangedInAnyPlaceIsNotRead() {
+        for (String text : List.of(counted(4).toText(), syncing().toText())) {
+            for (int i = 0; i < text.length(); i++) {
+                char other = text.charAt(i) == '1' ? '2' : '1';
+                assertNull(LocalRecord.parse(text.substring(0, i) + other + text.substring(i + 1)), "at " + i);
+                assertNull(LocalRecord.parse(text.substring(0, i)), "cut at " + i);
+            }
+        }
+        String high = high(7, 20).toText();
+        assertEquals(high(7, 20), HighWater.parse(high));
+        for (int i = 0; i < high.length(); i++) {
+            char other = high.charAt(i) == '1' ? '2' : '1';
+            assertNull(HighWater.parse(high.substring(0, i) + other + high.substring(i + 1)), "at " + i);
+        }
+    }
+
+    // ------------------------------------------------------------------ the device id
+
+    @Test
+    void theIdStaysWhileTheVaultOnlyGoesForward() {
+        LocalRecord record = syncing();
+        assertTrue(record.agreesWith(high(7, 20), vault(4), live(ME, 7, 20)));
+        assertTrue(record.agreesWith(high(7, 20), vault(4), live(ME, 7, 25)), "a version without sync wrote");
+        assertTrue(record.agreesWith(high(7, 20), vault(4), live(ME, 8, 21)), "a crash before the number was recorded");
+        assertTrue(record.agreesWith(high(6, 19), vault(4), live(ME, 7, 20)), "a crash between the two files");
+        assertTrue(record.agreesWith(high(7, 20), vault(4), rekeyed(0, 21)), "a re-key");
+        assertTrue(record.agreesWith(high(7, 20), vault(4), live(PEER, 9, 30)), "computers that take turns on one file");
+    }
+
+    @Test
+    void aVaultThatWentBackCostsTheId() {
+        LocalRecord record = syncing();
+        assertFalse(record.agreesWith(null, vault(4), live(ME, 7, 20)), "no high-water file: this computer was restored");
+        assertFalse(record.agreesWith(new HighWater(PEER, EPOCH, 7, 4, 20), vault(4), live(ME, 7, 20)), "of another id");
+        assertFalse(record.agreesWith(high(7, 21), vault(4), live(ME, 7, 20)), "an older generation");
+        assertFalse(record.agreesWith(high(8, 20), vault(4), live(ME, 7, 20)), "an older number");
+        assertFalse(record.agreesWith(high(6, 19), vault(4), live(ME, 6, 20)), "an older number than the publishes");
+        assertFalse(record.agreesWith(high(7, 20), vault(3), live(ME, 7, 20)), "a lower counter");
+        assertFalse(record.agreesWith(high(7, 20), vault(5), live(ME, 7, 20)), "a counter from elsewhere");
+        assertFalse(record.agreesWith(high(7, 20), vault(3), live(PEER, 9, 30)), "another device's vault in its place");
+        assertFalse(record.published(rekeyed(1, 21), IDENT).agreesWith(new HighWater(ME, NEXT_EPOCH, 1, 4, 21), vault(4),
+                live(ME, 7, 30)), "from before a re-key, whatever its generation");
+        assertFalse(record.agreesWith(high(8, 20), vault(4), live(PEER, 9, 30)), "an old record: a number is missing");
+        assertFalse(record.agreesWith(new HighWater(ME, EPOCH, 7, 5, 20), vault(4), live(PEER, 9, 30)), "a counter is missing");
+        assertTrue(counted(4).agreesWith(null, vault(4), live(PEER, 9, 30)), "without folder sync only the counters count");
+    }
+
+    @Test
+    void aNewIdKeepsTheFolderAndRemembersTheOldOne() {
+        LocalRecord renewed = syncing().renewed(NEW, live(ME, 6, 18));
+        assertEquals(NEW, renewed.device());
+        assertEquals("/home/me/Dropbox", renewed.folder().folder());
+        assertEquals(List.of(), renewed.folder().publishes());
+        assertEquals(List.of(ME), renewed.folder().retire());
+        HighWater high = new HighWater(NEW, EPOCH, 0, 0, 18);
+        assertTrue(renewed.agreesWith(high, List.of(), live(ME, 6, 18)));
+        assertTrue(renewed.agreesWith(high, List.of(), live(ME, 6, 19)), "the vault names the old id until the next publish");
+        assertEquals(1, renewed.nextSequence(high, live(ME, 6, 19)), "its numbers start anew");
+
+        LocalRecord published = renewed.published(live(NEW, 1, 20), IDENT);
+        assertTrue(published.agreesWith(new HighWater(NEW, EPOCH, 1, 0, 20), List.of(), live(NEW, 1, 20)));
+        assertFalse(published.agreesWith(new HighWater(NEW, EPOCH, 1, 0, 20), List.of(), live(ME, 6, 19)), "back before it");
+        assertEquals(List.of(ME), published.folder().retire(), "until the registry has it");
+    }
+
+    @Test
+    void anIdOfAnotherDeviceIsNeverRetired() {
+        LocalRecord unpublished = counted(4).syncingThrough("/f", "vault", live(PEER, 6, 19));
+        assertEquals(List.of(), unpublished.renewed(NEW, live(PEER, 9, 30)).folder().retire());
+        assertEquals(List.of(ME), syncing().renewed(NEW, live(PEER, 9, 30)).folder().retire());
+    }
+
+    @Test
+    void anotherVaultUnderTheSameNameGetsANewIdAndNoSetup() {
+        LocalRecord record = syncing();
+        for (LiveState other : List.of(new LiveState("cd".repeat(32), EPOCH, List.of(EPOCH), ME, 7, 20),
+                new LiveState(null, EPOCH, List.of(EPOCH), null, 0, 20))) {
+            assertFalse(record.agreesWith(high(7, 20), vault(4), other));
+            assertNull(record.renewed(NEW, other).folder());
+        }
+    }
+
+    // ------------------------------------------------------------------ sequence numbers
+
+    @Test
+    void theNextNumberIsAboveEveryNumberKnown() {
+        LocalRecord record = syncing();
+        assertEquals(8, record.nextSequence(high(7, 20), live(ME, 7, 20)));
+        assertEquals(10, record.nextSequence(high(7, 20), live(ME, 9, 22)), "the vault: a crash after its transaction");
+        assertEquals(12, record.nextSequence(high(11, 20), live(ME, 7, 20)), "the high-water file");
+        assertEquals(8, record.nextSequence(high(2, 20), live(ME, 3, 20)), "the publishes");
+        assertEquals(8, record.nextSequence(high(7, 20), live(PEER, 500, 20)), "never a peer's");
+        assertEquals(1, record.nextSequence(high(7, 20), rekeyed(0, 21)), "a new epoch");
+        assertThrows(IllegalStateException.class,
+                () -> record.nextSequence(high(7, 20), live(ME, Json.MAX_INTEGER, 20)));
+    }
+
+    @Test
+    void theLastSixteenPublishesOfTheEpochAreKept() {
+        LocalRecord record = syncing();
+        assertThrows(IllegalStateException.class, () -> record.published(live(ME, 7, 21), IDENT), "a number used twice");
+        assertThrows(IllegalStateException.class, () -> record.published(live(PEER, 9, 21), IDENT), "a peer's");
+        LocalRecord many = record;
+        for (long seq = 8; seq <= 30; seq++) {
+            many = many.published(live(ME, seq, 13 + seq), IDENT);
+        }
+        assertEquals(16, many.folder().publishes().size());
+        assertEquals(new Publish(15, IDENT), many.folder().publishes().getFirst());
+        assertEquals(new Publish(30, IDENT), many.folder().publishes().getLast());
+        LocalRecord next = many.published(rekeyed(1, 50), IDENT);
+        assertEquals(List.of(new Publish(1, IDENT)), next.folder().publishes());
+        assertNotEquals(many.folder().epoch(), next.folder().epoch());
+    }
+}

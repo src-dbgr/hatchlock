@@ -410,6 +410,70 @@ class MergeCopyTest {
         assertTrue(deviceAfterAnEdit(file, "after the merge") != null);
     }
 
+    // ------------------------------------------------------------------ with folder sync (concept 3.3)
+
+    /** A vault with a sync id and one counted edit, that this computer syncs through a folder. */
+    private Path syncedVault() throws Exception {
+        Path file = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        Path copy = copyOf(file);
+        with(copy, v -> v.add(draft("b.example", "there"), PasswordPolicy.DEFAULT));
+        with(file, v -> {
+            v.mergeCopy(copy); // makes the sync id
+            v.identityForTest().syncThrough("/home/me/Dropbox", "vault", v.liveStateForTest());
+            v.update(idOf(v, "a.example"), draft("a.example", "two"));
+        });
+        return file;
+    }
+
+    private static String deviceNow(Path file) throws Exception {
+        try (SqliteVault vault = openUnlocked(file)) {
+            return vault.identityForTest().device();
+        }
+    }
+
+    @Test
+    void everyKindOfCommitReachesTheHighWaterFileAndKeepsTheId() throws Exception {
+        Path file = syncedVault();
+        Path config = configOf(file);
+        Path high = config.resolveSibling(config.getFileName().toString().replace(".json", ".hw"));
+        String device = deviceNow(file);
+        String master = "a long master passphrase";
+        for (VaultAction change : List.<VaultAction>of(
+                v -> v.update(idOf(v, "a.example"), draft("a.example", "three")),
+                v -> v.setBrowserAccess(false),
+                v -> RekeyTest.rekey(v, master, RekeyTest.NEW, null, null, false))) {
+            with(file, v -> {
+                change.run(v);
+                assertEquals(v.liveStateForTest().generation(),
+                        app.hatchlock.sync.HighWater.parse(Files.readString(high)).generation());
+                assertEquals(device, v.identityForTest().device());
+            });
+        }
+        // the new epoch is not in the vault's chain yet: that alone costs no id
+        try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), RANDOM)) {
+            vault.unlockVault(RekeyTest.master(RekeyTest.NEW));
+            vault.update(idOf(vault, "a.example"), draft("a.example", "four"));
+            assertEquals(device, vault.identityForTest().device());
+        }
+    }
+
+    /** A setting counts nothing, but its commit would lift the restored vault past the high-water file. */
+    @Test
+    void aSettingChangedInARestoredVaultGivesANewIdBeforeItsCommit() throws Exception {
+        Path file = syncedVault();
+        String first = deviceNow(file);
+        byte[] before = Files.readAllBytes(file);
+        byte[] configBefore = Files.readAllBytes(configOf(file));
+        with(file, v -> v.setBrowserAccess(false));
+        Files.write(file, before);
+        Files.write(configOf(file), configBefore); // the backup brought both back, not the high-water file
+        with(file, v -> {
+            v.setBrowserAccess(false);
+            v.setBrowserAccess(true);
+        });
+        assertFalse(first.equals(deviceNow(file)));
+    }
+
     // ------------------------------------------------------------------ the merge
 
     @Test

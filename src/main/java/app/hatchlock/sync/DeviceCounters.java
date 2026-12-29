@@ -11,7 +11,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
  * What this device remembers, outside the vault, of the counters it gave out under its device id (concept
@@ -30,7 +29,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * content. A tombstone without a vector agrees with every counter: an id with a tombstone never becomes an entry of
  * that vault again, so nothing more is counted for it.
  * <p>
- * The text form names no entry: an entry id is kept as a hash. Pure and immutable; the vault reads and writes the file.
+ * The text form names no entry: an entry id is kept as a hash. Pure and immutable; {@link LocalRecord} holds the text of the file.
  */
 public final class DeviceCounters {
 
@@ -38,8 +37,6 @@ public final class DeviceCounters {
     public record Held(String id, Obj ext, long rev, boolean tombstone) {
     }
 
-    private static final Pattern TEXT = Pattern.compile(
-            "\\{\"device\":\"([0-9a-f]{8})\",\"counters\":\\{([^{}]*)},\"check\":\"([0-9a-f]{64})\"}\n");
     private static final Pattern MEMBER = Pattern.compile("\"([0-9a-f]{32})\":([1-9][0-9]{0,15})(?:,(?=\")|$)");
 
     private final String device;
@@ -116,36 +113,36 @@ public final class DeviceCounters {
                 .getBytes(US_ASCII)), 0, 16);
     }
 
-    /** The text of the local file, with a checksum: a file damaged in any place is not read. */
-    public String toText() {
+    /** The sum of all counters given out: it only grows, so a smaller one is that of an older state. */
+    public long total() {
+        long total = 0;
+        for (long counter : counters.values()) {
+            total += counter;
+        }
+        return total;
+    }
+
+    /** The counters as the members of a JSON object, for {@link LocalRecord}. */
+    String members() {
         StringBuilder members = new StringBuilder();
         for (Map.Entry<String, Long> e : counters.entrySet()) {
             members.append(members.isEmpty() ? "" : ",").append('"').append(e.getKey()).append("\":").append(e.getValue());
         }
-        return "{\"device\":\"" + device + "\",\"counters\":{" + members + "},\"check\":\"" + check(device, members)
-                + "\"}\n";
+        return members.toString();
     }
 
-    /** The counters of a text {@link #toText} wrote; null for anything else. */
-    public static DeviceCounters parse(String text) {
-        Matcher whole = TEXT.matcher(text);
-        if (!whole.matches() || !check(whole.group(1), whole.group(2)).equals(whole.group(3))) {
-            return null;
-        }
+    /** The counters that {@link #members} wrote; null for anything else. */
+    static DeviceCounters of(String device, String members) {
         TreeMap<String, Long> counters = new TreeMap<>();
-        Matcher member = MEMBER.matcher(whole.group(2));
+        Matcher member = MEMBER.matcher(members);
         int end = 0;
-        while (end < whole.group(2).length()) {
+        while (end < members.length()) {
             if (!member.find(end) || member.start() != end) {
                 return null;
             }
             counters.put(member.group(1), Long.parseLong(member.group(2)));
             end = member.end();
         }
-        return new DeviceCounters(whole.group(1), counters);
-    }
-
-    private static String check(String device, CharSequence members) {
-        return HexFormat.of().formatHex(SyncHashes.sha256((device + "\0" + members).getBytes(UTF_8)));
+        return new DeviceCounters(device, counters);
     }
 }
