@@ -195,29 +195,33 @@ class MainTest {
     }
 
     /**
-     * The address holds the session token: it is printed only when the browser may not show the page (or was not
-     * asked for), and then exactly the two lines of a start without a browser.
+     * The address holds the session token: it is printed when no browser opened it (or none was asked for), and
+     * then exactly the two lines of a start without a browser. While the opener still runs, only a terminal gets
+     * it: the output of a start from the desktop goes to the session's log.
      */
     @Test
     void theAddressIsPrintedUnlessTheBrowserOpenedIt() {
         String url = "http://localhost:4711/#token=abc";
         String address = "Open this address in your browser (it contains your session key, keep it private):\n  " + url + "\n";
-        assertEquals("", opened(true, Outcome.OPENED, url, null));
-        assertEquals("Opened it.\n", opened(true, Outcome.OPENED, url, "Opened it."));
         for (String message : java.util.Arrays.asList(null, "Opened it.")) {
-            assertEquals(address, opened(true, Outcome.UNKNOWN, url, message), "the opener still runs: no browser may have appeared");
-            assertEquals(address, opened(true, Outcome.FAILED, url, message));
-            assertEquals(address, opened(false, null, url, message), "--no-browser asks no browser");
+            assertEquals(address, opened(true, Outcome.UNKNOWN, url, message, true), "no browser may have appeared");
+            assertEquals("", opened(true, Outcome.UNKNOWN, url, message, false), "nobody sees it: nothing in the log");
+            for (boolean terminal : new boolean[]{true, false}) {
+                assertEquals(message == null ? "" : "Opened it.\n", opened(true, Outcome.OPENED, url, message, terminal));
+                assertEquals(address, opened(true, Outcome.FAILED, url, message, terminal));
+                assertEquals(address, opened(false, null, url, message, terminal), "--no-browser asks no browser");
+            }
         }
     }
 
-    private static String opened(boolean openBrowser, Outcome outcome, String url, String message) {
+    private static String opened(boolean openBrowser, Outcome outcome, String url, String message,
+                                 boolean terminal) {
         var out = new java.io.ByteArrayOutputStream();
         Main.openOrPrintAddress(openBrowser, asked -> {
             assertTrue(openBrowser, "no browser was asked for");
             assertEquals(url, asked);
             return outcome;
-        }, url, message, new java.io.PrintStream(out, true, java.nio.charset.StandardCharsets.UTF_8));
+        }, url, message, () -> terminal, new java.io.PrintStream(out, true, java.nio.charset.StandardCharsets.UTF_8));
         return out.toString(java.nio.charset.StandardCharsets.UTF_8).replace("\r\n", "\n");
     }
 

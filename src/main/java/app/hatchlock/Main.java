@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 public final class Main {
@@ -452,7 +453,8 @@ public final class Main {
             System.out.println("An older Hatchlock is running; quit it to use this version.");
         }
         handOffNote(running.vaultName(), location, vaultChosen).ifPresent(System.out::println);
-        openOrPrintAddress(openBrowser, BrowserLauncher::openAndWait, running.url(), "Opened it in your browser.", System.out);
+        openOrPrintAddress(openBrowser, BrowserLauncher::openAndWait, running.url(), "Opened it in your browser.",
+                ConsoleTerminal::isInteractive, System.out);
         return OptionalInt.of(0);
     }
 
@@ -569,7 +571,8 @@ public final class Main {
                             + " Your other vaults can be opened in the app.");
                 }
                 System.out.println("Running on " + server.origin() + " (only reachable from this computer).");
-                openOrPrintAddress(openBrowser, BrowserLauncher::open, server.launchUrl(), null, System.out);
+                openOrPrintAddress(openBrowser, BrowserLauncher::open, server.launchUrl(), null,
+                        ConsoleTerminal::isInteractive, System.out);
                 System.out.println("Quit in the app or press Ctrl+C to stop.");
                 server.awaitStop();
             }
@@ -608,17 +611,23 @@ public final class Main {
     }
 
     /**
-     * Opens the address in the browser, if asked to. Unless the browser is known to have opened it, prints the
-     * address, for the user to open by hand; it holds the session token, so never without need.
+     * Opens the address in the browser, if asked to. If that failed or was not asked for, prints the address, for
+     * the user to open by hand. It holds the session token: while it is unknown whether the browser opened it, it
+     * is printed only on a terminal, where a person sees it, and never into the log of a start from the desktop.
      *
-     * @param opened what to print once the browser opened it, null for nothing
+     * @param opened   what to print once the browser opened it, null for nothing
+     * @param terminal whether a person sees what is printed
      */
     static void openOrPrintAddress(boolean openBrowser, Function<String, BrowserLauncher.Outcome> browser, String url,
-                                   String opened, PrintStream out) {
-        if (openBrowser && browser.apply(url) == BrowserLauncher.Outcome.OPENED) {
+                                   String opened, BooleanSupplier terminal, PrintStream out) {
+        BrowserLauncher.Outcome outcome = openBrowser ? browser.apply(url) : BrowserLauncher.Outcome.FAILED;
+        if (outcome == BrowserLauncher.Outcome.OPENED) {
             if (opened != null) {
                 out.println(opened);
             }
+            return;
+        }
+        if (outcome == BrowserLauncher.Outcome.UNKNOWN && !terminal.getAsBoolean()) {
             return;
         }
         out.println("Open this address in your browser (it contains your session key, keep it private):");

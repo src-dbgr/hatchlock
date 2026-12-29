@@ -773,10 +773,11 @@ The path of the token:
 4. The redirect file is deleted after 30 s (`BrowserLauncher.GRACE_MILLIS`), or
    after 10 s when a second start hands off and exits
    (`HAND_OFF_WAIT_MILLIS`).
-5. If no browser can be opened, or the system's opener is still running after
-   10 s (`xdg-open` without a desktop environment stays until the browser
-   ends, but it may also hang with no browser in sight), the URL is printed to
-   the terminal.
+5. If no browser can be opened, the URL is printed to standard output. If the
+   system's opener is still running after 10 s (`xdg-open` without a desktop
+   environment stays until the browser ends, but it may also hang with no
+   browser in sight), it is printed only on a terminal: the output of a start
+   from the desktop goes to the session's log, where the token does not belong.
 
 Who can read it: the user (redirect file, terminal), the browser, and whichever
 server answers at the address the browser connected to, which is why both
