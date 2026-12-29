@@ -436,8 +436,8 @@ garbage collector.** What remains is listed at the end of this section.
     set) a class path that is exactly the app's jar, the code source of the
     check itself (a `-Djava.class.path` in `_JAVA_OPTIONS` could put a jar
     ahead of it that shadows classes such as the SQLite driver's); and
-    `sun.net.useExclusiveBind` not `false` (on Windows that would let another
-    process bind the app's loopback address and port as well). If anything is
+    `sun.net.useExclusiveBind` exactly `true`, as pinned (on Windows another value
+    could let another process bind the app's loopback address and port as well). If anything is
     weaker it refuses to start (exit code 1), naming the settings and the
     variables that are set, never their values; it does not relaunch again,
     which would end the same way. If the options cannot be read at all, that
@@ -938,11 +938,13 @@ is running and that quitting it is needed to use this version. A failed check
 the instance's lock is held, so something else answers on its port. Starters of
 those versions do not know `proto=2` and report "A newer Hatchlock is running".
 
-Every explanation of a refused start or hand-off is printed and also opened as
-a local page (a start from the Dock or the Start menu has no terminal), through
-the same kind of private file as the app's address: static text of the app
-with a link to the README's *Troubleshooting*, no token, port or vault name
-(`ExplanationPage`).
+Each reason listed in `ExplanationPage` for refusing a start or a hand-off is
+printed and, unless `--no-browser` is given, also opened as a local page (a start
+from the Dock or the Start menu has no terminal), through the same kind of private file as the app's
+address: static text of the app with a link to the README's *Troubleshooting*,
+no token, port or vault name. The page for a JVM whose
+hardening was undone is another one (`WeakenedJvmPage`, 7.2): only a start from
+the desktop opens it, and it names the settings and variables found.
 
 If two starts race and the other one wins the instance lock, the
 loser stops its own server again and hands off to the winner. Two starts for
@@ -2708,7 +2710,7 @@ specifies the API.
 | Script injection | strict CSP (`default-src 'none'`, `script-src 'self'`), no inline scripts |
 | Clickjacking | `frame-ancestors 'none'`, `X-Frame-Options: DENY` |
 | Other users on the machine | loopback only, random port; the token never appears in the process list (the browser opens a private `600` redirect file that is deleted again). Both loopback addresses are held on the same port (below), so nobody else can receive what the browser sends to `localhost` |
-| Another process binding the same port (Windows) | the JDK binds with `SO_EXCLUSIVEADDRUSE` by default; the system property `sun.net.useExclusiveBind` turns it off. The app's JVM gets `-Dsun.net.useExclusiveBind=true` on its command line (`HardenedJvm.FLAGS`: the hardened restart and the packaged launchers, `hatch` included), which wins over `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`; `_JAVA_OPTIONS` is applied after the command line and wins over it. So, as a second line, the browser app does not start on Windows when the JDK would read the property as off (any value but empty or `true`, case ignored), before the vault is opened. The `hatch` commands bind no port and are not affected; other systems ignore the property |
+| Another process binding the same port (Windows) | the JDK binds with `SO_EXCLUSIVEADDRUSE` by default; the system property `sun.net.useExclusiveBind` turns it off. The app's JVM gets `-Dsun.net.useExclusiveBind=true` on its command line (`HardenedJvm.FLAGS`: the hardened restart and the packaged launchers, `hatch` included), which wins over `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`; `_JAVA_OPTIONS` is applied after the command line and wins over it. So the property is one of the settings the hardened JVM checks at start (7.2): with any value but `true` neither the browser app nor a `hatch` command that works with a vault starts, on every system. As a second line, the browser app does not start on Windows when the JDK would read the property as off (any value but empty or `true`, case ignored), before the vault is opened |
 | Caching | `Cache-Control: no-store` everywhere; passwords only via `POST` |
 | Forgotten open session | auto-lock after 5 minutes without requests, measured on the wall clock as well, and lock on wake from sleep (below); the tab asks for the state when it becomes visible again; Lock and Quit buttons |
 | Java option variables (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`) undoing a hardening flag or loading an agent | the relaunch removes them from the app's environment; the app checks the JVM options in effect, not its command line, and refuses to start if a flag was undone, an agent loaded or a heap dump enabled (7.2) |
