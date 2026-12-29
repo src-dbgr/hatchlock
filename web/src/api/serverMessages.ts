@@ -35,6 +35,7 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
       "characterClasses",
       "policy",
       "file",
+      "sha256",
     ],
   },
   MERGE_REFUSED: { problem: ["other-key", "damaged", "too-large", "attachment-limit", "keyring-conflict", "keyring-full"] },

@@ -256,9 +256,13 @@ export class MockServer {
     }
     if (route === "POST /api/vault/merge/trash") {
       vault.requireUnlocked();
-      const { file } = parseJson(body) as { file?: unknown };
+      const { file, sha256 } = parseJson(body) as { file?: unknown; sha256?: unknown };
       if (typeof file !== "string" || !dir.conflictCopies.includes(file)) {
         throw new HttpError(400, "Choose one of the possible conflict copies of the vault folder", "VALUE_REQUIRED", { what: "file" });
+      }
+      if (typeof sha256 !== "string") throw new HttpError(400, "The hash of the merged file is missing", "VALUE_REQUIRED", { what: "sha256" });
+      if (sha256 !== vault.copyHash(file)) {
+        throw new HttpError(409, `The file "${file}" has changed since it was merged`, "COPY_CHANGED", { file });
       }
       dir.conflictCopies = dir.conflictCopies.filter((f) => f !== file);
       return json(200, { trashedTo: `${dir.directory}/.trash/${file}` });
