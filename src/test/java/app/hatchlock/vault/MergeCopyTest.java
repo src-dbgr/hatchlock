@@ -419,7 +419,7 @@ class MergeCopyTest {
         with(copy, v -> v.add(draft("b.example", "there"), PasswordPolicy.DEFAULT));
         with(file, v -> {
             v.mergeCopy(copy); // makes the sync id
-            v.identityForTest().syncThrough("/home/me/Dropbox", "vault", v.liveStateForTest());
+            v.syncThrough("/home/me/Dropbox", "vault");
             v.update(idOf(v, "a.example"), draft("a.example", "two"));
         });
         return file;
@@ -455,6 +455,39 @@ class MergeCopyTest {
             vault.update(idOf(vault, "a.example"), draft("a.example", "four"));
             assertEquals(device, vault.identityForTest().device());
         }
+    }
+
+    /** Neither an edit nor a re-key is committed while an old high-water file stays; a merge may take a new id. */
+    @Test
+    void whileTheHighWaterFileCannotBeReplacedNothingMoreIsCommitted() throws Exception {
+        Path file = syncedVault();
+        Path config = configOf(file);
+        Path high = config.resolveSibling(config.getFileName().toString().replace(".json", ".hw"));
+        with(file, v -> {
+            v.setBrowserAccess(true);
+            v.setBrowserAccess(false);
+            Files.delete(high);
+            Files.createDirectories(high.resolve("in the way"));
+            v.setBrowserAccess(true); // committed; what follows is refused
+            String after = NewerFormats.sha256(file);
+            assertThrows(VaultStorageException.class, () -> v.setBrowserAccess(false));
+            assertThrows(RecoveryCodeNotSavedException.class,
+                    () -> RekeyTest.rekey(v, "a long master passphrase", RekeyTest.NEW, null, null, false));
+            assertEquals(after, NewerFormats.sha256(file));
+            Files.delete(high.resolve("in the way"));
+            Files.delete(high);
+            v.setBrowserAccess(false);
+        });
+        String device = deviceNow(file);
+        Path cloned = Files.createDirectories(dir.resolve("clone")).resolve("vault.db");
+        Files.copy(file, cloned);
+        Path clonedConfig = configOf(cloned);
+        Files.copy(config, clonedConfig);
+        Files.copy(high, clonedConfig.resolveSibling(clonedConfig.getFileName().toString().replace(".json", ".hw")));
+        assertEquals(null, deviceAfterAnEdit(cloned, "by the clone"));
+        with(file, v -> v.mergeCopy(cloned));
+        assertFalse(device.equals(deviceNow(file)));
+        with(file, v -> assertEquals("/home/me/Dropbox", v.identityForTest().record().folder().folder()));
     }
 
     /** A setting counts nothing, but its commit would lift the restored vault past the high-water file. */

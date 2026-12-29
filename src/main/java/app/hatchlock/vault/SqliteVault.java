@@ -1533,7 +1533,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             java.util.concurrent.atomic.AtomicBoolean written = new java.util.concurrent.atomic.AtomicBoolean();
             try {
                 if (device() != null && identity != null) {
-                    identity.reserve(List.of());
+                    identity.reserve(List.of()); // counts nothing, but refuses while the local files cannot be kept
                 }
                 repository.rekey(manifestRecord, tokenSalt, removedSlots, newSlots, sealedKeyring,
                         sealedState, resealing, resealed -> {
@@ -1598,11 +1598,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             attachmentRecords.putAll(rows[0].attachments());
             manifest = committed[0];
             manifestRecord = sealedManifest;
-            rememberCommit();
             repromptOpened = null;
             // a new unlock number: the browser bridge ends every session opened under the former key (its pairings stay)
             unlockSerial = UNLOCKS.incrementAndGet();
             discardPendingCode();
+            rememberCommit();
             int open = 0;
             for (StoredEntry stored : entries.values()) {
                 open += RotationDone.open(stored.v2(), since) ? 1 : 0; // every entry, unless its clock was ahead
@@ -4623,6 +4623,17 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** What the vault says of folder sync, as it is in the file. */
     private LiveState liveState() {
         return LiveState.of(state.json(), LocalMerge.epoch(metadata.tokenSalt()), manifest.generation());
+    }
+
+    /** Leads this vault, which has a sync id, through a folder from now on, on this computer under a new device id. */
+    synchronized void syncThrough(String syncFolder, String exchange) {
+        requireUnlocked();
+        requireWritable();
+        if (device() == null || identity == null) {
+            throw new VaultStorageException("Cannot write the local sync configuration");
+        }
+        use(identity.syncThrough(syncFolder, exchange, heldVersions(entries.values(), tombstoneRecords), liveState(),
+                random));
     }
 
     /** After every commit: this computer remembers how far the vault got ({@link DeviceIdentity#committed}). */

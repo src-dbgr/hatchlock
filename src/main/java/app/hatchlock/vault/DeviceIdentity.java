@@ -9,9 +9,12 @@ import app.hatchlock.sync.LocalRecord;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -40,6 +43,7 @@ final class DeviceIdentity {
 
     /** Far above the 50 bytes per entry and tombstone that a vault needs. */
     private static final int MAX_FILE = 16 * 1024 * 1024;
+    private static final int MAX_HIGH_FILE = 1024;
 
     private final Path config;
     private final Path highFile;
@@ -48,7 +52,7 @@ final class DeviceIdentity {
     private HighWater high;
     /** Whether the configuration on disk lacks counters given out: until it has them there is no high-water file. */
     private boolean behind;
-    /** Whether an old high-water file could not be deleted. */
+    /** Whether the high-water file is behind the vault: it is written, or deleted, before anything more is committed. */
     private boolean outdated;
 
     private DeviceIdentity(Path config, LocalRecord record, HighWater high) {
@@ -67,15 +71,30 @@ final class DeviceIdentity {
      * @throws VaultStorageException if that would leave an old high-water file behind; nothing may be committed
      */
     static DeviceIdentity of(Path config, Iterable<Held> vault, LiveState live, SecureRandom random) {
-        String text = read(config);
-        LocalRecord recorded = text == null ? null : LocalRecord.parse(text);
-        if (recorded == null) {
-            return renewed(config, null, vault, live, random);
+        Path highFile = highFile(config);
+        String text;
+        String highText;
+        try {
+            text = read(config, MAX_FILE);
+            highText = read(highFile, MAX_HIGH_FILE);
+        } catch (IOException | SecurityException e) { // it may be there: replacing it would forget the folder
+            invalidateIfPresent(highFile, e);
+            return null;
         }
-        String highText = recorded.folder() == null ? null : read(highFile(config));
+        LocalRecord recorded = text == null ? null : LocalRecord.parse(text);
         HighWater high = highText == null ? null : HighWater.parse(highText);
-        return recorded.agreesWith(high, vault, live) ? new DeviceIdentity(config, recorded, high)
-                : renewed(config, recorded, vault, live, random);
+        // a high-water file without a setup: the record is older than folder sync
+        boolean agrees = recorded != null && recorded.agreesWith(high, vault, live)
+                && (recorded.folder() != null || Files.notExists(highFile));
+        if (!agrees) {
+            return renewed(config, recorded, vault, live, random);
+        }
+        if (recorded.folder() == null) {
+            return new DeviceIdentity(config, recorded, null);
+        }
+        DeviceIdentity identity = new DeviceIdentity(config, recorded, HighWater.of(recorded, live));
+        identity.outdated = !identity.high.equals(high);
+        return identity;
     }
 
     /** This vault under a new id, for the reason that the caller found; null as in {@link #of}. */
@@ -86,28 +105,36 @@ final class DeviceIdentity {
     /** A new id that nothing in the vault names, written to {@code config}. */
     private static DeviceIdentity renewed(Path config, LocalRecord recorded, Iterable<Held> vault, LiveState live,
                                           SecureRandom random) {
-        DeviceCounters fresh;
-        do {
-            fresh = DeviceCounters.none(LocalMerge.newDeviceId(random));
-        } while (fresh.usedElsewhere(vault) || fresh.device().equals(live.publisher())
-                || recorded != null && recorded.device().equals(fresh.device()));
-        LocalRecord next = recorded == null ? new LocalRecord(fresh, null) : recorded.renewed(fresh.device(), live);
-        HighWater high = next.folder() == null ? null
-                : new HighWater(fresh.device(), live.epoch(), 0, 0, live.generation());
-        Path highFile = highFile(config);
+        String device = newDevice(recorded, vault, live, random);
+        LocalRecord next = recorded == null ? new LocalRecord(DeviceCounters.none(device), null)
+                : recorded.renewed(device, live);
         try {
-            if (high != null) { // first: if it cannot be written, no id is used up
-                write(highFile, high.toText(), true);
-            } else {
-                Files.deleteIfExists(highFile);
-            }
-            write(config, next.toText(), false);
+            return written(config, next, live);
         } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
-            if (Files.exists(highFile)) {
-                invalidate(highFile, e); // edits without an id raise the generation: the old file would accept them
-            }
+            invalidateIfPresent(highFile(config), e); // edits without an id raise the generation: an old file would accept them
             return null;
         }
+    }
+
+    private static String newDevice(LocalRecord recorded, Iterable<Held> vault, LiveState live, SecureRandom random) {
+        String device;
+        do {
+            device = LocalMerge.newDeviceId(random);
+        } while (DeviceCounters.none(device).usedElsewhere(vault) || device.equals(live.publisher())
+                || recorded != null && (device.equals(recorded.device())
+                || recorded.folder() != null && recorded.folder().retire().contains(device)));
+        return device;
+    }
+
+    /** Both files for a new id, the high-water file first: if it cannot be written, no id is used up. */
+    private static DeviceIdentity written(Path config, LocalRecord next, LiveState live) throws IOException {
+        HighWater high = next.folder() == null ? null : HighWater.of(next, live);
+        if (high != null) {
+            write(highFile(config), high.toText(), true);
+        } else {
+            Files.deleteIfExists(highFile(config));
+        }
+        write(config, next.toText(), false);
         return new DeviceIdentity(config, next, high);
     }
 
@@ -172,28 +199,32 @@ final class DeviceIdentity {
         if (high == null) {
             return;
         }
-        high = high.after(record.counters(), live);
+        high = HighWater.of(record, live);
         try {
             bringUpToDate();
-        } catch (VaultStorageException e) {
+        } catch (RuntimeException e) {
             outdated = true; // this commit is done; the next one is refused if it is still so
         }
     }
 
     /** @throws VaultStorageException if an old high-water file stays */
     private void bringUpToDate() {
-        if (!behind) {
-            try {
-                write(highFile, high.toText(), true);
-                outdated = false;
-                return;
-            } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
-                invalidate(highFile, e);
+        try {
+            if (behind) {
+                writeConfig(record);
             }
-        } else {
-            invalidate(highFile, null);
+            write(highFile, high.toText(), true);
+        } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
+            invalidate(highFile, e);
         }
         outdated = false;
+    }
+
+    /** Also if it cannot be told whether the file is there. Without folder sync there is none. */
+    private static void invalidateIfPresent(Path file, Exception cause) {
+        if (!Files.notExists(file)) {
+            invalidate(file, cause);
+        }
     }
 
     /** Deletes a local file that no longer says what this device did, so that the next unlock takes a new id. */
@@ -202,25 +233,27 @@ final class DeviceIdentity {
             Files.deleteIfExists(file);
             syncFolder(file.getParent());
         } catch (IOException | SecurityException e) {
-            throw new VaultStorageException("Cannot write " + file + ": "
-                    + (cause == null ? e : cause).getMessage() + ". Nothing was changed.", cause == null ? e : cause);
+            throw new VaultStorageException("Cannot write " + file + ": " + cause.getMessage()
+                    + ". Nothing was changed.", cause);
         }
     }
 
     // ------------------------------------------------------------------ folder sync
 
-    /** Turns folder sync on for this vault, which has a sync id. */
-    void syncThrough(String syncFolder, String exchange, LiveState live) {
-        HighWater first = new HighWater(device(), live.epoch(), 0, record.counters().total(), live.generation());
-        LocalRecord next = record.syncingThrough(syncFolder, exchange, live);
+    /**
+     * Turns folder sync on for this vault, which has a sync id, or leads it through another folder.
+     *
+     * @return this device under its new id
+     * @throws VaultStorageException if that cannot be recorded; folder sync is not on
+     */
+    DeviceIdentity syncThrough(String syncFolder, String exchange, Iterable<Held> vault, LiveState live,
+                               SecureRandom random) {
+        LocalRecord next = record.syncingThrough(newDevice(record, vault, live, random), syncFolder, exchange, live);
         try {
-            write(highFile, first.toText(), true); // first: it means nothing without the setup
-            writeConfig(next);
+            return written(config, next, live);
         } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
             throw new VaultStorageException("Cannot write " + config + ": " + e.getMessage(), e);
         }
-        record = next;
-        high = first;
     }
 
     /** The number for the next snapshot, which the vault's publisher block takes first. */
@@ -237,14 +270,13 @@ final class DeviceIdentity {
      */
     void publishing(LiveState live, String ident) {
         LocalRecord next = record.published(live, ident);
-        HighWater reached = new HighWater(device(), live.epoch(), live.sequence(), record.counters().total(),
-                live.generation());
         try {
             writeConfig(next);
             record = next;
-            write(highFile, reached.toText(), true);
-            high = reached;
+            high = HighWater.of(next, live);
+            write(highFile, high.toText(), true);
         } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
+            outdated = true;
             throw new VaultStorageException("Cannot write " + config.getParent() + ": " + e.getMessage(), e);
         }
     }
@@ -256,10 +288,16 @@ final class DeviceIdentity {
         return config.resolveSibling(name.substring(0, name.length() - ".json".length()) + ".hw");
     }
 
-    private static String read(Path file) {
+    /**
+     * The text of a local file; null if there is none, or something that this class did not write.
+     *
+     * @throws IOException if it cannot be read, now or ever
+     */
+    private static String read(Path file, int max) throws IOException {
         try {
-            return Files.isRegularFile(file) && Files.size(file) <= MAX_FILE ? Files.readString(file, UTF_8) : null;
-        } catch (IOException | SecurityException e) {
+            return Files.notExists(file) || !Files.isRegularFile(file) || Files.size(file) > max ? null
+                    : Files.readString(file, UTF_8);
+        } catch (CharacterCodingException | NoSuchFileException e) {
             return null;
         }
     }
@@ -269,8 +307,29 @@ final class DeviceIdentity {
         behind = false;
     }
 
-    /** @param noBackup whether the file is to stay out of backups */
+    /**
+     * Also in an interrupted thread: when the app ends during a save, a commit that is done must still be recorded.
+     *
+     * @param noBackup whether the file is to stay out of backups
+     */
     private static void write(Path file, String content, boolean noBackup) throws IOException {
+        boolean interrupted = Thread.interrupted();
+        try {
+            try {
+                writeOnce(file, content, noBackup);
+            } catch (ClosedByInterruptException e) {
+                Thread.interrupted();
+                interrupted = true;
+                writeOnce(file, content, noBackup);
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private static void writeOnce(Path file, String content, boolean noBackup) throws IOException {
         Path folder = file.getParent();
         createPrivateDirectories(folder);
         Path temporary = folder.resolve("." + file.getFileName() + "-" + java.util.UUID.randomUUID() + ".tmp");

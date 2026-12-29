@@ -205,7 +205,7 @@ never mistakes one for a vault or for a conflict copy of one.
   "only writers without sync wrote" and changes nothing; the opposite order would leave it ahead of
   the vault and burn a device id for nothing. A file that **cannot be written** after a commit is deleted (a new
   id at the next unlock), since one that stays behind for long would accept a restored vault; if it cannot be
-  deleted either, the next commit is refused. With a new id it is written at once, with the generation the vault
+  deleted either, the next commit is refused, in this session and after the next unlock. With a new id it is written at once, with the generation the vault
   has. It is **kept out of backups**: on macOS with the Time
   Machine exclusion attribute (`tmutil addexclusion`), on Windows it lies in `%LOCALAPPDATA%`, which
   File History does not back up by default; on Linux backup tools have no common exclusion, and the
@@ -222,7 +222,7 @@ never mistakes one for a vault or for a conflict copy of one.
   content (a whole-device restore, a vault restored from a backup, a vault copied to another
   computer). So it is if its epoch is not one of the vault's, and if the **configuration** is behind it (a smaller
   sum of counters or last sequence number: an old configuration under another computer's vault file would agree
-  with that file). The device then takes a **new device id** without asking, marks the old id as a
+  with that file; so does a configuration without folder sync beside a high-water file). The device then takes a **new device id** without asking, marks the old id as a
   removed stub in the registry (4.2), merges the old id's snapshot in the folder like a peer's,
   deletes it after the merge, and tells the user ("This computer syncs as a new device, because
   its vault was restored"). Its new component starts at 0, so no counter is ever reused. A

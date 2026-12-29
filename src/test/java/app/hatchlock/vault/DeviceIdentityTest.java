@@ -80,8 +80,8 @@ class DeviceIdentityTest {
     }
 
     private DeviceIdentity syncing() {
-        DeviceIdentity me = unlock("00000000");
-        me.syncThrough("/home/me/Dropbox", "vault", live());
+        DeviceIdentity me = unlock("00000000").syncThrough("/home/me/Dropbox", "vault", vault("00000000"), live(), random);
+        counter = 0;
         edit(me);
         publish(me);
         return me;
@@ -190,17 +190,14 @@ class DeviceIdentityTest {
         Files.delete(config.resolve("in the way"));
         Files.delete(config);
         Files.write(config, old);
-        generation++;
-        me.committed(live()); // a change of a setting: nothing counted
-        assertFalse(Files.exists(highFile));
-
-        byte[] behind = Files.readAllBytes(config);
         DeviceIdentity next = unlock(me.device());
         assertNotEquals(me.device(), next.device());
         assertEquals("/home/me/Dropbox", next.record().folder().folder());
 
-        Files.write(config, behind);
-        edit(me); // it can be written again: both files are complete
+        Files.write(config, old);
+        Files.delete(highFile);
+        generation++;
+        me.committed(live()); // a change of a setting counts nothing, but both files can be completed now
         assertEquals(generation, high().generation());
         assertEquals(me.device(), unlock(me.device()).device());
     }
@@ -221,6 +218,92 @@ class DeviceIdentityTest {
         edit(me);
         assertEquals(generation, high().generation());
         assertEquals(me.device(), unlock(me.device()).device());
+    }
+
+    /** It cannot be written over several sessions either: not one commit per unlock. */
+    @Test
+    void anOldHighWaterFileStopsTheFirstCommitAfterAnUnlock() throws Exception {
+        DeviceIdentity me = syncing();
+        byte[] old = Files.readAllBytes(highFile);
+        edit(me);
+        Files.write(highFile, old); // as if neither replaced nor deleted
+        DeviceIdentity again = unlock(me.device());
+        assertEquals(me.device(), again.device(), "a crash after the commit looks the same");
+        Files.delete(highFile);
+        Files.createDirectories(highFile.resolve("in the way"));
+        assertThrows(VaultStorageException.class, () -> again.reserve(List.of()));
+        Files.delete(highFile.resolve("in the way"));
+        Files.delete(highFile);
+        again.reserve(List.of());
+        assertEquals(generation, high().generation(), "written before the next commit");
+    }
+
+    /** The backup of the configuration is older than folder sync: the high-water file still knows better. */
+    @Test
+    void aConfigurationFromBeforeTheSetupGivesANewId() throws Exception {
+        DeviceIdentity me = unlock("00000000");
+        edit(me);
+        byte[] old = Files.readAllBytes(config);
+        DeviceIdentity synced = me.syncThrough("/home/me/Dropbox", "vault", vault(me.device()), live(), random);
+        assertNotEquals(me.device(), synced.device());
+        Files.write(config, old);
+        DeviceIdentity found = unlock(me.device());
+        assertNotEquals(me.device(), found.device());
+        assertFalse(Files.exists(highFile));
+        assertEquals(found.device(), unlock(me.device()).device(), "once");
+    }
+
+    /** Only the high-water file cannot be written: no id is used up, session after session. */
+    @Test
+    void anIdWithoutAHighWaterFileIsNotStarted() throws Exception {
+        DeviceIdentity me = syncing();
+        String before = Files.readString(config);
+        Files.createDirectories(blockHighFile());
+        for (int i = 0; i < 3; i++) {
+            assertThrows(VaultStorageException.class, () -> unlock(me.device()));
+            assertEquals(before, Files.readString(config));
+        }
+    }
+
+    @Test
+    void aConfigurationThatCannotBeReadIsNotReplaced() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(dir).supportsFileAttributeView("posix"));
+        DeviceIdentity me = syncing();
+        String before = Files.readString(config);
+        Files.setPosixFilePermissions(config, java.util.Set.of());
+        org.junit.jupiter.api.Assumptions.assumeFalse(Files.isReadable(config), "root reads everything");
+        assertNull(unlock(me.device()), "no id for this session");
+        assertFalse(Files.exists(highFile), "it writes without counting");
+        Files.setPosixFilePermissions(config, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        assertEquals(before, Files.readString(config));
+        assertEquals("/home/me/Dropbox", unlock(me.device()).record().folder().folder());
+    }
+
+    @Test
+    void aSaveWhileTheAppEndsIsRecorded() throws Exception {
+        DeviceIdentity me = syncing();
+        Thread.currentThread().interrupt();
+        edit(me);
+        assertTrue(Thread.interrupted(), "the interrupt is kept");
+        assertEquals(generation, high().generation());
+        assertEquals(me.device(), unlock(me.device()).device());
+    }
+
+    @Test
+    void aNewIdIsNoneThatIsKnown() throws Exception {
+        String first = syncing().device();
+        publisher = "a07e55d2";
+        Files.delete(highFile);
+        java.util.Iterator<String> drawn = List.of(first, "a07e55d2", "77c0de11", first, "77c0de11", "77c0de12").iterator();
+        SecureRandom fixed = new SecureRandom() {
+            @Override
+            public void nextBytes(byte[] bytes) {
+                System.arraycopy(java.util.HexFormat.of().parseHex(drawn.next()), 0, bytes, 0, 4);
+            }
+        };
+        assertEquals("77c0de11", DeviceIdentity.of(config, List.of(), live(), fixed).device());
+        Files.delete(highFile);
+        assertEquals("77c0de12", DeviceIdentity.of(config, List.of(), live(), fixed).device(), "a retired one neither");
     }
 
     private Path blockHighFile() throws Exception {
@@ -282,7 +365,7 @@ class DeviceIdentityTest {
         config = dir.resolve("other").resolve("vault.json");
         highFile = config.resolveSibling("vault.hw");
         DeviceIdentity b = DeviceIdentity.of(config, List.of(), live(), random);
-        b.syncThrough("/home/me/Dropbox", "vault", live());
+        b = b.syncThrough("/home/me/Dropbox", "vault", List.of(), live(), random);
         for (int i = 0; i < 3; i++) {
             publish(b);
             long numberOfB = sequence;

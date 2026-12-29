@@ -75,13 +75,13 @@ final class VaultState {
     }
 
     /** The canonical form (8.4): known keys where they were set, unknown ones where they were read. */
+    byte[] encode() {
+        return json.canonical();
+    }
+
     /** The whole record, also the keys this class does not know. */
     JsonValue.Obj json() {
         return json;
-    }
-
-    byte[] encode() {
-        return json.canonical();
     }
 
     // ---- rules ----

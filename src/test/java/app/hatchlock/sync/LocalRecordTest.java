@@ -46,9 +46,15 @@ class LocalRecordTest {
         return new LocalRecord(DeviceCounters.none(ME).with(vault(counter)), null);
     }
 
+    /** Counter 4 given out, nothing published. */
+    private static LocalRecord setUp() {
+        return new LocalRecord(DeviceCounters.none("0000beef"), null)
+                .syncingThrough(ME, "/home/me/Dropbox", "vault", live(PEER, 6, 19)).with(counted(4).counters());
+    }
+
     /** Counter 4 given out, number 7 published at generation 20. */
     private static LocalRecord syncing() {
-        return counted(4).syncingThrough("/home/me/Dropbox", "vault", live(ME, 6, 19)).published(live(ME, 7, 20), IDENT);
+        return setUp().published(live(ME, 7, 20), IDENT);
     }
 
     // ------------------------------------------------------------------ text
@@ -146,9 +152,25 @@ class LocalRecordTest {
 
     @Test
     void anIdOfAnotherDeviceIsNeverRetired() {
-        LocalRecord unpublished = counted(4).syncingThrough("/f", "vault", live(PEER, 6, 19));
+        LocalRecord unpublished = setUp();
         assertEquals(List.of(), unpublished.renewed(NEW, live(PEER, 9, 30)).folder().retire());
         assertEquals(List.of(ME), syncing().renewed(NEW, live(PEER, 9, 30)).folder().retire());
+    }
+
+    /** The old id may have published before, under numbers that a record without a setup does not know. */
+    @Test
+    void turningSyncOnAlwaysTakesANewId() {
+        LocalRecord on = counted(4).syncingThrough(NEW, "/f", "vault", live(ME, 6, 19));
+        assertEquals(NEW, on.device());
+        assertEquals(0, on.counters().total());
+        assertEquals(List.of(ME), on.folder().retire(), "the vault names it");
+        assertEquals(List.of(), counted(4).syncingThrough(NEW, "/f", "vault", live(PEER, 6, 19)).folder().retire());
+        LocalRecord moved = syncing().syncingThrough(NEW, "/other", "vault", live(PEER, 9, 30));
+        assertEquals(List.of(ME), moved.folder().retire(), "it published");
+        assertEquals("/other", moved.folder().folder());
+        assertEquals(1, moved.nextSequence(null, live(PEER, 9, 30)));
+        LocalRecord again = moved.syncingThrough(PEER, "/other", "vault", live(ME, 9, 30));
+        assertEquals(List.of(ME), again.folder().retire(), "kept");
     }
 
     @Test

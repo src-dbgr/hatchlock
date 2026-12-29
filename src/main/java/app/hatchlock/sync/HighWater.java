@@ -46,10 +46,10 @@ public record HighWater(String device, String epoch, long sequence, long given, 
         return HexFormat.of().formatHex(SyncHashes.sha256(members.getBytes(US_ASCII)));
     }
 
-    /** After a commit; the sequence number starts anew with an epoch. */
-    public HighWater after(DeviceCounters counters, LiveState live) {
-        return new HighWater(device, live.epoch(), epoch.equals(live.epoch()) ? sequence : 0, counters.total(),
-                live.generation());
+    /** How far this device got with folder sync, by its own record and a commit of the vault. */
+    public static HighWater of(LocalRecord record, LiveState live) {
+        return new HighWater(record.device(), live.epoch(), record.folder().lastSequence(live.epoch()),
+                record.counters().total(), live.generation());
     }
 
     /**

@@ -97,10 +97,15 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
 
     // ------------------------------------------------------------------ folder sync
 
-    /** With folder sync turned on for a vault that has a sync id. */
-    public LocalRecord syncingThrough(String syncFolder, String exchange, LiveState live) {
-        return new LocalRecord(counters, new FolderSetup(FolderSetup.mark(live.syncId()), syncFolder, exchange,
-                live.epoch(), List.of(), List.of()));
+    /**
+     * With folder sync turned on for a vault that has a sync id, always under a new device id: the old one may have
+     * published before, which a record without a setup does not know.
+     */
+    public LocalRecord syncingThrough(String device, String syncFolder, String exchange, LiveState live) {
+        FolderSetup setup = new FolderSetup(FolderSetup.mark(live.syncId()), syncFolder, exchange, live.epoch(),
+                folder == null || !belongsTo(live) ? List.of() : folder.publishes(),
+                folder == null || !belongsTo(live) ? List.of() : folder.retire());
+        return new LocalRecord(DeviceCounters.none(device), setup.renewed(device(), live));
     }
 
     /** The number of the next snapshot: above every one that the vault, this record or the high-water file knows. */
