@@ -4,8 +4,9 @@
 re-review, 12.4; revision 2: a second independent adversarial review, 12.3; revision 1: the
 author's attacker review and a first independent review, 12.1 and 12.2). The attacker review has no
 open high or critical finding. Phase 0 (specification) and phase 1 (merge engine and manual merge,
-section 14) are built; of folder sync (phase 2) only reading and writing the exchange folder is
-(3.4 steps 1 and 2, 3.5 steps 3 to 5, 3.6 steps 0 to 3), not yet used by the app. Section numbers of the form "DESIGN 9.4" refer to
+section 14) are built; of folder sync (phase 2) only listing, reading and writing the exchange
+folder is (3.4 step 1, 3.5 steps 3 to 5, 3.6 steps 0 to 3), not yet used by the app; of 3.4 step 2
+the byte budgets, the cache of verdicts and the back-off are still missing. Section numbers of the form "DESIGN 9.4" refer to
 [DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
 [docs/vault-format-7.md](../vault-format-7.md), "EM2 9.1" to the concept
 [entry-model-2.md](entry-model-2.md) and "UR 15.5" to the concept
@@ -269,7 +270,9 @@ vault is unlocked and writable, because it needs `RK` and writes the live vault.
    following links. Hidden files, transient names (3.5) and placeholders are skipped. Files are
    taken in this order: the canonical names of registered devices (`<id>.hlsync`), then the others
    by name; at most 64 per cycle. The rest are skipped and reported ("the sync folder holds too
-   many files"); they never stop the files that come first.
+   many files"); they never stop the files that come first. The canonical names are looked up, not
+   searched for, and a listing ends after 1 024 entries of any kind: the JVM frees no memory (10),
+   and a listing can be made endless.
 2. **Pull**, within a **byte budget** of 512 MiB read per cycle, and at most 1 GiB per hour spent on
    files whose tag turned out wrong (further such files wait for the next hour): for each file read
    the header (3.2) and skip it without reading further if its `(dev, epoch, seq, ident)` belongs to
@@ -277,8 +280,9 @@ vault is unlocked and writable, because it needs `RK` and writes the live vault.
    unauthenticated header never causes a skip by itself: a planted copy of a real header only costs
    one read. Otherwise copy the file into a private local temporary file, authenticate and verify it
    (3.6), and decide what it is (3.7). Verdicts are cached by `(dev, epoch, seq, ident)` for files
-   with a valid tag and by the SHA-256 of the whole file for others, so a renamed or touched file is
-   not read again. A file that fails is reported once (6.3) and its name is retried with back-off (1
+   with a valid tag and by the SHA-256 of the whole file for those with a wrong tag, so a renamed or
+   touched file is not read again (a file refused before its tag costs at most its header, is not
+   hashed, and is known again by its name, size and time only). A file that fails is reported once (6.3) and its name is retried with back-off (1
    minute, doubling, at most 1 hour). A failure of one file never stops the others.
 3. **Merge** all accepted snapshots and the live vault in **one write transaction** of the live
    vault (section 5), after the identity checks of 3.3: n-way, not one file after another, so that
@@ -359,7 +363,8 @@ Every file in the exchange folder is **untrusted** until authenticated, whoever 
    relative to a handle. So the folder's handle is opened without sharing deletion, which keeps
    anyone from renaming or replacing the folder while it is open, and of every opened file the
    system is asked for its real path (`GetFinalPathNameByHandleW`): not directly in that folder is
-   refused. A reparse point is refused unless it is a sync client's own mark (`IO_REPARSE_TAG_CLOUD`).
+   refused. The second check is needed: a local program can turn the folder itself, while it is
+   empty, into a mount point in place, in spite of the open handle. A reparse point is refused unless it is a sync client's own mark (`IO_REPARSE_TAG_CLOUD`).
    Windows deletes through the checked handle. POSIX cannot: between the check of the inode and
    `unlinkat` a moment remains in which someone who may write the folder can put another file there.
 1. Payload at most **128 MiB**, else "too large", skipped (so a file of more than that, the longest
