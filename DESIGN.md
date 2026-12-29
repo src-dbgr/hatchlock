@@ -318,14 +318,19 @@ the server adds a lookup in a downloaded leak list (below):
   `Secret` the key derivation gets (NFC for a master, as typed for an export)
   with `BreachList`, which wipes its SHA-1. The passphrase fields say whether
   the file will be used ("Checked against your Pwned Passwords file …" or
-  "Not checked: no Pwned Passwords file is set"). A remembered file that
+  "Not checked: no Pwned Passwords file is set"). The check happens once,
+  when the passphrase is set, against the file as it is then; a newer file
+  does not check the existing master again. A remembered file that
   cannot be used (moved, deleted, another format) does not block: the
   request goes on and the app says that the check was skipped and why. A
   change that keeps the master (only the key file changes) is not checked.
   A network path (`\\host\share\…`, `//host/…`) is never opened, here or
   for the password report (`BreachList.localPath`): it would contact that
   host, on Windows with the user's credentials, and an unreachable share can
-  hang the request.
+  hang the request. A mounted share (a drive letter, `/Volumes/…`, `/mnt/…`)
+  looks like a local folder and is not detected: its server sees which
+  positions of the file are read, and so part of the hash. The app, the
+  command line help and the user guide say to keep the file on this computer.
   On the command line `--breached <file>` does the same for `hatch init`,
   `recover`, `master`, `rekey` and `export`; there a file that cannot be used
   is an error before any passphrase is asked for, since it was just typed.

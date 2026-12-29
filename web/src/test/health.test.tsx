@@ -47,6 +47,10 @@ describe("password health", () => {
     expect(within(dialog).queryByRole("region", { name: /^Leaked/ })).toBeNull();
 
     const field = within(dialog).getByLabelText("Pwned Passwords file");
+    // a mounted network drive is not recognised, so its risk is said where the path is chosen
+    const hint = document.getElementById(field.getAttribute("aria-describedby")!)!.textContent;
+    expect(hint).toContain("a network drive’s server sees which parts are read");
+    expect(hint).not.toContain("nothing is sent");
     await user.type(field, "/data/notes.md");
     await user.click(within(dialog).getByRole("button", { name: "Check against file" }));
     expect((await within(dialog).findByRole("alert")).textContent).toContain("not a Pwned Passwords file");
@@ -77,6 +81,9 @@ describe("password health", () => {
     const dialog = await screen.findByRole("dialog", { name: "Password health" });
     const field = (await within(dialog).findByLabelText("Pwned Passwords file")) as HTMLInputElement;
     expect(field.value).toBe("/data/pwnedpasswords.txt");
+    expect(
+      within(dialog).getByText(/^New master and export passphrases are checked against \/data\/pwnedpasswords\.txt too, only when you set them/),
+    ).toBeTruthy();
 
     let fail = true;
     mock.overrides.push((method) =>

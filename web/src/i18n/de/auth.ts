@@ -179,11 +179,13 @@ export const auth: Translation<typeof source> = {
   "auth.strength.problem":
     "Diese Passphrase ist zu schwach: Wer eine Kopie der damit geschützten Datei hat, könnte sie erraten. Fügen Sie weitere zufällige Wörter hinzu oder verwenden Sie «Passphrase vorschlagen».",
 
-  // Prüfung mit der Pwned-Passwords-Datei von «Passwörter prüfen» (durch den Server, auf diesem Computer)
+  // Prüfung mit der Pwned-Passwords-Datei von «Passwörter prüfen» (durch den Server der App; offLocked: kein Tresor ist offen, «Passwörter prüfen» also nicht erreichbar)
   "auth.leakCheck.on": "Wird beim Fortfahren mit Ihrer Pwned-Passwords-Datei {file} abgeglichen.",
   "auth.leakCheck.onIfChanged":
     "Wird beim Fortfahren mit Ihrer Pwned-Passwords-Datei {file} abgeglichen, ausser Sie behalten das aktuelle Master-Passwort.",
   "auth.leakCheck.off": "Nicht auf geleakte Passwörter geprüft: Keine Pwned-Passwords-Datei festgelegt (siehe «Passwörter prüfen»).",
+  "auth.leakCheck.offLocked":
+    "Nicht auf geleakte Passwörter geprüft: Keine Pwned-Passwords-Datei festgelegt. Sobald ein Tresor geöffnet ist, können Sie in «Passwörter prüfen» eine für spätere Passphrasen wählen.",
   "auth.leakCheck.skipped": "Die Prüfung auf geleakte Passwörter wurde übersprungen: {reason} Wählen Sie die Datei in «Passwörter prüfen» erneut.",
 
   // change master passphrase

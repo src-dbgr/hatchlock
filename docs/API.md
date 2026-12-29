@@ -636,7 +636,7 @@ The requests that set a new master passphrase (`POST /api/vault`, `POST /api/rec
   *Check passwords* remembers.
 
 The server looks the new passphrase up in that file (`health/BreachList`: its UTF-8, as the key derivation
-receives it, never a string; nothing over the network), after the length rule and before anything else is
+receives it, never a string; no online service is asked), after the length rule and before anything else is
 done. Found: `400 PASSPHRASE_BREACHED` with `count`, the times it was seen; nothing changed. The answer to an
 accepted request says what happened:
 
@@ -646,7 +646,8 @@ accepted request says what happened:
 
 Without the header nothing is checked and neither header is answered; nor when the new master is the current one
 (`PUT /api/vault/master` changing only the key file; a re-key answers `400 SAME_MASTER` first). A network path
-(`\\host\share\…`, `//host/…`) is never opened: it counts as `path`, as in `POST /api/health`. The header lets
+(`\\host\share\…`, `//host/…`) is never opened: it counts as `path`, as in `POST /api/health`;
+a mounted network drive is not recognised as one (DESIGN.md 6.2). The header lets
 a holder of the session token have the server open a local path and say whether it is a Pwned Passwords file:
 the same as `POST /api/health` already does (which also remembers the path), nothing more.
 
@@ -1801,7 +1802,7 @@ Body: `{ "breachFile": "/path/to/pwnedpasswords.txt" }` → `200`, as `GET /api/
 downloaded copy of Pwned Passwords (SHA-1, ordered by hash), 0 if not. An entry with a leaked password
 is listed even if it is strong and not shared; leaked ones come first, the most often seen first. The
 server searches the file in place (binary search, constant memory) and closes it before answering;
-nothing goes over the network. `400` if the path is empty, not a file, cannot be read or is not in that
+no online service is asked. `400` if the path is empty, not a file, cannot be read or is not in that
 format (the NTLM version is named as such).
 
 After a check the server remembers the file's absolute path in its private folder on this computer (DESIGN.md

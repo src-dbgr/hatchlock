@@ -10,7 +10,7 @@ import java.util.Map;
 /**
  * The leak check of a new master or export passphrase against a downloaded Pwned Passwords file (DESIGN.md
  * 6.2): a passphrase found in the file is refused, however long it is. The lookup is {@link BreachList#count}, on
- * the passphrase's UTF-8 bytes as the caller holds them (never a {@link String}); nothing goes over the network.
+ * the passphrase's UTF-8 bytes as the caller holds them (never a {@link String}); no online service is asked.
  */
 public final class PassphraseLeaks {
 
