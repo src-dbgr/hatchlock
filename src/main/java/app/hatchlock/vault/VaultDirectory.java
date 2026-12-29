@@ -636,7 +636,8 @@ public final class VaultDirectory {
      * Moves a conflict copy ({@link #conflictCopies}) into {@code .trash/} like {@link #moveToTrash}, but only while
      * no instance has it open and without an unfinished transaction, as {@link #delete} does for a vault: its lock is
      * held while the file moves. Where the file system ignores case, a name like {@code Work.db} is listed as a copy
-     * but is the vault {@code work}; then that vault's lock is needed as well.
+     * but is the vault {@code work}, with the same lock ({@link VaultLock}). A file that is a vault under another name
+     * by a link needs that vault's lock as well.
      *
      * @return the file in the trash
      * @throws IllegalArgumentException       if the file does not exist
@@ -650,7 +651,8 @@ public final class VaultDirectory {
         }
         String vault = vaultOfSameFile(source);
         try (VaultLock copyLock = VaultLock.acquire(source);
-             VaultLock vaultLock = vault == null ? null : VaultLock.acquire(fileOf(vault))) {
+             VaultLock vaultLock = vault == null || VaultLock.sameLock(source, fileOf(vault)) ? null
+                     : VaultLock.acquire(fileOf(vault))) {
             requireNoHotJournal(source, stemOf(source));
             if (vault != null) {
                 requireNoHotJournal(vault);

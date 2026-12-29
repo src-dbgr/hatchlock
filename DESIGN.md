@@ -767,7 +767,9 @@ message instead. Two writers would each keep their own manifest generation and
 overwrite each other's manifest, and the next unlock would report tampering. Lock files live
 only in a **per-user, local folder that is never synced**: `locks/<sha256>.lock`, next to the
 `instances` folder described below, where `<sha256>` is the hex SHA-256 of the UTF-8 string
-`<real path of the vault's folder>/<vault file name>.lock`. Nothing is created next to the vault:
+`<real path of the vault's folder>/<vault file name>.lock`, the file name in lower case if that opens
+the same file: where the file system ignores case, `--vault Work.db` and the vault `work` are one file and one lock,
+also if somebody changes the case of its name while it is open. Nothing is created next to the vault:
 the vault folder gets no lock or instance file of any kind, and files that older versions left
 there are neither read nor deleted. The local folder is created owner-only. If it cannot be used,
 taking the lock fails closed ("Could not lock the vault: …"): the vault is not opened without
@@ -1030,7 +1032,7 @@ the Epsilon GC.
   to `.trash/<name>-<UTC time>.db` (folder `700`). The open vault cannot be
   deleted.
   A merged conflict copy moves there under the same rules: with the lock of its own name
-  (and of the vault it is under another spelling, where the file system ignores case) and
+  (and of the vault it is under another name, by a link) and
   never with a hot journal next to it.
 * *Backup* writes `<name>-<UTC time>.db` (`600`) with SQLite's `VACUUM INTO`
   on a read-only connection. SQLite's own locking makes the copy consistent,

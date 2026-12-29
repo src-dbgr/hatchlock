@@ -15,6 +15,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Set;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -35,7 +36,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * {@code <key>.lock}, where {@code <key>} is the lower-case hex SHA-256 of the UTF-8 bytes of
  * {@code <real path of the vault's folder>/<vault file name>.lock} (the folder's
  * {@link Path#toRealPath}, so that two spellings of the same folder, e.g. through a symbolic
- * link, give the same lock). That string is only a key; no file of that name is created.
+ * link, give the same lock). Where the file system ignores case, {@code Work.db} and {@code work.db}
+ * open the same file and must be the same lock: the file name is taken in lower case if that opens the
+ * same file. (Not the name the folder lists: that one changes when somebody renames the file from one case
+ * to the other while it is open.) That string is only a key; no file of that name is created.
  * <p>
  * <b>The operating system lock is the truth, not the file.</b> The OS releases the lock when
  * the process ends, also after a crash, so a lock file left behind is never mistaken for a
@@ -189,7 +193,27 @@ public final class VaultLock implements AutoCloseable {
         if (createFolder) {
             createPrivateDirectories(folder);
         }
-        return folder.toRealPath().resolve(absolute.getFileName() + ".lock");
+        Path file = folder.toRealPath().resolve(absolute.getFileName());
+        Path lowerCase = file.resolveSibling(file.getFileName().toString().toLowerCase(Locale.ROOT));
+        return file.resolveSibling((isSameFile(file, lowerCase) ? lowerCase : file).getFileName() + ".lock");
+    }
+
+    /** Whether both exist and are one file. A file that cannot be read keeps its own name. */
+    private static boolean isSameFile(Path file, Path other) {
+        try {
+            return !file.toString().equals(other.toString()) && Files.exists(other) && Files.isSameFile(file, other);
+        } catch (IOException | SecurityException e) {
+            return false;
+        }
+    }
+
+    /** Whether two names of a vault have one lock, as two spellings of one name do; two links to a file may not. */
+    static boolean sameLock(Path vaultFile, Path other) {
+        try {
+            return key(vaultFile, false).equals(key(other, false));
+        } catch (IOException | SecurityException | InvalidPathException e) {
+            throw new VaultStorageException("Could not lock the vault: " + e.getMessage(), e);
+        }
     }
 
     /** The name of a vault's local lock file: hex SHA-256 of its key, then {@code .lock}. */
