@@ -298,10 +298,10 @@ class SyncSetupTest {
             assertTrue(removed(vault, old));
             assertEquals("Mac mini", label(vault, device(vault)));
             assertEquals(1, snapshot(vault).sequence());
-            String unpublished = device(vault);
             vault.setUpSync(cloud, "three", "Mac mini");
-            assertTrue(removed(vault, unpublished));
+            String unpublished = device(vault);
             vault.setUpSync(cloud, "four", "Mac mini");
+            assertTrue(removed(vault, unpublished));
             assertEquals(4, devices(vault).keys().size());
         }
     }
