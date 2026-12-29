@@ -2687,7 +2687,7 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   (`DeviceCounters`, `DeviceIdentity`; concept 3.3). The comparison comes before the first commit of any
   kind after an unlock. For folder sync the same file can also hold the folder and the last 16 published
   snapshots, with a high-water file `sync/<sha256>.hw` beside it (`LocalRecord`, `HighWater`); nothing in the
-  app sets that up yet. An instance without a lock (a vault in `backups/`, a read-only folder)
+  app sets that up yet. Renaming a vault takes these files along; an error there costs the id. An instance without a lock (a vault in `backups/`, a read-only folder)
   has none and writes as a version without sync.
 * **`ext.sync` on every edit.** Every write that changes an entry's content (a new `rev`) sets
   the entry's `ext.sync` (F7 §12.3): its version vector with one more edit of this device, its

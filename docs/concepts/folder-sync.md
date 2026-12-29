@@ -8,7 +8,7 @@ section 14) are built; of folder sync (phase 2) only listing, reading and writin
 folder is (3.4 step 1, 3.5 steps 3 to 5, 3.6 steps 0 to 3), and what a device remembers of it (3.3: the
 configuration, the high-water file, the sequence numbers, the new device id; 3.5 step 2), neither yet
 used by the app; of 3.4 step 2 the byte budgets, the cache of verdicts and the back-off are still
-missing, of 3.3 the registry, the messages, and that the files follow a renamed vault. Section numbers of the form "DESIGN 9.4" refer to
+missing, of 3.3 the registry and the messages. Section numbers of the form "DESIGN 9.4" refer to
 [DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
 [docs/vault-format-7.md](../vault-format-7.md), "EM2 9.1" to the concept
 [entry-model-2.md](entry-model-2.md) and "UR 15.5" to the concept
@@ -214,6 +214,8 @@ never mistakes one for a vault or for a conflict copy of one.
 * **The `sync/` files follow the vault.** `<sha256>` is derived from the vault's path (3.1).
   `hatch vaults move`, a rename of the vault and *Restore* under the same name move or re-key the
   configuration, high-water file and sync index together with the vault in the same operation;
+  until all is moved, a high-water file that agrees with nothing stands under the new name, so a crash from then on
+  costs the id and never brings an old configuration back;
   a vault moved by other means (Finder) finds no high-water file at its new path and takes a new
   device id (the safe side).
 * **Restore and copy detection (automatic, local).** If the high-water file is **missing**, names
