@@ -159,7 +159,9 @@ public final class LocalMerge {
         Obj copyState = copy.state();
         if (SyncState.valid(copyState)) {
             SyncState s = SyncState.of(copyState);
-            copyState = withSyncState(copyState, new SyncState(syncId, s.chain(), s.since(), s.devices(), s.slots(),
+            // devices that sync under another id are none of this vault's: a registry tells whose files a folder holds
+            TreeMap<String, Obj> devices = s.vault().equals(syncId) ? s.devices() : new TreeMap<>();
+            copyState = withSyncState(copyState, new SyncState(syncId, s.chain(), s.since(), devices, s.slots(),
                     s.removedSlots(), s.lww(), s.merge(), s.forgot(), new SyncState.Pub(copyDevice, copy.epoch(), 0, null,
                     new TreeMap<>())));
         } else {

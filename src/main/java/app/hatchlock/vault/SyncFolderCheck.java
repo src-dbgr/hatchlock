@@ -28,6 +28,7 @@ final class SyncFolderCheck {
             }
             requireOutside(folder, vault);
             requireOutside(folder, local);
+            requireOutside(local, folder); // what lies there is deleted by the sync itself
             return folder;
         } catch (IOException | SecurityException e) {
             throw new SyncSetupException(Problem.FOLDER, "Cannot use the folder " + chosen + ": " + e.getMessage(), e);
@@ -44,8 +45,8 @@ final class SyncFolderCheck {
         for (Path start : new Path[] {name.getParent().toRealPath(), name.toRealPath()}) {
             for (Path p = start; p != null; p = p.getParent()) {
                 if (Files.isSameFile(p, folder)) {
-                    throw new SyncSetupException(Problem.VAULT_IN_FOLDER, "The vault or its local sync files lie in "
-                            + folder + ": choose another folder, or move the vault out of it");
+                    throw new SyncSetupException(Problem.VAULT_IN_FOLDER, "The vault or its local sync files and "
+                            + folder + " must not lie in one another: choose another folder, or move the vault");
                 }
             }
         }

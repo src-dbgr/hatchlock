@@ -217,7 +217,69 @@ class SyncSetupTest {
         }
     }
 
+    /** The copy's devices sync under another id: they say nothing about this vault's folder. */
+    @Test
+    void theRegistryOfACopyWithAnotherSyncIdIsNotTakenOver() throws Exception {
+        Path there = Files.createDirectory(dir.resolve("there")).resolve("vault.db");
+        Files.copy(file, there);
+        try (SqliteVault vault = open(there)) {
+            vault.setUpSync(cloud, "family", "iMac");
+            edit(vault, "there");
+        }
+        Files.createFile(cloud.resolve("family").resolve("3f9c01ab.hlsync"));
+        try (SqliteVault vault = open(file)) {
+            vault.mergeCopy(there);
+            assertEquals(Set.of(), vault.liveStateForTest().devices());
+            assertEquals(Problem.EXCHANGE_TAKEN, refused(() -> vault.setUpSync(cloud, "family", "Mac")));
+        }
+    }
+
+    @Test
+    void theFoldersThatTheLocalFilesAreInAreNoSyncFolder() throws Exception {
+        Path temporaries = Files.createDirectories(config.resolveSibling("tmp").resolve("mine")); // emptied by every cycle
+        try (SqliteVault vault = open(file)) {
+            assertEquals(Problem.VAULT_IN_FOLDER, refused(() -> vault.setUpSync(temporaries, "x", "Mac")));
+        } finally {
+            Files.delete(temporaries);
+        }
+    }
+
     // ------------------------------------------------------------------ ids that are given up
+
+    /**
+     * Two computers take turns on one vault file, and the file service put the other one's file in the place of this
+     * computer's: a new entry has no counter that would show that it is gone, and only this computer's snapshot has it.
+     */
+    @Test
+    void anIdWhoseLastSnapshotTheVaultDoesNotHoldIsNotMarkedByAMove() throws Exception {
+        String old;
+        try (SqliteVault vault = open(file)) {
+            vault.setUpSync(cloud, "one", "Mac");
+            old = device(vault);
+            snapshot(vault);
+        }
+        Path there = Files.createDirectory(dir.resolve("there")).resolve("vault.db");
+        Files.copy(file, there);
+        try (SqliteVault vault = open(there)) {
+            vault.setUpSync(cloud, "one", "iMac");
+            snapshot(vault);
+            vault.setBrowserAccess(false);
+            vault.setBrowserAccess(true);
+            vault.setBrowserAccess(false);
+        }
+        try (SqliteVault vault = open(file)) {
+            vault.add(draft("only.example", "in the snapshot"), PasswordPolicy.DEFAULT);
+            snapshot(vault);
+        }
+        Files.copy(there, file, StandardCopyOption.REPLACE_EXISTING);
+        try (SqliteVault vault = open(file)) {
+            assertEquals(1, vault.entries().size());
+            vault.setUpSync(cloud, "two", "Mac");
+            assertFalse(removed(vault, old));
+            vault.registerDevice(Set.of(old));
+            assertTrue(removed(vault, old));
+        }
+    }
 
     @Test
     void anotherFolderMarksTheOldIdAtOnce() throws Exception {

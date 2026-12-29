@@ -344,6 +344,19 @@ class DeviceIdentityTest {
         assertEquals("77c0de12", DeviceIdentity.of(config, List.of(), live(), fixed).device(), "a retired one neither");
     }
 
+    @Test
+    void aNewIdIsNoneOfTheRegistry() {
+        java.util.Iterator<String> drawn = List.of("77c0de11", "77c0de12").iterator();
+        SecureRandom fixed = new SecureRandom() {
+            @Override
+            public void nextBytes(byte[] bytes) {
+                System.arraycopy(java.util.HexFormat.of().parseHex(drawn.next()), 0, bytes, 0, 4);
+            }
+        };
+        LiveState live = new LiveState(SYNC_ID, EPOCH, List.of(EPOCH), publisher, sequence, generation, Set.of("77c0de11"));
+        assertEquals("77c0de12", DeviceIdentity.of(config, List.of(), live, fixed).device());
+    }
+
     private Path blockHighFile() throws Exception {
         Files.delete(highFile);
         return highFile.resolve("in the way");

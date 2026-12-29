@@ -4660,15 +4660,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         LiveState before = liveState();
         String given = deviceId;
         String device = identity.newId(heldVersions(entries.values(), tombstoneRecords), before, random);
-        // the vault agrees with the records of the id it gives up, so it holds every edit made under it; ids given up
-        // earlier, for a doubt, are left to registerDevice
-        Set<String> merged = before.devices().contains(given) ? Set.of(given) : Set.of();
+        // marked at once only if the vault holds all that was published under it; otherwise registerDevice does it later
+        Set<String> merged = before.devices().contains(given) && identity.record().holdsLastPublish(before)
+                ? Set.of(given) : Set.of();
         JsonValue.Obj next = LocalMerge.registered(LocalMerge.setUp(state.json(), before.epoch(),
                 slots.stream().map(Slot::idHex).toList(), java.util.HexFormat.of().formatHex(randomBytes(32)), device),
                 device, label, merged, Instant.now().toString());
         Path local = fileLock.syncConfig().getParent();
         Path folder = SyncFolderCheck.requireSyncFolder(syncFolder, repository.file(), local);
-        // a manual merge gives a vault a sync id as well, another one on each computer, but no registry
+        // a manual merge gives a vault a sync id as well, another one on each computer, but no registry of another id
         SyncFolderCheck.requireExchange(folder, exchange, repository.file(), local, !before.devices().isEmpty());
         use(identity.syncThrough(device, folder.toString(), exchange, label,
                 LiveState.of(next, before.epoch(), before.generation())));

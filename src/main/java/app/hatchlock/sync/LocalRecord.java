@@ -103,6 +103,15 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
     }
 
     /**
+     * Whether everything published under this device's id is certainly in the vault: it still holds the publisher block of
+     * the last snapshot, or there was none. The counters alone do not say so, since a new entry has none.
+     */
+    public boolean holdsLastPublish(LiveState live) {
+        return syncs(live) && (folder.publishes().isEmpty() || folder.epoch().equals(live.epoch())
+                && live.sequenceOf(device()) == folder.lastSequence(live.epoch()));
+    }
+
+    /**
      * With folder sync turned on for a vault that has a sync id, always under a new device id: the old one may have
      * published before, which a record without a setup does not know.
      */

@@ -172,6 +172,19 @@ class LocalRecordTest {
         assertEquals(1, moved.nextSequence(null, live(PEER, 9, 30)));
         LocalRecord again = moved.syncingThrough(PEER, "/other", "vault", "Mac", live(ME, 9, 30));
         assertEquals(List.of(ME), again.folder().retire(), "kept");
+        LiveState registered = new LiveState(SYNC_ID, EPOCH, List.of(EPOCH), PEER, 6, 19, Set.of(ME));
+        assertEquals(List.of(ME), counted(4).syncingThrough(NEW, "/f", "vault", "Mac", registered).folder().retire(),
+                "the registry names it");
+    }
+
+    @Test
+    void theVaultHoldsTheLastSnapshotOnlyIfItNamesIt() {
+        assertTrue(syncing().holdsLastPublish(live(ME, syncing().folder().lastSequence(EPOCH), 30)));
+        assertFalse(syncing().holdsLastPublish(live(ME, syncing().folder().lastSequence(EPOCH) - 1, 30)));
+        assertFalse(syncing().holdsLastPublish(live(PEER, 100, 30)));
+        assertFalse(counted(4).holdsLastPublish(live(ME, 6, 19)), "without a setup nobody knows");
+        LocalRecord fresh = counted(4).syncingThrough(NEW, "/f", "vault", "Mac", live(PEER, 6, 19));
+        assertTrue(fresh.holdsLastPublish(live(PEER, 6, 19)), "never published");
     }
 
     @Test
