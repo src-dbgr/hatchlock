@@ -2,6 +2,7 @@ package app.hatchlock;
 
 import app.hatchlock.cli.Arguments;
 import app.hatchlock.vault.VaultDirectory;
+import app.hatchlock.web.BrowserLauncher.Outcome;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -191,6 +192,38 @@ class MainTest {
             assertTrue(Main.exclusiveBindRefusal(os, "false").isEmpty(), String.valueOf(os));
             assertTrue(Main.exclusiveBindRefusal(os, null).isEmpty(), String.valueOf(os));
         }
+    }
+
+    /**
+     * The address holds the session token: it is printed when no browser opened it (or none was asked for), and
+     * then exactly the two lines of a start without a browser. While the opener still runs, only a terminal gets
+     * it: the output of a start from the desktop goes to the session's log.
+     */
+    @Test
+    void theAddressIsPrintedUnlessTheBrowserOpenedIt() {
+        String url = "http://localhost:4711/#token=abc";
+        String address = "Open this address in your browser (it contains your session key, keep it private):\n  " + url + "\n";
+        for (String message : java.util.Arrays.asList(null, "Opened it.")) {
+            assertEquals(address, opened(true, Outcome.UNKNOWN, url, message, true), "no browser may have appeared");
+            assertEquals("If no browser window opened, start with --no-browser to see the address.\n",
+                    opened(true, Outcome.UNKNOWN, url, message, false), "nobody sees it: no address in the log");
+            for (boolean terminal : new boolean[]{true, false}) {
+                assertEquals(message == null ? "" : "Opened it.\n", opened(true, Outcome.OPENED, url, message, terminal));
+                assertEquals(address, opened(true, Outcome.FAILED, url, message, terminal));
+                assertEquals(address, opened(false, null, url, message, terminal), "--no-browser asks no browser");
+            }
+        }
+    }
+
+    private static String opened(boolean openBrowser, Outcome outcome, String url, String message,
+                                 boolean terminal) {
+        var out = new java.io.ByteArrayOutputStream();
+        Main.openOrPrintAddress(openBrowser, asked -> {
+            assertTrue(openBrowser, "no browser was asked for");
+            assertEquals(url, asked);
+            return outcome;
+        }, url, message, () -> terminal, new java.io.PrintStream(out, true, java.nio.charset.StandardCharsets.UTF_8));
+        return out.toString(java.nio.charset.StandardCharsets.UTF_8).replace("\r\n", "\n");
     }
 
     /** Only the browser app started by the app's own launcher (from the desktop) shows a refusal in the browser. */

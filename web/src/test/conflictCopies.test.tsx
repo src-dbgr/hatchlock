@@ -184,6 +184,26 @@ describe("possible sync conflict copies", () => {
     await waitFor(() => expect(screen.queryByRole("list", { name: "Possible sync conflict copies" })).toBeNull());
   });
 
+  it("leaves a file that was replaced since the merge, and says to merge it again", async () => {
+    const mock = installMock({ conflictCopies: ["vault 2.db"] });
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    const dialog = await openManageVaults();
+    await user.click(within(dialog).getByRole("button", { name: "Merge vault 2.db into vault" }));
+    const merged = await screen.findByRole("dialog", { name: "Copy merged" });
+    mock.server.dir.current.replaceCopy("vault 2.db");
+    await user.click(within(merged).getByRole("button", { name: "Move the file to the trash folder" }));
+    await waitFor(() => expect(document.body.textContent).toContain("has changed since it was merged"));
+    expect(merged.textContent).not.toContain(".trash/");
+    await user.click(within(merged).getByRole("button", { name: "Done" }));
+    const list = await screen.findByRole("dialog", { name: "Manage vaults" });
+    await user.click(within(list).getByRole("button", { name: "Merge vault 2.db into vault" }));
+    const again = await screen.findByRole("dialog", { name: "Copy merged" });
+    await user.click(within(again).getByRole("button", { name: "Move the file to the trash folder" }));
+    await waitFor(() => expect(again.textContent).toContain(".trash/vault 2.db"));
+  });
+
   it("shows the lock screen if the vault locked meanwhile", async () => {
     const mock = installMock({ conflictCopies: ["vault (conflicted copy 2026-12-24).db"] });
     const user = userEvent.setup();

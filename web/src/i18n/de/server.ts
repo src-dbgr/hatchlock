@@ -26,6 +26,7 @@ export const server: Translation<typeof source> = {
   "server.VALUE_REQUIRED.characterClasses": "Wählen Sie mindestens eine Zeichenart.",
   "server.VALUE_REQUIRED.policy": "Die Passwortregeln fehlen.",
   "server.VALUE_REQUIRED.file": "Wählen Sie eine der möglichen Konfliktkopien des Tresorordners.",
+  "server.VALUE_REQUIRED.sha256": "Führen Sie die Datei zuerst zusammen.",
 
   // ---- Fehler: Zustand des Tresors ----
   "server.NO_VAULT": "Der Tresor existiert noch nicht.",
@@ -121,6 +122,10 @@ export const server: Translation<typeof source> = {
   "server.CURRENT_VAULT": "Der geöffnete Tresor kann nicht gelöscht werden; wechseln Sie zuerst zu einem anderen Tresor.",
   "server.UNFINISHED_TRANSACTION":
     "Der Tresor «{name}» hat eine nicht abgeschlossene Änderung (zum Beispiel nach einem Absturz). Öffnen und entsperren Sie ihn einmal, dann versuchen Sie es nochmals.",
+  "server.COPY_CHANGED":
+    "Die Datei «{file}» hat sich seit dem Zusammenführen geändert, vermutlich durch Ihren Synchronisationsdienst. Sie wurde nicht verschoben. Führen Sie sie zuerst nochmals zusammen.",
+  "server.COPY_UNFINISHED":
+    "Neben der Datei «{file}» liegt «{file}-journal» mit einer nicht abgeschlossenen Änderung. Die Datei wurde nicht verschoben. Arbeitet Ihr Synchronisationsdienst noch, versuchen Sie es später nochmals; sonst verschieben Sie beide Dateien selbst.",
   "server.VAULT_NAME_INVALID": "Ein Tresorname hat 1–40 Zeichen: a–z, 0–9, - und _, am Anfang ein Buchstabe oder eine Ziffer.",
   "server.VAULT_NAME_OF_COPY":
     "«{name}» sieht aus wie der Name einer Kopie, die Hatchlock speichert und schreibgeschützt öffnet. Wählen Sie einen anderen Namen.",

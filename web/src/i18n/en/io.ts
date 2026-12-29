@@ -142,7 +142,7 @@ export const io = {
 
   // password health
   "io.health.title": "Password health",
-  "io.health.description": "Checked on this computer only: nothing is sent anywhere or stored.",
+  "io.health.description": "Checked on this computer: no online service is asked and nothing is stored.",
   "io.health.checking": "Checking passwords…",
   "io.health.checked": { one: "Checked {count} password.", other: "Checked {count} passwords." },
   "io.health.checkedWithFile": {
@@ -178,10 +178,10 @@ export const io = {
   "io.health.skipped": "Not checked, the password could not be opened: {names}.",
   "io.health.breachFile": "Pwned Passwords file",
   "io.health.breachHint":
-    "Also look up every password in a copy of Have I Been Pwned’s Pwned Passwords (SHA-1, ordered by hash) on this computer. The file is searched in place; nothing is sent.",
+    "Also look up every password in a copy of Have I Been Pwned’s Pwned Passwords (SHA-1, ordered by hash) on this computer. The file is searched in place; no online service is asked. Keep the file on this computer: a network drive’s server sees which parts are read, which narrows down your passwords.",
   "io.health.checkingFile": "Checking…",
   "io.health.checkFile": "Check against file",
-  "io.health.fileRemembered": "New master and export passphrases are checked against {file} too.",
+  "io.health.fileRemembered": "New master and export passphrases are checked against {file} too, only when you set them: a newer file does not check existing ones again.",
   "io.health.forgetFile": "Forget this file",
   "io.health.fileForgotten": "The Pwned Passwords file is no longer remembered. The file itself was not changed.",
   "io.health.fileUntilStop": "Hatchlock could not save this path, so it is remembered only until the app stops.",

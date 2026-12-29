@@ -52,7 +52,8 @@ public final class Commands {
                                               (else hatch init refuses there, as it could end up in a log)
                       --breached <file>       refuse a passphrase found in a downloaded copy of Have I
                                               Been Pwned's Pwned Passwords (SHA-1, ordered by hash); the
-                                              file is searched in place, never loaded or sent"""),
+                                              file is searched in place; keep it on this computer (a network
+                                              drive's server sees which parts are read)"""),
             vaultCommand("recover", Set.of("--breached"), """
                     hatch recover [--keyfile <file>] [--breached <file>]
                       Forgot the master passphrase: type the recovery code, choose a new master
@@ -61,7 +62,8 @@ public final class Commands {
                       changes. With a key file vault, give the key file to keep it.
                       --breached <file>   refuse a passphrase found in a downloaded copy of Have I
                                           Been Pwned's Pwned Passwords (SHA-1, ordered by hash); the
-                                          file is searched in place, never loaded or sent"""),
+                                          file is searched in place; keep it on this computer (a network
+                                          drive's server sees which parts are read)"""),
             vaultCommand("recovery-code", Set.of("--trash-backups"), """
                     hatch recovery-code          show whether the vault has a recovery code (number, date)
                     hatch recovery-code new      a new code that replaces it (asks for the master passphrase;
@@ -89,10 +91,11 @@ public final class Commands {
                       changed for over a year and possible duplicates: logins with the same
                       username for the same site (by name or by the host of their URL), as
                       imports from several password managers leave them. Everything is computed
-                      in memory: no network, nothing written.
+                      in memory: no online service is asked, nothing is written.
                       --breached <file>   also look up every password in a downloaded copy of Have I
                                           Been Pwned's Pwned Passwords (SHA-1, ordered by hash); the
-                                          file is searched in place, never loaded or sent"""),
+                                          file is searched in place; keep it on this computer (a network
+                                          drive's server sees which parts are read)"""),
             vaultCommand("tags", Set.of(), """
                     hatch tags
                       Lists every tag with the number of entries that have it."""),
@@ -266,7 +269,8 @@ public final class Commands {
                       the trash folder (--trash-backups: without asking).
                       --breached <file>   refuse a passphrase found in a downloaded copy of Have I
                                           Been Pwned's Pwned Passwords (SHA-1, ordered by hash); the
-                                          file is searched in place, never loaded or sent"""),
+                                          file is searched in place; keep it on this computer (a network
+                                          drive's server sees which parts are read)"""),
             vaultCommand("rekey", Set.of("--new-keyfile", "--no-keyfile", "--trash-backups", "--breached"), """
                     hatch rekey [--new-keyfile <file> | --no-keyfile] [--trash-backups] [--breached <file>]
                       Something leaked and a copy of the vault file may be elsewhere (sync, backups, a
@@ -279,7 +283,8 @@ public final class Commands {
                       --trash-backups   move the copies made before to the trash folder without asking
                       --breached <file> refuse a passphrase found in a downloaded copy of Have I
                                         Been Pwned's Pwned Passwords (SHA-1, ordered by hash); the
-                                        file is searched in place, never loaded or sent"""),
+                                        file is searched in place; keep it on this computer (a network
+                                        drive's server sees which parts are read)"""),
             vaultCommand("slots", Set.of("--yes"), """
                     hatch slots                  the ways to unlock the vault: master passphrase, recovery code,
                                                  passkeys and devices (Touch ID or Face ID of the native apps)

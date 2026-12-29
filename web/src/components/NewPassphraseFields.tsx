@@ -284,11 +284,12 @@ export function NewPassphraseFields({
  */
 function LeakCheckNote({ id, ifChanged }: { id: string; ifChanged: boolean }) {
   const { t } = useI18n();
+  const { info } = useApp();
   const file = useSyncExternalStore(subscribeBreachFile, rememberedBreachFile);
   return (
     <p id={id} className="field-hint leak-check-note">
       {file === ""
-        ? t("auth.leakCheck.off")
+        ? t(info.state === "UNLOCKED" ? "auth.leakCheck.off" : "auth.leakCheck.offLocked")
         : t(ifChanged ? "auth.leakCheck.onIfChanged" : "auth.leakCheck.on", { file: fileName(file) })}
     </p>
   );

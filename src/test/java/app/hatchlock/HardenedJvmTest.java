@@ -171,6 +171,8 @@ class HardenedJvmTest {
         Run failing = refusedWithOpener(dir, "cp \"$1\" '" + copy + "'\nexit 1\n", "-XX:-DisableAttachMechanism");
         assertEquals(1, failing.exitCode(), failing.toString());
         assertFalse(Files.readString(copy).contains("JDK_JAVA_OPTIONS"), Files.readString(copy));
+        assertTrue(failing.errors().contains("are set in the environment (_JAVA_OPTIONS): unset them"),
+                "standard error names the same variables as the page: " + failing.errors());
 
         long start = System.nanoTime();
         Run hanging = refusedWithOpener(dir, "(sleep 15; cp \"$1\" '" + dir.resolve("late.html") + "') &\nexec sleep 90\n",
@@ -314,6 +316,23 @@ class HardenedJvmTest {
         assertEquals("true", run.values().get("verify"), run.toString());
         assertEquals("Note: Java option variables are set in the environment (JAVA_TOOL_OPTIONS)."
                 + " Hatchlock does not need them; the hardening of its JVM is intact.", run.values().get("message"));
+    }
+
+    /**
+     * {@code JDK_JAVA_OPTIONS} is read by the {@code java} command, not by a packaged launcher: there it neither
+     * gets a note nor is named as a cause, as on the page. Started with {@code java} it applies and is named.
+     */
+    @Test
+    void theJavaCommandsVariableIsNamedOnlyWhereItApplies() throws Exception {
+        Map<String, String> environment = Map.of("JDK_JAVA_OPTIONS", SECRET);
+        List<String> packaged = new ArrayList<>(launcher(Path.of("/opt/hatchlock/bin/hatch")));
+        assertEquals("", run(packaged, HardenedJvmProbe.class.getName(), environment).values().get("message"));
+        packaged.add("-XX:+UsePerfData");
+        assertEquals("Hatchlock does not start: the hardening of its JVM was undone (UsePerfData).",
+                run(packaged, HardenedJvmProbe.class.getName(), environment).values().get("message"));
+        assertEquals("Note: Java option variables are set in the environment (JDK_JAVA_OPTIONS)."
+                + " Hatchlock does not need them; the hardening of its JVM is intact.",
+                probe(environment).values().get("message"));
     }
 
     /**

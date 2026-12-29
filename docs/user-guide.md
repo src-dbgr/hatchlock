@@ -233,6 +233,10 @@ on your computer, a few hundred bytes per password, without loading it.
 3. Check: `hatch health --breached /path/to/pwnedpasswords.txt`, or in the browser under
    *Check passwords*, field *Pwned Passwords file* (Hatchlock remembers the path on this computer; *Forget this file* removes it).
 
+Keep the file on this computer. Hatchlock refuses network paths such as `\\server\share\…`, but it cannot
+tell a mounted network drive from a local one. The server of such a drive sees which parts of the file are
+read, and that gives away part of the hash of every password or passphrase looked up.
+
 Leaked passwords come first in the report, with how often they were seen. The NTLM version of the
 list (`-n`) does not work here; Hatchlock names it if you pick it. It also refuses a
 file whose beginning or end is missing, for example after an interrupted download. Download the file again now and
@@ -240,10 +244,11 @@ then to include newer leaks.
 
 Once the file is remembered, every **new master passphrase** (create the vault, *Forgot
 your master passphrase?*, *Change master passphrase*, *Something leaked?*) and every **export
-passphrase** is looked up in it too, on your computer, when you continue. A passphrase found there is
+passphrase** is looked up in it too, when you continue. A passphrase found there is
 refused ("Too weak: this passphrase appears … times in your Pwned Passwords file"); choose another
-one, or let the app suggest one. If the file has moved or cannot be read, the change still goes
-through and the app tells you that the check was skipped and why: choose the file again in *Check
+one, or let the app suggest one. Each passphrase is checked once, when you set it, against the file as it
+is then: a newer file does not check your current master passphrase again. If the file has moved or
+cannot be read, the change still goes through and the app tells you that the check was skipped and why: choose the file again in *Check
 passwords*. In the terminal, add `--breached /path/to/pwnedpasswords.txt` to `hatch init`,
 `hatch recover`, `hatch master`, `hatch rekey` or `hatch export`.
 
@@ -373,7 +378,8 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   passphrase, recovery code and passkeys of the vault are never taken from the
   copy, and a damaged copy is refused with nothing changed. Merging the same copy
   again changes nothing. The file itself is not changed: afterwards the app
-  offers to move it to the trash folder of the vaults (`.trash`), and after the
+  offers to move it to the trash folder of the vaults (`.trash`) — unless your sync
+  service has replaced it since: then merge it again first — and after the
   command you delete it yourself. The summary names any setting (card number hints, browser access)
   that was taken from the copy; check it in the app.
 - **Review second versions:** after a merge the list says how many entries were

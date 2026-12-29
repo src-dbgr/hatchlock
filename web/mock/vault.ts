@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { parseCsv } from "./csv.ts";
 import { entropyBits } from "./entropy.ts";
 import { HttpError } from "./errors.ts";
@@ -1378,16 +1378,28 @@ export class MockVault {
    * POST /api/vault/merge: the copy holds one entry changed on the other computer, so the merge keeps both
    * versions (a conflict copy next to the first entry by title), and one entry the vault lacks.
    */
-  mergeCopy(file: string): { changed: boolean; added: number; updated: number; removed: number; copies: string[]; heldSlots: number; settings: string[] } {
+  mergeCopy(file: string): { changed: boolean; added: number; updated: number; removed: number; copies: string[]; heldSlots: number; settings: string[]; sha256: string } {
     this.requireUnlocked();
     this.requireWritable();
-    if (this.merged.has(file)) return { changed: false, added: 0, updated: 0, removed: 0, copies: [], heldSlots: 0, settings: [] };
+    if (this.merged.has(file)) return { changed: false, added: 0, updated: 0, removed: 0, copies: [], heldSlots: 0, settings: [], sha256: this.copyHash(file) };
     this.merged.add(file);
     const live = [...this.entries.values()].filter((e) => e.trashed === null && e.conflict == null).sort((a, b) => a.site.localeCompare(b.site));
     const copies: string[] = [];
     const first = live[0];
     if (first !== undefined) copies.push(this.seedConflictCopy(first.site, "changed on the other computer"));
-    return { changed: true, added: 0, updated: 0, removed: 0, copies, heldSlots: 0, settings: [] };
+    return { changed: true, added: 0, updated: 0, removed: 0, copies, heldSlots: 0, settings: [], sha256: this.copyHash(file) };
+  }
+
+  private readonly copyVersions = new Map<string, number>();
+
+  /** Tests: the sync service replaces a copy by another file of the same name. */
+  replaceCopy(file: string): void {
+    this.copyVersions.set(file, (this.copyVersions.get(file) ?? 0) + 1);
+    this.merged.delete(file);
+  }
+
+  copyHash(file: string): string {
+    return createHash("sha256").update(`${file} ${this.copyVersions.get(file) ?? 0}`).digest("hex");
   }
 
   /** Tests and dev: a conflict copy of the entry with this title, with other notes; returns its id. */

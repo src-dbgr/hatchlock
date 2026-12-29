@@ -145,7 +145,7 @@ export const io: Translation<typeof source> = {
     "Die {format}-Datei enthält alle Ihre Passwörter im Klartext. Importieren Sie sie, wo Sie sie brauchen, und löschen Sie sie danach.",
 
   "io.health.title": "Passwörter prüfen",
-  "io.health.description": "Nur auf diesem Computer geprüft: Nichts wird gesendet oder gespeichert.",
+  "io.health.description": "Auf diesem Computer geprüft: Kein Online-Dienst wird angefragt und nichts wird gespeichert.",
   "io.health.checking": "Passwörter werden geprüft…",
   "io.health.checked": { one: "{count} Passwort geprüft.", other: "{count} Passwörter geprüft." },
   "io.health.checkedWithFile": {
@@ -182,10 +182,10 @@ export const io: Translation<typeof source> = {
   "io.health.skipped": "Nicht geprüft, das Passwort liess sich nicht öffnen: {names}.",
   "io.health.breachFile": "Pwned-Passwords-Datei",
   "io.health.breachHint":
-    "Jedes Passwort zusätzlich in einer Kopie der Pwned Passwords von Have I Been Pwned (SHA-1, nach Hash sortiert) auf diesem Computer nachschlagen. Die Datei wird an Ort und Stelle durchsucht; nichts wird gesendet.",
+    "Jedes Passwort zusätzlich in einer Kopie der Pwned Passwords von Have I Been Pwned (SHA-1, nach Hash sortiert) auf diesem Computer nachschlagen. Die Datei wird an Ort und Stelle durchsucht; kein Online-Dienst wird angefragt. Bewahren Sie sie auf diesem Computer auf: Der Server eines Netzlaufwerks sieht, welche Teile gelesen werden, und das grenzt Ihre Passwörter ein.",
   "io.health.checkingFile": "Wird geprüft…",
   "io.health.checkFile": "Mit Datei prüfen",
-  "io.health.fileRemembered": "Auch neue Master- und Export-Passwörter werden mit {file} abgeglichen.",
+  "io.health.fileRemembered": "Auch neue Master- und Export-Passwörter werden mit {file} abgeglichen, aber nur beim Festlegen: Eine neuere Datei prüft bestehende nicht nochmals.",
   "io.health.forgetFile": "Diese Datei vergessen",
   "io.health.fileForgotten": "Hatchlock merkt sich die Pwned-Passwords-Datei nicht mehr. Die Datei selbst wurde nicht verändert.",
   "io.health.fileUntilStop": "Hatchlock konnte diesen Pfad nicht speichern und merkt ihn sich nur, bis die App beendet wird.",

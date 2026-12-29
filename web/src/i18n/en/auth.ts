@@ -173,11 +173,13 @@ export const auth = {
   "auth.strength.problem":
     "This passphrase is too weak: someone with a copy of the file it protects could guess it. Add more random words, or use “Suggest a passphrase”.",
 
-  // leak check against the Pwned Passwords file of "Check passwords" (done by the server, on this computer)
+  // leak check against the Pwned Passwords file of "Check passwords" (done by the app’s server; offLocked: no vault is open, so "Check passwords" cannot be reached)
   "auth.leakCheck.on": "Checked against your Pwned Passwords file {file} when you continue.",
   "auth.leakCheck.onIfChanged":
     "Checked against your Pwned Passwords file {file} when you continue, unless you keep the current master passphrase.",
   "auth.leakCheck.off": "Not checked against leaked passwords: no Pwned Passwords file is set (see “Check passwords”).",
+  "auth.leakCheck.offLocked":
+    "Not checked against leaked passwords: no Pwned Passwords file is set. Once a vault is open, you can choose one in “Check passwords” for later passphrases.",
   "auth.leakCheck.skipped": "The leak check was skipped: {reason} Choose the file again in “Check passwords”.",
 
   // change master passphrase

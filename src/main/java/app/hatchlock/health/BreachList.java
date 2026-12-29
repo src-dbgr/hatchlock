@@ -16,7 +16,9 @@ import org.bouncycastle.crypto.digests.SHA1Digest;
  * A downloaded copy of Have I Been Pwned's Pwned Passwords, SHA-1 version, ordered by hash (DESIGN.md 9.16):
  * one line per leaked password, {@code <40 hex digits of SHA-1>:<count>}, ending in LF or CRLF. Nothing is
  * loaded: each lookup is a binary search with a few small reads at positions in the file, so the memory used
- * is the same for a file of a kilobyte or of 40 gigabytes, and nothing goes over the network.
+ * is the same for a file of a kilobyte or of 40 gigabytes, and no online service is asked. On a
+ * mounted network drive the reads go to its server, which learns part of the hash from their positions; this
+ * class cannot tell such a drive from a local one (only a path that names a host is refused, {@link #localPath}).
  *
  * <p>The SHA-1 of a password is as sensitive as the password (it is what the list is searched by): it is
  * computed into byte arrays that are wiped before {@link #count} returns.
@@ -47,7 +49,7 @@ public final class BreachList implements Closeable {
     }
 
     /**
-     * The path of a Pwned Passwords file as the user typed it, on this computer only. A network path (Windows UNC
+     * The path of a Pwned Passwords file as the user typed it. A network path (Windows UNC
      * {@code \\host\share\...} or {@code //host/...}) is refused: opening it would contact that host (on
      * Windows with the user's NTLM credentials) and can hang on an unreachable share.
      *

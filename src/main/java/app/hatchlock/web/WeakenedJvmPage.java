@@ -30,13 +30,11 @@ public final class WeakenedJvmPage {
      * right afterwards).
      *
      * @param weakenings what is weaker than the hardening asks for (names, {@code JvmOptions.weakenings})
-     * @param variables  the Java option variables that are set (names, {@code JvmOptions.setVariables})
+     * @param variables  the Java option variables that are set and apply (names, {@code JvmOptions.appliedVariables})
      * @return true if a browser was asked to open the page
      */
     public static boolean show(List<String> weakenings, List<String> variables) {
-        // the launcher that shows this page does not read JDK_JAVA_OPTIONS (only the java command does): not a cause
-        List<String> applied = variables.stream().filter(name -> !name.equals("JDK_JAVA_OPTIONS")).toList();
-        return show(weakenings, applied, System.getProperty("os.name", ""), html -> BrowserLauncher.showPage(html, true));
+        return show(weakenings, variables, System.getProperty("os.name", ""), html -> BrowserLauncher.showPage(html, true));
     }
 
     static boolean show(List<String> weakenings, List<String> variables, String osName, Predicate<String> showPage) {
