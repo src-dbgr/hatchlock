@@ -337,8 +337,8 @@ Publishing writes one file atomically:
 5. Delete the local temporary file.
 
 A crash leaves the previous snapshot in place, and at most a transient file, which the next
-publish of the same device deletes (its own `.<id>.hlsync.tmp-*` older than one hour). Other
-devices skip transient names.
+publish of the same device deletes (its own `.<id>.hlsync.tmp-*` older than one hour, and only
+while it is among the first 1024 entries that the folder lists). Other devices skip transient names.
 
 Sync clients upload a file after it is closed or renamed; with the rename, the name
 `<id>.hlsync` never holds a partial file on the writing device. A client on the receiving side

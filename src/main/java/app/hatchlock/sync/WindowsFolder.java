@@ -228,8 +228,24 @@ final class WindowsFolder implements FolderAccess {
 
     @Override
     public long create(String name) throws IOException {
-        return openInFolder(name, GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, SHARE_NOTHING, CREATE_NEW,
-                FILE_FLAG_OPEN_REPARSE_POINT);
+        try {
+            return openInFolder(name, GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, SHARE_NOTHING, CREATE_NEW,
+                    FILE_FLAG_OPEN_REPARSE_POINT);
+        } catch (Failure e) {
+            // a folder or junction of that name is answered with "access denied", not with "exists"
+            if (e.why() == Cause.OTHER && exists(name)) {
+                throw new Failure(Cause.EXISTS, e.getMessage());
+            }
+            throw e;
+        }
+    }
+
+    private boolean exists(String name) {
+        try {
+            return stat(name) != null;
+        } catch (IOException e) {
+            return false; // the first failure tells more
+        }
     }
 
     /** Opens or creates a file and refuses it if it does not lie in the folder that is held. */
