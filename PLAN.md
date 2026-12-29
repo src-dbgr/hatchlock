@@ -21,7 +21,9 @@ risky: it writes a new file for the user (stored user data) and concerns a secur
   `instances` folder (`InstanceDirectory`, `PrivateFiles.readOwned`): owner-only, written atomically, not read if others
   may write it. Content: strict UTF-8, at most `PrivateFiles.MAX_SIZE` bytes, always an absolute path.
   - remember: `localPath(typed)`, then absolute and normalized, then `localPath` again on that text (a UNC working
-    folder). Too long or not encodable: kept in memory only, not written.
+    folder). Not encodable as UTF-8: not remembered at all
+    (value unchanged, `breachFileSaved` false), so no answer can fail on it. Too long, or the write fails: kept in
+    memory until the app stops, and the older file is removed if possible, so that it does not come back.
   - read: any problem (I/O, not private, a link, not UTF-8, not absolute, a network path, any RuntimeException) gives
     null and never fails `GET /api/state`.
   - forget: success only if no file is left (a missing one is fine); otherwise the request fails, the value stays, and
@@ -32,7 +34,7 @@ risky: it writes a new file for the user (stored user data) and concerns a secur
   New `DELETE /api/health/breach-file` forgets it (needs the unlocked vault, like the other health routes).
 - Web: `lib/breachFile.ts` holds the value in memory instead of localStorage, as a small store the passphrase fields
   subscribe to. It is set from every state answer, from the answer of the check and after forgetting. *Check passwords*
-  gets "Forget this file". `X-Breach-File` stays as it is; the value now always comes out of valid UTF-8 from the
+  gets "Forget this file". The value of a state request that began before the last check or forget is ignored (a counter). `X-Breach-File` stays as it is; the value now always comes out of valid UTF-8 from the
   server, so building the header can no longer throw before the secret is wiped.
 - Mock API. Docs: user guide ("remembered in this browser", twice), API.md (state example and field, health, the leak
   check section, the new endpoint), DESIGN.md 6.2, 9.4 (`settings` folder) and 9.16.
@@ -47,7 +49,8 @@ risky: it writes a new file for the user (stored user data) and concerns a secur
 
 Tests of slice 1: a new store reads the value (also with an umlaut, also from a relative input); empty, network-path,
 wrong-mode, linked, relative and non-UTF-8 files give null and state still answers 200; a failed forget is an error and
-keeps the value. They use a folder of their own or remove their file.
+keeps the value; a lone surrogate is not remembered; a path that is too long is reported as not saved but stays in the
+state. They use a folder of their own or remove their file.
 Tests of slice 2: check with a file, then change the master in the same session: the header is sent; after forgetting it
 is not; a failed forget is shown. The assertions of `leakCheck.test.tsx` stay; only its setup moves from localStorage to
 the mock's state, and "read again on use" uses a later state answer.
