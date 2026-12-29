@@ -327,6 +327,51 @@ describe("a lock the server does not confirm at once", () => {
     expect(mock.server.dir.current.state).toBe("LOCKED");
   }, RETRY_DELAY_MS + 8000);
 
+  it("waits behind a long operation without saying that the app has stopped", async () => {
+    const mock = installMock();
+    let busy = true; // the server gives up every request that waits for the vault, but still proves itself
+    mock.overrides.push(() => {
+      if (busy) throw new TypeError("Failed to fetch");
+      return null;
+    });
+    const user = userEvent.setup();
+    busy = false;
+    renderApp();
+    await waitForVault();
+    await screen.findByText("github.com");
+    busy = true;
+    await user.click(screen.getByRole("button", { name: /^Lock/ }));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/lock")).toHaveLength(3), { timeout: 2 * RETRY_DELAY_MS + 3000 });
+    expect(screen.getByText(/Your entries are hidden/)).toBeTruthy();
+    expect(screen.queryByText(/connection to the app was interrupted/)).toBeNull(); // the screen says enough
+    busy = false;
+    await screen.findByLabelText("Master passphrase", {}, { timeout: RETRY_DELAY_MS + 2000 });
+  }, 3 * RETRY_DELAY_MS + 10000);
+
+  it("asks again after a lock that never got an answer", async () => {
+    const setInterval = window.setInterval.bind(window);
+    // the ticks of the time limit twenty times as fast: the lock is given up after 3 seconds
+    const ticks = vi.spyOn(globalThis, "setInterval").mockImplementation(((run: () => void, ms?: number) =>
+      setInterval(run, ms === 1000 ? 50 : ms)) as typeof globalThis.setInterval);
+    try {
+      const mock = installMock();
+      let silent = true;
+      mock.overrides.push((method, url, signal) => {
+        if (!silent || method !== "POST" || url !== "/api/lock") return null;
+        silent = false;
+        return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+      });
+      const user = userEvent.setup();
+      renderApp();
+      await waitForVault();
+      await user.click(screen.getByRole("button", { name: /^Lock/ }));
+      await screen.findByLabelText("Master passphrase", {}, { timeout: RETRY_DELAY_MS + 8000 });
+      expect(mock.callsTo("POST", "/api/lock")).toHaveLength(2);
+    } finally {
+      ticks.mockRestore();
+    }
+  }, RETRY_DELAY_MS + 15000);
+
   it("does not show the entries again for a state asked for before", async () => {
     const mock = installMock();
     mock.overrides.push((method, url) => (method === "POST" && url === "/api/lock" ? refused(429) : null));
@@ -372,6 +417,32 @@ describe("a lock the server does not confirm at once", () => {
     await screen.findByText("The app has been closed");
     expect(mock.callsTo("POST", "/api/quit")).toHaveLength(1);
   });
+});
+
+describe("a second start while a request is under way", () => {
+  it("does not report the given-up request as an interrupted connection", async () => {
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    await screen.findByText("github.com");
+    let first = true;
+    mock.proof.answer = async (nonce) => {
+      if (first) {
+        first = false;
+        (mock.server as { token: string }).token = "second-token";
+        window.location.hash = "#token=second-token";
+        await new Promise((resolve) => setTimeout(resolve, 50)); // the new token is adopted meanwhile
+      }
+      return new Response(JSON.stringify({ proof: await pageProof("second-token", nonce, window.location.origin) }), { status: 200 });
+    };
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("second-token"));
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS + 500));
+    expect(screen.queryByText(/connection to the app was interrupted/)).toBeNull();
+    expect(screen.getByRole("heading", { name: /Passwords/ })).toBeTruthy();
+  }, RETRY_DELAY_MS + 8000);
 });
 
 describe("quit without an answer", () => {

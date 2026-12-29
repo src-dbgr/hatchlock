@@ -663,7 +663,7 @@ as "Could not find a free address".
    by another process fails on all three systems. (This applies to
    `127.0.0.1:P` today as well.)
 6. **Two listeners, today's limits.** Two JDK `HttpServer`s share the handler,
-   the guard, the token, the rate limiters, the 4 worker threads and the memory
+   the guard, the token, the rate limiters, the worker threads and the memory
    budget. `jdk.httpserver.maxConnections` applies per server and is 32, so a
    browser that reaches the app through one address has as many connections as
    before, 64 in all (`JdkServerLimits`). A local flood that fills them makes
@@ -826,13 +826,14 @@ master or trigger a passkey prompt. The frontend therefore:
   reason or value of that answer is used or shown, only its status.
 * **On a `429` to the proof** (too many requests): it asks up to three more
   times within two seconds, each time with a fresh nonce, then says that nothing
-  was sent; the tab stays as it is.
+  was done; the tab stays as it is.
 * **On a failed request** (no answer at all, to the proof or the request, or no
   proof within ten seconds, counted while the computer is awake): it
   retries once after five seconds, because transient failures exist (Chrome's
   `ERR_NETWORK_CHANGED` after a Wi-Fi change or wake, a local flood that fills
-  the server's connections or rate limit). The retry asks for a fresh proof
-  too; a wrong proof or a `503` on the retry counts as described here for any
+  the server's connections or rate limit). The retry is a fresh proof
+  and nothing else, which the app answers even while a long operation holds the
+  vault; a wrong proof or a `503` on the retry counts as described here for any
   request. Only if the retry gets no answer either does it treat the server as gone: clear
   `sessionStorage` and replace the page with a static "Hatchlock has stopped.
   Start it again from your applications." (no unlock form, no further retry,
@@ -850,8 +851,9 @@ enough) in the moment between them (a few milliseconds on loopback) would receiv
 request. A `GET` within a second of the last proof
 carries the token, which ends with the instance and is
 worthless then, and no secret (a `GET` carries none). A manual reload of a tab that was left on the
-"stopped" screen after no answer at all loads whatever answers there; section
-12 lists both.
+"stopped" screen after no answer at all loads whatever answers there, and so
+does a tab that the browser loads again by itself (tabs restored after a restart
+of the browser, a tab discarded to save memory); section 12 lists them.
 
 ### 6.6 Handing off to a running instance
 
@@ -1496,7 +1498,7 @@ Further attackers:
 |---|---|---|
 | a page on another `localhost` port | trigger a prompt for RP ID `localhost`; with the salt and the user's verification, get a PRF output | open anything without the file (7.1); read the session token or call the API (6.4, 6.5) |
 | a local process (any user) that binds loopback ports | while the instance holds both addresses (6.2): nothing; squatting `[::1]:P` for every port: no web start (availability, 6.2); squatting one family at a second start: a refused handoff (6.6); calling the challenge: learn the open vault's name and the app version (6.4) | receive the session token; relay a challenge (6.4) |
-| a local user who binds the port after the instance quit (one of the two addresses is enough, 6.5) | serve a page at the same origin if the user manually reloads a tab left on the "Hatchlock has stopped" screen after no answer at all (6.5), and ask for the master there; receive the one request a tab sends in the moment between its page proof and that request, if the instance quits and they bind the port exactly then; receive the token (worthless once the instance is gone, and no secret) with a `GET` within a second of the last proof; serve their page to a second start that opened the browser just as the instance quit (6.6, step 8) | answer the page proof (they lack the token), so receive a secret or the token from an open tab, or put a text or a script into it (6.5): the tab checks a fresh proof before every request but a `GET`, before a `GET` one at most a second old, and again on every focus or return to the tab; on a wrong proof it sends nothing, forgets the token and leaves for `about:blank` (6.5) |
+| a local user who binds the port after the instance quit (one of the two addresses is enough, 6.5) | serve a page at the same origin if the user manually reloads a tab left on the "Hatchlock has stopped" screen after no answer at all, or the browser loads an old tab again by itself (6.5), and ask for the master there; receive the one request a tab sends in the moment between its page proof and that request, if the instance quits and they bind the port exactly then; receive the token (worthless once the instance is gone, and no secret) with a `GET` within a second of the last proof; serve their page to a second start that opened the browser just as the instance quit (6.6, step 8) | answer the page proof (they lack the token), so receive a secret or the token from an open tab, or put a text or a script into it (6.5), except for the one request in the moment named on the left, whose answer the tab takes for the app's: the tab checks a fresh proof before every request but a `GET`, before a `GET` one at most a second old, and again on every focus or return to the tab; on a wrong proof it sends nothing, forgets the token and leaves for `about:blank` (6.5) |
 | another account that syncs the same cloud folder as the vault | **today**: read `.instance` with the session token from its synced copy and use the running app; fixed in phase 0 by the local instance directory (6.6) | after phase 0: get the token, which is never in the vault folder |
 | someone who can write the vault folder (a shared folder) | before phase 0 / U: plant an instance file (on Windows, where no owner check exists today) and get a lookalike page opened | after: anything; the instance file is per user and checked (6.6) |
 | someone at an unlocked, unattended session | show and copy passwords one by one (as today); **with the device password, pass a passkey re-entry**: export, add their own passkey, change the master (5.3) | anything sensitive without the device password or the master |

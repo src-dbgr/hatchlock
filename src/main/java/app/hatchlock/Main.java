@@ -476,7 +476,8 @@ public final class Main {
      * property as on when it is absent or empty, otherwise as {@link Boolean#parseBoolean}
      * (so {@code false} in any case, but also any other word). {@code HardenedJvm} pins it to
      * {@code true} on the command line; this check catches what still overrides that, such as
-     * {@code _JAVA_OPTIONS}, which the JVM applies after the command line. No effect on other systems.
+     * {@code _JAVA_OPTIONS}, which the JVM applies after the command line. A second line: {@link HardenedJvm#verify}
+     * refuses such a JVM before. No effect on other systems.
      *
      * @param osName    the value of {@code os.name}
      * @param property  the value of {@code sun.net.useExclusiveBind}, null if not set

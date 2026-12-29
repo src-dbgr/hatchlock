@@ -64,6 +64,8 @@ export class ApiError extends Error {
   readonly serverMessage: string;
   /** False if the request itself never went out, because the server had not proved itself (proveInstance). */
   sent = true;
+  /** True if the request was given up because it is out of date (the session token was replaced): no failure to report. */
+  superseded = false;
 
   /**
    * `message` is the text of the `reason` in the current language (api/serverMessages.ts); the server's
@@ -261,7 +263,12 @@ const unverified = (): ApiError => notSent(UNVERIFIED_STATUS);
  * `token` is no longer this tab's: forgotten (then nothing is sent any more), or replaced by the one of
  * a second start, which is no alarm: the request may simply be repeated.
  */
-const superseded = (): ApiError => (sessionToken === null ? unverified() : notSent(0));
+function superseded(): ApiError {
+  if (sessionToken === null) return unverified();
+  const err = notSent(0);
+  err.superseded = true;
+  return err;
+}
 
 /**
  * Aborts `signal` after `limit` seconds, or when `end` is called. The limit counts ticks of a timer, which
@@ -546,13 +553,13 @@ export const api = {
     return info;
   },
   /**
-   * Why the app is gone, or null if it is still there (it proved itself or is busy, whatever it then
-   * answers): the retry after a request that got no answer (lib/stopped). Asks for the state, which
-   * is no activity on the server.
+   * Why the app is gone, or null if it is still there: the retry after a request that got no answer
+   * (lib/stopped). Asks only for a fresh page proof, which the app answers even while a long operation
+   * holds the vault; any other request would wait for its end.
    */
   goneReason: async (): Promise<GoneReason | null> => {
     try {
-      await request("GET", "/api/state");
+      await api.verifyInstance();
       return null;
     } catch (err) {
       if (!(err instanceof ApiError)) return null;

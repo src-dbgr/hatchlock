@@ -107,7 +107,7 @@ export const app = {
   "app.http.413": "The request is too large.",
   "app.http.421": "The app could not be confirmed; nothing was sent. Start the app again.",
   "app.http.423": "The vault is locked.",
-  "app.http.429": "Too many requests right now; nothing was sent. Try again in a moment.",
+  "app.http.429": "Too many requests right now; nothing was done. Try again in a moment.",
   "app.http.503": "The app is shutting down. Start it again.",
   "app.http.other": "Unexpected error (HTTP {status}).",
   "app.http.badAnswer": "Unexpected answer from the app.",

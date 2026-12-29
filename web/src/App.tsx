@@ -112,6 +112,7 @@ export function App() {
         notify(t("common.somethingWentWrong"), "error");
         return;
       }
+      if (err.superseded) return; // a second start handed over a new token: the tab reads the state again by itself
       if (stoppedRef.current && isFatal(err)) return; // the tab already shows why it stopped
       switch (err.kind) {
         case "locked":
@@ -146,7 +147,8 @@ export function App() {
             checkingRef.current = false;
             if (stoppedRef.current) return; // found out meanwhile: the tab already shows why
             if (gone !== null) stopped(gone);
-            else notify(t("app.network.interrupted"), "error");
+            // while a lock is not confirmed yet, its own screen says so
+            else if (lockingRef.current === null) notify(t("app.network.interrupted"), "error");
           });
           return;
         }

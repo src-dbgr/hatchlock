@@ -25,13 +25,14 @@ It serves the frontend (static files) and this JSON API under `/api`.
     but `200`, `429` and `503`, sends nothing: the tab forgets the token, shows
     "Hatchlock has stopped" and after a few seconds leaves for `about:blank`
     with `location.replace`. After a `429` it asks three more times within two
-    seconds, then says that nothing was sent; a `503` counts as below; no
+    seconds, then says that nothing was done; a `503` counts as below; no
     proof within 10 seconds counts as no answer,
-  - after a request that got no answer at all, asks once more after five
-    seconds (`GET /api/state`, with its proof); if that gets no answer either,
+  - after a request that got no answer at all, asks for one more
+    proof after five seconds; if that gets no answer either,
     it removes the token from `sessionStorage` and shows a static "Hatchlock
     has stopped" message, with no further request and no automatic reload; a
-    wrong proof or a `503` on that retry counts as anywhere else,
+    wrong proof or a `503` on that retry counts as anywhere else. A proof never
+    waits for the vault, so a long operation is not mistaken for an app that is gone,
   - after `POST /api/quit`, and after a `503` (the app is shutting down),
     shows a message for a few seconds and then leaves for `about:blank` with
     `location.replace`.
@@ -45,12 +46,16 @@ It serves the frontend (static files) and this JSON API under `/api`.
   files and `POST /api/instance`, and 64 at once and 32 per second for
   `GET /api/proof` with a well-formed nonce. A request to `/api/proof` with
   another method or without such a nonce, which is all that another website can
-  send there, counts as rejected. So a flood of wrong tokens or of requests from
-  a website never blocks an open tab, and a flood of wrong tokens never blocks a
+  send there, counts as rejected, and so does a static file that the browser
+  says another page is loading (`Sec-Fetch-Site: cross-site` or `same-site`, unless it
+  opens the app in a tab). So a flood of wrong tokens or of requests from
+  a website never uses up the budget of an open tab, and a flood of wrong tokens never blocks a
   page load or a second start. Beyond its budget a request gets `429` without
   a body, with `Connection: close` and without any work. Requests with the
-  token are never limited themselves, but the frontend asks for a proof before
-  them: a local process that floods `GET /api/proof` with well-formed nonces can
+  token have no rate limit, but while a long operation holds the vault at most
+  six of them wait, plus one `POST /api/lock` and one `POST /api/quit`; any
+  other gets the same `429` at once. The frontend asks for a proof before
+  them, so a local process that floods `GET /api/proof` with well-formed nonces can
   keep an open tab from sending anything while it does (availability only).
 - **Host and Origin.** `Host` must be exactly `localhost:<port>`; this blocks
   DNS rebinding. If `Origin` is present it must be exactly
@@ -183,7 +188,7 @@ reason it does not know.
 | 422 | an attachment is damaged (`ATTACHMENT_DAMAGED`): nothing of it was sent; the rest of the vault is usable |
 | 415 | wrong `Content-Type` |
 | 423 | vault is locked; or, with the reason `RECOVERING`, in the restricted recover flow, which refuses everything else |
-| 429 | too many requests without a valid token (no body, see "Requests without a valid token") |
+| 429 | too many requests without a valid token, or too many with it waiting for a long operation (no body, nothing was done; see "Requests without a valid token") |
 | 500 | vault data failed its integrity check, the database cannot be accessed, or an internal error (no details are returned) |
 | 503 | server is shutting down (memory budget exhausted: the vault is locked and no operation starts); the user must restart the app |
 
