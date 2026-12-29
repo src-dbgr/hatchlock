@@ -18,12 +18,20 @@ risky - a device counter used twice loses an edit in a later merge.
 
 ## Rules
 1. The files move after the vault did, under both locks: a rename of the vault that fails changes none of them.
-2. Order: delete what an earlier vault left under the new name (`.hw`, then `.json`), move the configuration, move `.hw`.
-   A crash or an error at any point stops there and leaves one of: no configuration; a configuration with folder
-   sync but no `.hw`; a `.hw` without a configuration; old files of the new name, which the check at the next unlock
-   compares with the vault. Each gives a new id or an id whose counters the vault holds exactly, never a counter twice.
-3. An error there does not fail the rename, which is done: it costs an id, never data.
+2. A `.hw` may be the only proof that the configuration beside it is an old one (concept 3.3), so none is ever
+   removed first. Order: (a) neither name has files: done; (b) an invalid `.hw` under the new name, written as
+   `spoil` does but without its fallback; (c) the configuration moves over the one there, or that one is deleted if
+   there is none to move; (d) the `.hw` moves over the invalid one, or, if there certainly is none, the invalid one is
+   deleted. Every stop after (b) leaves an invalid `.hw`: a new id, and the folder is kept once (c) is done. A stop
+   before (b) leaves files of the new name as they were, which the next unlock checks as today.
+   Moves are `ATOMIC_MOVE` only, no copying.
+3. No exception leaves this step (the vault has its new name): an error costs an id, never data.
 4. A vault without local files still has none after the rename: files left under the new name are not taken over.
+
+## Tests
+Both files follow; stale files of the new name are not taken over; a stop before (d) gives a new id and keeps the
+folder; an old configuration without a folder beside a `.hw` never becomes valid, neither when (d) fails nor, stale
+under the new name, when (c) fails; a rename of the open vault keeps the id; a rename that fails moves nothing.
 
 ## Slices
 1. `DeviceIdentity.follow(from, to)`, called by `VaultDirectory.renameLocked` (for the closed and the open vault).
