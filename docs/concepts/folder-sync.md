@@ -5,8 +5,9 @@ re-review, 12.4; revision 2: a second independent adversarial review, 12.3; revi
 author's attacker review and a first independent review, 12.1 and 12.2). The attacker review has no
 open high or critical finding. Phase 0 (specification) and phase 1 (merge engine and manual merge,
 section 14) are built; of folder sync (phase 2) only listing, reading and writing the exchange
-folder is (3.4 step 1, 3.5 steps 3 to 5, 3.6 steps 0 to 3), and what a device remembers of it (3.3: the
-configuration, the high-water file, the sequence numbers, the new device id; 3.5 step 2), neither yet
+folder is (3.4 step 1, 3.5 steps 3 to 5, 3.6 steps 0 to 3), making this device's snapshot (3.4 step 4, 3.5 steps 1
+and 2), and what a device remembers of it (3.3: the
+configuration, the high-water file, the sequence numbers, the new device id), none of it yet
 used by the app; of 3.4 step 2 the byte budgets, the cache of verdicts and the back-off are still
 missing, of 3.3 the registry and the messages. Section numbers of the form "DESIGN 9.4" refer to
 [DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
@@ -331,7 +332,8 @@ Publishing writes one file atomically:
 
 1. `VACUUM INTO` a temporary file in `sync/tmp/` (never in the sync folder: `VACUUM INTO`
    creates a journal next to its target). Reopen it read-only and check it against the live vault
-   cheaply: the same manifest record, `PRAGMA integrity_check`, and the size cap of 3.6 (a
+   cheaply: the same manifest record, the manifest computed anew over its rows (none is opened),
+   `PRAGMA integrity_check`, and the size cap of 3.6 (a
    snapshot above the cap pauses publishing with a message on this device, so that the publisher
    learns why the others do not receive it). Write the envelope (3.2) around it, still locally.
 2. Record the new sequence number and `ident` in the configuration and the high-water file, and
