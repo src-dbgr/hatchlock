@@ -316,7 +316,7 @@ below are all the server sends (a test checks this list against the server and t
 | `MASTER_RE_ENTRY_ONLY` | 400 |  | a re-entry of a kind this version does not take |
 | `MASTER_TOO_SHORT` | 400 | `min` | a new master passphrase is too short |
 | `MEMORY_LOW` | 409 |  | the heap check refused moving a file (see "Attachments", import, the complete export with attachments) |
-| `MERGE_REFUSED` | 409 | `problem`: `other-key` · `damaged` · `too-large` (above 128 MiB) · `attachment-limit` · `keyring-conflict` · `keyring-full`, or another limit of docs/sync-1.md 5.4 | a conflict copy is not merged (`POST /api/vault/merge`); nothing was written |
+| `MERGE_REFUSED` | 409 | `problem`: `other-key` · `damaged` · `unfinished` (a `-journal` file of an interrupted change lies next to it; with `file`) · `too-large` (above 128 MiB) · `attachment-limit` · `keyring-conflict` · `keyring-full`, or another limit of docs/sync-1.md 5.4 | a conflict copy is not merged (`POST /api/vault/merge`); nothing was written |
 | `METHOD_NOT_ALLOWED` | 405 |  | method not allowed for this path |
 | `NEWER_SLOT` | 409 | `slot`: `master` · `recovery` | the slot was written by a newer version |
 | `NOTE_TOO_LARGE` | 400 | `max` (bytes) | the secret body of a note too long |

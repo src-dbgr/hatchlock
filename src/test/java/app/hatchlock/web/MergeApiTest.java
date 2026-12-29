@@ -283,6 +283,41 @@ class MergeApiTest {
         assertEquals(200, trash(COPY, sha256).statusCode());
     }
 
+    /** Refused with a code of its own and nothing touched; then what the web app's text advises leads to the merge. */
+    @Test
+    void aCopyWithAnUnfinishedChangeIsNotMerged() throws Exception {
+        start();
+        unlock();
+        Path copy = dir.resolve(COPY);
+        Path journal = Files.writeString(dir.resolve(COPY + "-journal"), "hot");
+        String before = hash(copy);
+        String live = hash(dir.resolve("vault.db"));
+        HttpResponse<String> answer = merge(COPY);
+        assertReason(answer, 409, "MERGE_REFUSED");
+        assertEquals("unfinished", JSON.readTree(answer.body()).get("problem").asText());
+        assertEquals(COPY, JSON.readTree(answer.body()).get("file").asText());
+        assertEquals(before, hash(copy));
+        assertEquals("hot", Files.readString(journal));
+        assertEquals(live, hash(dir.resolve("vault.db")));
+
+        Files.copy(copy, dir.resolve("copy.db"));
+        Files.copy(journal, dir.resolve("copy.db-journal"));
+        open("copy");
+        unlock();
+        open("vault");
+        unlock();
+        assertFalse(Files.exists(dir.resolve("copy.db-journal")), "finished");
+        Files.move(dir.resolve("copy.db"), dir.resolve("copy 2.db"));
+        HttpResponse<String> merged = merge("copy 2.db");
+        assertEquals(200, merged.statusCode(), merged.body());
+        assertTrue(JSON.readTree(merged.body()).get("changed").asBoolean());
+    }
+
+    private void open(String name) throws Exception {
+        assertEquals(204, send("POST", "/api/vaults/open", "application/json",
+                JSON.writeValueAsBytes(java.util.Map.of("name", name))).statusCode());
+    }
+
     @Test
     void deletingTheSecondVersionKeepsTheEntry() throws Exception {
         start();

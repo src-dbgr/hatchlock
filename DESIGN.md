@@ -2710,7 +2710,7 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   outcome names any that changed. No sequence number is recorded.
 * **All or nothing.** Only what differs is written, in one transaction (`BEGIN IMMEDIATE`, the
   manifest compared). Before the commit the vault as the write would leave it is read back and
-  verified as an unlock verifies it. Any refusal (damage, another key, a secret id with other
+  verified as an unlock verifies it. Any refusal (damage, an unfinished transaction, another key, a secret id with other
   content, 32 MiB of attachments in the union, a full keyring) writes nothing and is reported as
   `MERGE_REFUSED` with its `problem`. A second merge of the same copy finds nothing to write.
   Secrets are opened into byte arrays that are wiped after the merge (7).

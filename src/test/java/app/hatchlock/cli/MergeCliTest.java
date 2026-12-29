@@ -13,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -77,5 +78,21 @@ class MergeCliTest {
         assertTrue(script.errors.toString().contains("needs a terminal"), script.errors.toString());
         ScriptedTerminal usage = new ScriptedTerminal(MASTER);
         assertEquals(VaultCli.USAGE, run(usage, true, VaultCli.MERGE_COMMAND));
+    }
+
+    @Test
+    void aCopyWithAnUnfinishedTransactionIsRefusedWithTheWayToFinishIt() throws Exception {
+        Path live = dir.resolve("vault.db");
+        try (SqliteVault vault = SqliteVault.open(live, new FastTestKdf(), RANDOM)) {
+            TestVaults.create(vault, Secret.fromPassphrase(MASTER.toCharArray()));
+        }
+        Path copy = Files.copy(live, dir.resolve("vault 2.db"));
+        Files.writeString(dir.resolve("vault 2.db-journal"), "hot");
+        ScriptedTerminal terminal = new ScriptedTerminal(MASTER);
+        assertEquals(VaultCli.FAILED, run(terminal, true, VaultCli.MERGE_COMMAND, copy.toString()));
+        assertEquals(List.of(copy.toAbsolutePath() + " has an unfinished transaction (a -journal file next to it), so it"
+                + " cannot be read without changing it. Copy it together with its -journal file to another folder,"
+                + " under a vault name (e.g. copy.db and copy.db-journal), open that copy once with --vault, then"
+                + " merge it."), terminal.errors);
     }
 }

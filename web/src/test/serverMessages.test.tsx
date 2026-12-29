@@ -55,6 +55,26 @@ describe("server messages in German", () => {
     expectNoEnglish(toasts().join(" "), "unfinished transaction");
   });
 
+  it("a copy to merge with an unfinished change (409 MERGE_REFUSED)", async () => {
+    const file = "vault 2.db";
+    const mock = installMock({ conflictCopies: [file] });
+    mock.overrides.push((method, url) =>
+      method === "POST" && url === "/api/vault/merge"
+        ? errorResponse(409, `/home/me/${file} has an unfinished transaction`, "MERGE_REFUSED", { problem: "unfinished", file })
+        : null,
+    );
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: t("vault.switcher.button", { name: "vault" }) }));
+    await user.click(await screen.findByRole("menuitem", { name: t("vault.switcher.manage") }));
+    const dialog = await screen.findByRole("dialog", { name: t("vault.manage.title") });
+    await user.click(await within(dialog).findByRole("button", { name: t("vault.manage.mergeName", { file, vault: "vault" }) }));
+    await waitFor(() => expect(toasts().join(" ")).toContain("Die Datei wurde nicht zusammengeführt."));
+    expect(toasts().join(" ")).toContain("Neben der Datei «vault 2.db» liegt «vault 2.db-journal»");
+    expectNoEnglish(toasts().join(" "), "unfinished transaction");
+  });
+
   it("the read-only reason on the lock screen", async () => {
     installMock({ initial: "locked", readOnly: "BACKUP_COPY" });
     renderApp();
