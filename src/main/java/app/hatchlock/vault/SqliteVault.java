@@ -4723,8 +4723,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             Envelope.write(snapshotKey, java.util.HexFormat.of().parseHex(deviceId), sequence, ident, unlockBlock(rows),
                     payload, file);
             identity.publishing(liveState(), java.util.HexFormat.of().formatHex(ident));
+            SnapshotFile snapshot = new SnapshotFile(deviceId, before.epoch(), sequence, file);
             done = true;
-            return new SnapshotFile(deviceId, before.epoch(), sequence, file);
+            return snapshot;
         } catch (ExchangeFolder.TooLargeException | RuntimeException e) {
             throw e;
         } catch (Exception e) {

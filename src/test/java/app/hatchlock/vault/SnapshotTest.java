@@ -192,6 +192,37 @@ class SnapshotTest {
         }
     }
 
+    @Test
+    void aRenewedDeviceStartsItsOwnNumbers() throws Exception {
+        String first;
+        try (SqliteVault vault = open(file)) {
+            first = deleted(vault.makeSnapshot()).device();
+        }
+        Files.delete(config.resolveSibling(config.getFileName().toString().replace(".json", ".hw")));
+        try (SqliteVault vault = open(file)) {
+            SqliteVault.SnapshotFile renewed = vault.makeSnapshot();
+            assertNotEquals(first, renewed.device());
+            assertEquals(1, renewed.sequence());
+            assertEquals(ExchangeFolder.Status.VERIFIED, publish(vault, renewed).status());
+        }
+    }
+
+    /** The block lists the slots by id, whatever the order in the vault: the others refuse any other order. */
+    @Test
+    void theSlotsOfTheUnlockBlockAreSorted() throws Exception {
+        try (SqliteVault vault = open(file)) {
+            List<Slot> passkeys = new java.util.ArrayList<>();
+            for (int i = 0; i < 5; i++) {
+                passkeys.add(vault.slotForTest(SlotKind.PASSKEY, new SlotParams.Passkey(new byte[] {(byte) i}, new byte[32]).encode()));
+            }
+            passkeys.sort((a, b) -> b.idHex().compareTo(a.idHex()));
+            vault.changeSlotsForTest(List.of(), passkeys);
+            ExchangeFolder.Pulled pulled = publish(vault, vault.makeSnapshot());
+            assertEquals(ExchangeFolder.Status.VERIFIED, pulled.status(), pulled.reason());
+            assertEquals(6, pulled.header().unlock().slots().size());
+        }
+    }
+
     /** Two computers take turns on one vault file: each goes on from its own last number. */
     @Test
     void anotherDevicesTurnRepeatsNoNumber() throws Exception {
@@ -222,7 +253,8 @@ class SnapshotTest {
                 "UPDATE slots SET wrapped = zeroblob(161) WHERE kind = 1",
                 "UPDATE vault SET kdf_iterations = kdf_iterations + 1",
                 "DELETE FROM entries WHERE id = (SELECT min(id) FROM entries)",
-                "UPDATE vault SET manifest_record = zeroblob(length(manifest_record))")) {
+                "UPDATE vault SET manifest_record = zeroblob(length(manifest_record))",
+                "an older file of the same vault")) {
             byte[] good = Files.readAllBytes(file);
             byte[] goodConfig = Files.readAllBytes(config);
             Path high = config.resolveSibling(config.getFileName().toString().replace(".json", ".hw"));
@@ -232,7 +264,11 @@ class SnapshotTest {
                         new SqliteVault.SnapshotSteps() {
                             @Override
                             public void beforeCopy(Path payload) throws Exception {
-                                change(sql);
+                                if (sql.startsWith("an older")) {
+                                    Files.write(file, good); // valid in itself, but not what this instance wrote
+                                } else {
+                                    change(sql);
+                                }
                             }
                         }), sql);
                 assertEquals(List.of(), temporaries());
