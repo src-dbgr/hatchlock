@@ -1114,7 +1114,8 @@ transaction: a refusal writes nothing.
 Body `{ "file": "vault (conflicted copy 2026-12-24).db" }`: a file name of `conflictCopies`, as for the
 merge. The file is moved to `.trash/` of the vault folder; nothing is deleted.
 → `200 { "trashedTo": "/…/.trash/vault (conflicted copy 2026-12-24).db" }`
-· `400 VALUE_REQUIRED` (`what: "file"`) · `423`.
+· `400 VALUE_REQUIRED` (`what: "file"`) · `409 VAULT_IN_USE` an instance has the file open
+· `409 UNFINISHED_TRANSACTION` a `-journal` file of an interrupted change lies next to it · `423`.
 
 #### `POST /api/vaults/open` – switch to another vault
 Body: `{ "name": "work" }`. Locks the current vault (wiping its keys) and

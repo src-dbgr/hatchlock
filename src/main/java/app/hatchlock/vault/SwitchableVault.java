@@ -151,11 +151,13 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     /**
-     * Moves a merged conflict copy into {@code .trash/} (see {@link VaultDirectory#moveToTrash}), never the
-     * current vault's own file under another spelling of its name.
+     * Moves a merged conflict copy into {@code .trash/} (see {@link VaultDirectory#trashConflictCopy}), never
+     * the current vault's own file under another spelling of its name.
      *
      * @return the file in the trash
-     * @throws IllegalArgumentException if it is the current vault, or does not exist
+     * @throws IllegalArgumentException       if it is the current vault, or does not exist
+     * @throws VaultInUseException            if an instance has it open
+     * @throws UnfinishedTransactionException if there is a hot journal next to it
      */
     public synchronized Path trashCopy(Path copy) {
         Path open = directory.fileOf(currentName);
@@ -166,7 +168,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         } catch (IOException e) {
             throw new VaultStorageException("Cannot read " + copy + ": " + e.getMessage(), e);
         }
-        return directory.moveToTrash(copy);
+        return directory.trashConflictCopy(copy);
     }
 
     /**
