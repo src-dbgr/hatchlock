@@ -4,7 +4,9 @@
 re-review, 12.4; revision 2: a second independent adversarial review, 12.3; revision 1: the
 author's attacker review and a first independent review, 12.1 and 12.2). The attacker review has no
 open high or critical finding. Phase 0 (specification) and phase 1 (merge engine and manual merge,
-section 14) are built; folder sync is not. Section numbers of the form "DESIGN 9.4" refer to
+section 14) are built; of folder sync (phase 2) only listing, reading and writing the exchange
+folder is (3.4 step 1, 3.5 steps 3 to 5, 3.6 steps 0 to 3), not yet used by the app; of 3.4 step 2
+the byte budgets, the cache of verdicts and the back-off are still missing. Section numbers of the form "DESIGN 9.4" refer to
 [DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
 [docs/vault-format-7.md](../vault-format-7.md), "EM2 9.1" to the concept
 [entry-model-2.md](entry-model-2.md) and "UR 15.5" to the concept
@@ -268,7 +270,9 @@ vault is unlocked and writable, because it needs `RK` and writes the live vault.
    following links. Hidden files, transient names (3.5) and placeholders are skipped. Files are
    taken in this order: the canonical names of registered devices (`<id>.hlsync`), then the others
    by name; at most 64 per cycle. The rest are skipped and reported ("the sync folder holds too
-   many files"); they never stop the files that come first.
+   many files"); they never stop the files that come first. The canonical names are looked up, not
+   searched for, and a listing ends after 1 024 entries of any kind: the JVM frees no memory (10),
+   and a listing can be made endless.
 2. **Pull**, within a **byte budget** of 512 MiB read per cycle, and at most 1 GiB per hour spent on
    files whose tag turned out wrong (further such files wait for the next hour): for each file read
    the header (3.2) and skip it without reading further if its `(dev, epoch, seq, ident)` belongs to
@@ -276,8 +280,9 @@ vault is unlocked and writable, because it needs `RK` and writes the live vault.
    unauthenticated header never causes a skip by itself: a planted copy of a real header only costs
    one read. Otherwise copy the file into a private local temporary file, authenticate and verify it
    (3.6), and decide what it is (3.7). Verdicts are cached by `(dev, epoch, seq, ident)` for files
-   with a valid tag and by the SHA-256 of the whole file for others, so a renamed or touched file is
-   not read again. A file that fails is reported once (6.3) and its name is retried with back-off (1
+   with a valid tag and by the SHA-256 of the whole file for those with a wrong tag, so a renamed or
+   touched file is not read again (a file refused before its tag costs at most its header, is not
+   hashed, and is known again by its name, size and time only). A file that fails is reported once (6.3) and its name is retried with back-off (1
    minute, doubling, at most 1 hour). A failure of one file never stops the others.
 3. **Merge** all accepted snapshots and the live vault in **one write transaction** of the live
    vault (section 5), after the identity checks of 3.3: n-way, not one file after another, so that
@@ -322,16 +327,18 @@ Publishing writes one file atomically:
    own, which would look like a second device with its id (3.3).
 3. Create `.<device id>.hlsync.tmp-<16 random hex>` in the exchange folder, relative to the
    folder's handle (3.6), with `CREATE_NEW` and without following links (a planted link or file of
-   that name fails the creation; the cycle retries with another name), mode `600`. Copy the bytes,
+   that name fails the creation; the cycle retries with another name), mode `600` (on Windows the
+   file gets the folder's access rights: the sync client may run as another account). Copy the bytes,
    `fsync` the file (`F_FULLFSYNC` on macOS, as DESIGN 9 does for the vault).
 4. Rename it to `<device id>.hlsync` with `ATOMIC_MOVE`, replacing the previous snapshot. A
-   rename replaces the directory entry, never the target of a link that someone put there.
+   rename replaces the directory entry, never the target of a link that someone put there. (A folder
+   under that name, on Windows also a junction, is not replaced: the publish fails and says so.)
    `fsync` the folder where the system allows it.
 5. Delete the local temporary file.
 
 A crash leaves the previous snapshot in place, and at most a transient file, which the next
-publish of the same device deletes (its own `.<id>.hlsync.tmp-*` older than one hour). Other
-devices skip transient names.
+publish of the same device deletes (its own `.<id>.hlsync.tmp-*` older than one hour, and only
+while it is among the first 1024 entries that the folder lists). Other devices skip transient names.
 
 Sync clients upload a file after it is closed or renamed; with the rename, the name
 `<id>.hlsync` never holds a partial file on the writing device. A client on the receiving side
@@ -352,8 +359,16 @@ Every file in the exchange folder is **untrusted** until authenticated, whoever 
    `unlinkat` on the same handle after checking that the name still names the inode that was
    verified. Java's NIO cannot express this race-free; the implementation uses the foreign function
    interface (as for `prctl`, UR 11) on macOS and Linux, and on Windows `CreateFileW` with
-   `FILE_FLAG_OPEN_REPARSE_POINT` and `GetFileInformationByHandle`.
-1. Size at most **128 MiB**, else "too large", skipped. Format 7 bounds attachments (32 MiB) but
+   `FILE_FLAG_OPEN_REPARSE_POINT` and `GetFileInformationByHandle`. `CreateFileW` opens by path, not
+   relative to a handle. So the folder's handle is opened without sharing deletion, which keeps
+   anyone from renaming or replacing the folder while it is open, and of every opened file the
+   system is asked for its real path (`GetFinalPathNameByHandleW`): not directly in that folder is
+   refused. The second check is needed: a local program can turn the folder itself, while it is
+   empty, into a mount point in place, in spite of the open handle. A reparse point is refused unless it is a sync client's own mark (`IO_REPARSE_TAG_CLOUD`).
+   Windows deletes through the checked handle. POSIX cannot: between the check of the inode and
+   `unlinkat` a moment remains in which someone who may write the folder can put another file there.
+1. Payload at most **128 MiB**, else "too large", skipped (so a file of more than that, the longest
+   header and the tag is refused by its size alone, before a byte is read). Format 7 bounds attachments (32 MiB) but
    not the number of entries; the cap is set from a vector of the largest vault the app supports
    (5 000 entries at the record limit, 32 MiB of attachments, every slot, with SQLite's page
    overhead), and the publisher checks its own snapshot against it (3.5).
@@ -365,7 +380,8 @@ Every file in the exchange folder is **untrusted** until authenticated, whoever 
    the user, and nothing of the payload before the tag verified.
 3. Copy the file into `sync/tmp/` through one reused buffer, at most cap + 1 bytes, computing the
    HMAC over the bytes as they are written into the copy (so the bytes verified are the bytes
-   later opened). Check on the descriptor that size and modification time did not change during
+   later opened). Header and tag go into the HMAC and the comparison only: the copy holds the
+   payload alone, a file that SQLite can open. Check on the descriptor that size and modification time did not change during
    the copy; if they did, the file was being replaced: skip, try next cycle. **A wrong tag**:
    "damaged", skipped. Nothing of the payload has reached SQLite.
 4. Apply the rollback and plausibility rules of 6.2 to `dev` and `seq` (now authenticated).
@@ -399,8 +415,9 @@ snapshot is `D.hlsync`; any other name is only a hint:
 | A conflict copy of **this** device's file | `3f9c01ab (conflicted copy …).hlsync` with `dev = 3f9c01ab` and a `(seq, ident)` this device published (in the configuration's list of its last 16 publishes) | nothing to merge; delete it. A copy that does not authenticate is left alone and reported |
 | An old copy of this device's file | own id, this epoch, a smaller sequence number than the last published | rollback (6.2): ignored, publish again |
 | A file of this device's id that it did not write | own id, this epoch, a larger sequence number, or the same with another `ident` | identity split (3.3): stop publishing, do not merge it, ask |
-| Transient files | `.a07e55d2.hlsync.tmp-…`, `.syncthing.*.tmp`, `~$…`, `.dropbox*`, `.*.icloud` | skipped; an `.icloud` placeholder of a peer's file is reported as "waiting for iCloud to download MacBook's copy" |
-| Anything else | `notes.txt`, a `.db` file, a file without a valid header | skipped, listed once under "Other files in the sync folder" by its name only (a name is never taken as a device) |
+| Transient files | `.a07e55d2.hlsync.tmp-…`, `.syncthing.*.tmp` (on Windows `~syncthing~*.tmp`), `~$…`, `.dropbox*`, `.*.icloud` | skipped; an `.icloud` placeholder of a peer's file is reported as "waiting for iCloud to download MacBook's copy" |
+| A placeholder under the file's own name | `a07e55d2.hlsync` of iCloud since macOS 14 (`SF_DATALESS`) or of OneDrive (`FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`) | recognised by its attributes and not opened, since a read would download it; reported like an `.icloud` placeholder |
+| Anything else | `notes.txt`, a `.db` file, a file that does not start like a snapshot (one that does, with an invalid header, is "damaged", 6.3) | skipped, listed once under "Other files in the sync folder" by its name only (a name is never taken as a device) |
 
 A device deletes in the exchange folder only its own transient files, conflict copies of its
 own snapshot that it published (above), and the snapshots of removed devices (7.4, 8.3) once it
