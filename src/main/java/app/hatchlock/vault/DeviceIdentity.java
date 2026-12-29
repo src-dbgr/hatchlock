@@ -306,13 +306,20 @@ final class DeviceIdentity {
      * The files of a vault that was renamed go with it, while the caller holds the locks of both names; files that an
      * earlier vault left under the new name go away. A high-water file may be what shows that the configuration beside
      * it is an old one, so there is never a moment without one: a file that agrees with nothing stands under the new
-     * name until all is moved. Wherever this stops, the next unlock takes a new id. That is all an error costs, so it
-     * is not reported: the vault has its new name already.
+     * name until all is moved: wherever this stops from then on, the next unlock takes a new id. Before that, it finds
+     * the files of the new name as they were and compares them with the vault as always. An error costs no more than
+     * the id, so none is reported, whatever it is: the vault has its new name already, and the caller must learn that.
      *
      * @param from the configuration under the old name
      * @param to   the configuration under the new name
      */
     static void follow(Path from, Path to) {
+        follow(from, to, () -> {
+        });
+    }
+
+    /** {@link #follow(Path, Path)}, running {@code beforeMove} before each of the two moves (tests). */
+    static void follow(Path from, Path to, Runnable beforeMove) {
         Path fromHigh = highFile(from);
         Path toHigh = highFile(to);
         try {
@@ -320,19 +327,21 @@ final class DeviceIdentity {
                 return;
             }
             write(toHigh, AGREES_WITH_NOTHING, true);
+            beforeMove.run();
             if (Files.notExists(from)) {
                 Files.deleteIfExists(to);
             } else {
                 Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             }
             syncFolder(to.getParent());
+            beforeMove.run();
             if (Files.notExists(fromHigh)) { // not "!exists": in doubt the invalid file stays
                 Files.deleteIfExists(toHigh);
             } else {
                 Files.move(fromHigh, toHigh, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             }
             syncFolder(to.getParent());
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Error e) {
             // a new id at the next unlock
         }
     }
