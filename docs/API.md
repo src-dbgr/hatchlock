@@ -376,6 +376,7 @@ below are all the server sends (a test checks this list against the server and t
 | `ROTATION_OPEN` | 409 | `open` | the forget step while writable entries are still open on the rotation list |
 | `SAME_MASTER` | 400 |  | see `PUT /api/vault/master`; a re-key always needs a new master passphrase |
 | `SAME_NAME` | 400 |  | rename to the same name |
+| `SETTING_NOT_CHANGED` | 500 |  | a setting kept on this computer could not be changed (`DELETE /api/health/breach-file`) |
 | `SLOT_NOT_FOUND` | 409 |  | `POST /api/slots/remove` with an id the vault has no slot of (removed meanwhile); nothing changed |
 | `SLOT_NOT_REMOVABLE` | 409 | `kind`: `master` · `recovery` · `passkey` · `newer` | `POST /api/slots/remove` for a slot that is not a device slot of this version: the master and the recovery code have their own flows, passkeys are not removed by this version, and a slot of a newer version is kept as it is; nothing changed |
 | `SLOT_POLICY` | 409 | `problem`: `unknownSlot` · `tooMany` · `noRecovery` · `noMaster` | a change would leave a set of key slots the design does not allow |
@@ -642,7 +643,7 @@ Without the header nothing is checked and neither header is answered; nor when t
 (`PUT /api/vault/master` changing only the key file; a re-key answers `400 SAME_MASTER` first). A network path
 (`\\host\share\…`, `//host/…`) is never opened: it counts as `path`, as in `POST /api/health`. The header lets
 a holder of the session token have the server open a local path and say whether it is a Pwned Passwords file:
-the same as `POST /api/health` already does, nothing more.
+the same as `POST /api/health` already does (which also remembers the path), nothing more.
 
 ## Endpoints
 
@@ -709,8 +710,12 @@ Older versions (instance file `proto=1`) listen on `127.0.0.1` only, accept
   "recoveryCode": { "exists": true, "sequence": 1, "created": "2026-12-06T10:00:00Z" },
   "rotation": null,
   "bridge": { "available": true, "unavailable": null, "sessions": 0, "pairing": null,
-              "notices": [], "confirmations": [], "browserAccess": true } }
+              "notices": [], "confirmations": [], "browserAccess": true },
+  "breachFile": null }
 ```
+- `breachFile`: the absolute path of the Pwned Passwords file of the last successful check (`POST /api/health`),
+  remembered on this computer, or `null`. In every state, also before an unlock: creating and recovering a vault
+  check the new passphrase against it (`X-Breach-File`).
 - `bridge`: the browser bridge (see "Browsers" and "Browser bridge" below). `pairing`, `notices`,
   `confirmations` and `browserAccess` only while unlocked (empty or `null` otherwise).
 - `RECOVERING`: the recovery code opened the restricted recover flow (`POST /api/recover/start`).
@@ -1793,6 +1798,15 @@ is listed even if it is strong and not shared; leaked ones come first, the most 
 server searches the file in place (binary search, constant memory) and closes it before answering;
 nothing goes over the network. `400` if the path is empty, not a file, cannot be read or is not in that
 format (the NTLM version is named as such).
+
+After a check the server remembers the file's absolute path in its private folder on this computer (DESIGN.md
+9.4). `breachFile` is the path remembered now (as in `GET /api/state`); `breachFileRemembered` says what became of
+the file just used: `saved`, `untilStop` (it could not be written, and is known until the app stops) or `no` (a
+path that cannot be kept; an earlier one stays). Both are `null` in `GET /api/health`.
+
+#### `DELETE /api/health/breach-file` – forget the Pwned Passwords file
+Removes the remembered path; the file itself stays. → `204`, also if there was none · `423` ·
+`500 SETTING_NOT_CHANGED` the path could not be removed and stays remembered.
 
 #### `POST /api/tags/rename` – rename a tag on every entry
 Body: `{ "from": "work", "to": "Job" }` → `200 { "tag": "Job", "changed": 3, "skipped": ["Old entry"] }`.

@@ -40,6 +40,7 @@ export const server: Translation<typeof source> = {
     "Dieser Tresor wurde von einem neueren Hatchlock erstellt oder aktualisiert (Tresorformat {format}). Diese Version kann ihn nicht öffnen; es wurde nichts geändert.",
   "server.VAULT_CORRUPTED": "Die Daten des Tresors haben die Integritätsprüfung nicht bestanden – sie wurden möglicherweise manipuliert.",
   "server.VAULT_STORAGE": "Die Tresordatei konnte nicht gelesen oder geschrieben werden.",
+  "server.SETTING_NOT_CHANGED": "Die Einstellung auf diesem Computer konnte nicht geändert werden: Hatchlock kann nicht in seinen privaten Ordner schreiben.",
   "server.MEMORY_LOW":
     "Hatchlock hat im Moment zu wenig freien Arbeitsspeicher für diese Datei. Es wurde nichts geändert. Starten Sie Hatchlock neu und versuchen Sie es nochmals.",
   "server.KDF_MEMORY_LOW":

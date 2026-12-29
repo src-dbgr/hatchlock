@@ -261,6 +261,11 @@ public final class WebServer implements AutoCloseable {
         return bridge;
     }
 
+    /** Where the path of the Pwned Passwords file is remembered (tests: another folder). */
+    void breachFiles(BreachFileStore store) {
+        api.breachFiles(store);
+    }
+
     /** The registration of the browser connection that the Browsers dialog shows and changes. */
     public void browserHosts(app.hatchlock.bridge.host.BrowserHosts hosts) {
         api.browserHosts(hosts);

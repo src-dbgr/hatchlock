@@ -631,6 +631,28 @@ describe("page proof before the token or a secret", () => {
     }
   });
 
+  it("a state asked for before a check with a file does not undo what the check remembered", async () => {
+    let answerState: (res: Response) => void = () => undefined;
+    const sent: { url: string; file: string | null }[] = [];
+    stubFetch(async (url, init) => {
+      sent.push({ url, file: new Headers(init.headers).get("X-Breach-File") });
+      if (url === "/api/state") return new Promise((resolve) => (answerState = resolve));
+      if (url === "/api/health/breach-file") return new Response(null, { status: 204 });
+      return url === "/api/health" ? jsonResponse(200, { breachFile: "/data/Zürich.txt" }) : new Response(null, { status: 204 });
+    });
+    const state = api.state();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await api.passwordHealth("Zürich.txt");
+    answerState(jsonResponse(200, { state: "UNLOCKED", breachFile: null }));
+    await state;
+    const master = { master: "old", keyFile: null };
+    await api.setMaster(master, { kind: "none" }, "new");
+    expect(sent.at(-1)).toMatchObject({ file: encodeURIComponent("/data/Zürich.txt") });
+    await api.forgetBreachFile();
+    await api.setMaster(master, { kind: "none" }, "new");
+    expect(sent.at(-1)!.file).toBeNull();
+  });
+
   it("time asleep does not count for the time limit", async () => {
     vi.useFakeTimers();
     try {
@@ -661,7 +683,7 @@ describe("page proof before the token or a secret", () => {
       let outcome: unknown = null;
       const start = Date.now();
       void api.lock().catch((e: unknown) => (outcome = e));
-      await vi.waitFor(() => expect(signals).toHaveLength(1)); // the page proof takes real time, more under load
+      await vi.waitFor(() => expect(signals).toHaveLength(1), { timeout: 4000 }); // the page proof takes real time, more under load
       expect(outcome).toBeNull();
       await vi.advanceTimersByTimeAsync(LOCK_TIMEOUT_SECONDS * 1000);
       expect(gaveUpAt - start).toBe(LOCK_TIMEOUT_SECONDS * 1000);

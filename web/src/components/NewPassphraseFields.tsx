@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { api } from "../api/client";
 import { useApp } from "../context";
 import { t, useI18n } from "../i18n";
@@ -22,7 +22,7 @@ import {
   type StrengthEstimate,
   type Verdict,
 } from "../lib/strength";
-import { fileName, rememberedBreachFile } from "../lib/breachFile";
+import { fileName, rememberedBreachFile, subscribeBreachFile } from "../lib/breachFile";
 import { AlertIcon } from "./Icons";
 import { PassphraseInput } from "./PassphraseInput";
 
@@ -284,18 +284,7 @@ export function NewPassphraseFields({
  */
 function LeakCheckNote({ id, ifChanged }: { id: string; ifChanged: boolean }) {
   const { t } = useI18n();
-  // read on every render, and again when the window gets the focus or another tab changes it
-  const [, refresh] = useState(0);
-  useEffect(() => {
-    const again = () => refresh((n) => n + 1);
-    window.addEventListener("focus", again);
-    window.addEventListener("storage", again);
-    return () => {
-      window.removeEventListener("focus", again);
-      window.removeEventListener("storage", again);
-    };
-  }, []);
-  const file = rememberedBreachFile();
+  const file = useSyncExternalStore(subscribeBreachFile, rememberedBreachFile);
   return (
     <p id={id} className="field-hint leak-check-note">
       {file === ""

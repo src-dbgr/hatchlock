@@ -310,7 +310,8 @@ the server adds a lookup in a downloaded leak list (below):
   however long it is ("Too weak: found N times in leaked passwords",
   `PASSPHRASE_BREACHED`). The web app sends the path that *Check passwords*
   remembers with the request that sets the passphrase (`X-Breach-File`,
-  docs/API.md "Leak check of a new passphrase"): creating the vault, the
+  docs/API.md "Leak check of a new passphrase"; the server keeps the path,
+  9.16): creating the vault, the
   recover flow, a change of the master, a re-key and an encrypted export. The
   passphrase is sent with that request anyway, so the check adds no request
   and no copy: `health/PassphraseLeaks` looks up the UTF-8 bytes of the
@@ -799,7 +800,8 @@ every device and every person sharing the folder.
 | Windows | `%LOCALAPPDATA%\Hatchlock\instances\` |
 
 The vault locks are in the folder `locks` beside it (`~/.local/state/hatchlock/locks/` on
-Linux). The instance files are named `<id>.instance` and `<id>.lock`, where `<id>` is the hex
+Linux), and what the browser app remembers on this computer is in `settings` (one file so far,
+9.16), private in the same way. The instance files are named `<id>.instance` and `<id>.lock`, where `<id>` is the hex
 SHA-256 of the UTF-8 bytes of the vault folder's real path
 (`Path.toRealPath()`, links resolved). A folder that has several spellings
 that the real path does not unify (hard links, bind mounts, `subst` drives,
@@ -1928,7 +1930,12 @@ is asked for and never stored:
   also looked up by its SHA-1 (`health/BreachList`): a binary search over byte positions in the file,
   two small reads per step (about thirty steps for the full list), so memory stays the same for any file
   size and nothing is loaded. The SHA-1 and its hex are as sensitive as the password and are wiped
-  before the lookup returns. No online lookup, not even the k-anonymity range API: a password manager
+  before the lookup returns. The absolute path of the file last used (never anything about a password)
+  is remembered in `settings/breach-file` beside `instances` and `locks`, by the rules of 9.4
+  (`web/BreachFileStore`), because the browser's storage belongs to the app's address and the port changes
+  at every start. It is handed out with the state, also before an unlock, and *Forget this file* deletes
+  it. A damaged file, one others may write, or a network path counts as none. A running instance reads
+  it once, so another one's change reaches it at its next start. No online lookup, not even the k-anonymity range API: a password manager
   that never uses the network needs no exception for it, and the prefix requests would still tell the
   service when the vault is checked and how many passwords it holds. Leaked passwords are reported
   even when strong and unshared, and come first.

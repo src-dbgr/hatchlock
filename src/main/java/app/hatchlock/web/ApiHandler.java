@@ -157,6 +157,8 @@ final class ApiHandler implements HttpHandler {
     private final BridgeService bridge;
     /** the registration of the browser connection (Browsers dialog); created on first use if not given */
     private volatile BrowserHosts hosts;
+    /** the Pwned Passwords file of the last check, remembered on this computer */
+    private volatile BreachFileStore breachFiles = BreachFileStore.forCurrentUser();
     /** scrypt work factor of encrypted exports; lower only in tests */
     private volatile int exportLogN = AgeFile.DEFAULT_LOG_N;
 
@@ -169,6 +171,11 @@ final class ApiHandler implements HttpHandler {
         this.random = random;
         this.preloadedKeyFile = preloadedKeyFile;
         this.vaults = vault instanceof SwitchableVault switchable ? switchable : null;
+    }
+
+    /** Another store (tests). */
+    void breachFiles(BreachFileStore store) {
+        this.breachFiles = store;
     }
 
     void browserHosts(BrowserHosts hosts) {
@@ -234,7 +241,7 @@ final class ApiHandler implements HttpHandler {
     record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
                     VaultNameDto vault, String version, TooNewDto tooNew, int format, ReadOnlyDto readOnly,
                     SlotsDto slots, RecoveryCodeDto recoveryCode, RotationStateDto rotation,
-                    BridgeService.UiState bridge) {
+                    BridgeService.UiState bridge, String breachFile) {
     }
 
     /** The open rotation list of the last re-key while unlocked: since when (ISO-8601) and how many entries are open. */
@@ -537,9 +544,17 @@ final class ApiHandler implements HttpHandler {
     }
 
     record HealthDto(int checked, List<HealthIssueDto> issues, List<String> skipped, boolean breachChecked,
-                     List<DuplicateDto> duplicates) {
+                     List<DuplicateDto> duplicates, String breachFile, String breachFileRemembered) {
 
         static HealthDto of(PasswordHealth health) {
+            return of(health, null, null);
+        }
+
+        /**
+         * @param breachFile the path remembered after a check with a file, or null
+         * @param remembered what became of the file just used, or null without one
+         */
+        static HealthDto of(PasswordHealth health, String breachFile, BreachFileStore.Remembered remembered) {
             return new HealthDto(health.checked(), health.issues().stream()
                     .map(i -> new HealthIssueDto(i.id().toString(), i.title(), i.username(), i.generated(), i.bits(),
                             i.weak(), i.reuseGroup(), i.reuseCount(), i.breached(),
@@ -549,7 +564,7 @@ final class ApiHandler implements HttpHandler {
                             .map(m -> new DuplicateEntryDto(m.id().toString(), m.title(), m.username(), m.url(),
                                     m.kind().name(), m.updated().toString()))
                             .toList(), d.samePassword()))
-                    .toList());
+                    .toList(), breachFile, remembered == null ? null : remembered.json());
         }
     }
 
@@ -863,6 +878,17 @@ final class ApiHandler implements HttpHandler {
                 Http.sendJson(exchange, 200, HealthDto.of(vault.passwordHealth()));
             }
             case "POST /api/health" -> passwordHealthWithBreaches(exchange);
+            case "DELETE /api/health/breach-file" -> {
+                requireUnlocked();
+                try {
+                    breachFiles.forget();
+                } catch (IOException e) {
+                    sendError(exchange, 500, "The setting on this computer could not be changed",
+                            Code.SETTING_NOT_CHANGED);
+                    return;
+                }
+                Http.sendNoContent(exchange);
+            }
             case "POST /api/entries" -> createEntry(exchange);
             case "POST /api/entries/import" -> importEntry(exchange);
             case "POST /api/entries/import-with-master" -> importEntryWithMaster(exchange);
@@ -990,7 +1016,7 @@ final class ApiHandler implements HttpHandler {
                 new VaultNameDto(currentVaultName()), Version.current().orElse(null), tooNew(), vault.format(),
                 vault.readOnly().map(ReadOnlyDto::of).orElse(null), SlotsDto.of(vault.slots()), recoveryCodeDto(),
                 vault.rotationSummary().map(r -> new RotationStateDto(r.since().toString(), r.open())).orElse(null),
-                bridge.uiState());
+                bridge.uiState(), breachFiles.path());
     }
 
     private TooNewDto tooNew() {
@@ -2513,7 +2539,7 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * The report with every password also looked up in a Pwned Passwords file that the user downloaded; the file
-     * is only read, a few hundred bytes per password, and closed before the answer.
+     * is only read, a few hundred bytes per password, and closed before the answer. Its path is remembered.
      */
     private void passwordHealthWithBreaches(HttpExchange exchange) throws IOException {
         requireUnlocked();
@@ -2530,7 +2556,9 @@ final class ApiHandler implements HttpHandler {
             throw new InvalidInputException(Code.BREACH_FILE_INVALID, "Cannot read the Pwned Passwords file " + path,
                     Map.of("problem", "unreadable", "file", path.toString()));
         }
-        Http.sendJson(exchange, 200, HealthDto.of(health));
+        BreachFileStore store = breachFiles;
+        BreachFileStore.Remembered remembered = store.remember(path); // before the answer: the next state has it
+        Http.sendJson(exchange, 200, HealthDto.of(health, store.path(), remembered));
     }
 
     private void strength(HttpExchange exchange) throws IOException {

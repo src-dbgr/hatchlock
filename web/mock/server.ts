@@ -53,6 +53,8 @@ export interface MockOptions {
   conflictCopies?: string[];
   /** "vault" is open read-only for this reason (GET /api/state "readOnly"; writes answer 409 VAULT_READ_ONLY). */
   readOnly?: ReadOnlyReason;
+  /** The Pwned Passwords file remembered from an earlier start. */
+  breachFile?: string;
   /** The browser bridge: "demo" with pairings, a notice and a request; "off" not running. Default: running, empty. */
   bridge?: "demo" | "off";
 }
@@ -84,7 +86,11 @@ export class MockServer {
   private readonly delay: (ms: number) => Promise<void>;
   private readonly now: () => number;
 
+  /** The remembered Pwned Passwords file (GET /api/state "breachFile"). */
+  breachFile: string | null;
+
   constructor(options: MockOptions = {}) {
+    this.breachFile = options.breachFile ?? null;
     this.token = options.token ?? "dev";
     this.delay = options.delay ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = options.now ?? (() => Date.now());
@@ -179,7 +185,7 @@ export class MockServer {
 
     if (route === "GET /api/state") {
       const unlocked = vault.state === "UNLOCKED";
-      return json(200, { ...dir.info(), bridge: this.bridge.info(unlocked, unlocked ? vault.browserAccess : null) });
+      return json(200, { ...dir.info(), bridge: this.bridge.info(unlocked, unlocked ? vault.browserAccess : null), breachFile: this.breachFile });
     }
     const browsers = this.routeBrowsers(method, path, body);
     if (browsers !== null) return browsers;
@@ -575,7 +581,14 @@ export class MockServer {
       if (typeof breachFile !== "string" || breachFile.trim() === "") {
         throw new HttpError(400, "The path of the Pwned Passwords file is required", "VALUE_REQUIRED", { what: "breachFile" });
       }
-      return json(200, vault.passwordHealth(breachFile.trim()));
+      const report = vault.passwordHealth(breachFile.trim());
+      this.breachFile = breachFile.trim();
+      return json(200, { ...report, breachFile: this.breachFile, breachFileRemembered: "saved" });
+    }
+    if (route === "DELETE /api/health/breach-file") {
+      vault.requireUnlocked();
+      this.breachFile = null;
+      return empty();
     }
     if (route === "POST /api/tags/rename") return json(200, vault.renameTag(parseJson(body)));
     if (route === "POST /api/reprompt") {

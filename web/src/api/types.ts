@@ -77,6 +77,8 @@ export interface StateInfo {
   rotation?: RotationState | null;
   /** The browser bridge (docs/API.md "Browsers"); absent in states of servers without it. */
   bridge?: BridgeInfo;
+  /** The path of the Pwned Passwords file of the last check, remembered on this computer; null if none. */
+  breachFile?: string | null;
 }
 
 /** A browser that asks to pair, with the code to type into the extension (shown only here). */
@@ -452,6 +454,10 @@ export interface PasswordHealth {
   skipped: string[];
   /** Whether the passwords were also looked up in a Pwned Passwords file. */
   breachChecked: boolean;
+  /** After a check with a file: the path remembered now (null: none). */
+  breachFile?: string | null;
+  /** What became of the file just used: known at the next start too, only until the app stops, or not at all. */
+  breachFileRemembered?: "saved" | "untilStop" | "no" | null;
   /** Logins that are possibly for the same account, ordered by site. */
   duplicates: DuplicateGroup[];
 }

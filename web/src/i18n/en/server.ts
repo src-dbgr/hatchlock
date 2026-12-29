@@ -42,6 +42,7 @@ export const server = {
   "server.VAULT_TOO_NEW": "This vault was created or updated by a newer Hatchlock (vault format {format}). This version cannot open it; nothing was changed.",
   "server.VAULT_CORRUPTED": "The vault data failed its integrity check – it may have been tampered with.",
   "server.VAULT_STORAGE": "The vault file could not be read or written.",
+  "server.SETTING_NOT_CHANGED": "The setting on this computer could not be changed: Hatchlock cannot write to its private folder.",
   "server.MEMORY_LOW": "Hatchlock has too little free memory for this file right now. Nothing was changed. Restart Hatchlock and try again.",
   "server.KDF_MEMORY_LOW": "Not enough memory: this needs {needed} MiB, the app has {total} MiB and uses {used} MiB. Restart the app, or use the hatch command line.",
   "server.VAULT_READ_ONLY.BACKUP_COPY":

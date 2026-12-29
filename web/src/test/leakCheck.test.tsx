@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { parseSecretFrame } from "../lib/secretFrame";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
 import { confirmRecoveryCode, createdMaster, formError, installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
@@ -25,8 +25,6 @@ function refuseOnce(mock: ReturnType<typeof installMock>, method: string, path: 
 const REFUSED = "Too weak: this passphrase appears 12 times in your Pwned Passwords file of leaked passwords. Choose another one; “Suggest a passphrase” makes one.";
 const BETTER = "a much better passphrase";
 
-afterEach(() => localStorage.removeItem("hatchlock.breachFile"));
-
 describe("leak check of a new passphrase against the remembered Pwned Passwords file", () => {
   it("says that nothing is checked without a file, and sends no file", async () => {
     const mock = installMock({ initial: "uninitialized" });
@@ -45,8 +43,7 @@ describe("leak check of a new passphrase against the remembered Pwned Passwords 
   });
 
   it("sends the remembered file along and shows the refusal of a leaked master at the passphrase", async () => {
-    localStorage.setItem("hatchlock.breachFile", FILE);
-    const mock = installMock({ initial: "uninitialized" });
+    const mock = installMock({ initial: "uninitialized", breachFile: FILE });
     let refused = false;
     mock.overrides.push((method, url) => {
       if (method !== "POST" || url !== "/api/vault" || refused) return null;
@@ -156,8 +153,7 @@ describe("leak check of a new passphrase against the remembered Pwned Passwords 
   });
 
   it("goes on when the file cannot be used, and says the check was skipped and why", async () => {
-    localStorage.setItem("hatchlock.breachFile", FILE);
-    const mock = installMock();
+    const mock = installMock({ breachFile: FILE });
     mock.overrides.push((method, url) =>
       method === "PUT" && url === "/api/vault/master"
         ? new Response(null, { status: 204, headers: { "X-Breach-Check": "skipped", "X-Breach-Check-Problem": "notAFile" } })
@@ -182,8 +178,7 @@ describe("leak check of a new passphrase against the remembered Pwned Passwords 
   });
 
   it("shows the refusal of a leaked new master in the recover flow at the passphrase, then goes on", async () => {
-    localStorage.setItem("hatchlock.breachFile", FILE);
-    const mock = installMock({ initial: "locked" });
+    const mock = installMock({ initial: "locked", breachFile: FILE });
     refuseOnce(mock, "POST", "/api/recover/finish");
     const user = userEvent.setup();
     renderApp();
@@ -209,8 +204,7 @@ describe("leak check of a new passphrase against the remembered Pwned Passwords 
   });
 
   it("shows the refusal of a leaked master in the re-key at the new passphrase", async () => {
-    localStorage.setItem("hatchlock.breachFile", FILE);
-    const mock = installMock();
+    const mock = installMock({ breachFile: FILE });
     refuseOnce(mock, "POST", "/api/vault/rekey/new");
     const user = userEvent.setup();
     renderApp();
@@ -232,8 +226,7 @@ describe("leak check of a new passphrase against the remembered Pwned Passwords 
   });
 
   it("shows the refusal of a leaked export passphrase in the export dialog", async () => {
-    localStorage.setItem("hatchlock.breachFile", FILE);
-    const mock = installMock();
+    const mock = installMock({ breachFile: FILE });
     refuseOnce(mock, "POST", "/api/export/json-age");
     const user = userEvent.setup();
     renderApp();
@@ -252,12 +245,14 @@ describe("leak check of a new passphrase against the remembered Pwned Passwords 
   });
 
   it("does not promise a check when only the key file may change", async () => {
-    localStorage.setItem("hatchlock.breachFile", FILE);
-    installMock();
+    const mock = installMock({ breachFile: FILE });
     const user = userEvent.setup();
     renderApp();
     await waitForVault();
-    localStorage.setItem("hatchlock.breachFile", "/data/other.txt"); // read again on use, not only when mounted
+    mock.server.breachFile = "/data/other.txt"; // read again on use, not only when mounted
+    const asked = mock.callsTo("GET", "/api/state").length;
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(mock.callsTo("GET", "/api/state").length).toBeGreaterThan(asked));
     await user.click(screen.getByRole("button", { name: /Security/ }));
     const dialog = await screen.findByRole("dialog", { name: "Security" });
     await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
