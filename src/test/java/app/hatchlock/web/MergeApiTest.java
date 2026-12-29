@@ -231,6 +231,22 @@ class MergeApiTest {
     }
 
     @Test
+    void aCopyThatIsOpenOrUnfinishedIsNotMovedToTheTrashFolder() throws Exception {
+        start();
+        unlock();
+        Path copy = dir.resolve(COPY);
+        byte[] body = JSON.writeValueAsBytes(java.util.Map.of("file", COPY));
+        try (var open = app.hatchlock.vault.VaultLock.acquire(copy)) {
+            assertReason(send("POST", "/api/vault/merge/trash", "application/json", body), 409, "VAULT_IN_USE");
+        }
+        Path journal = Files.writeString(dir.resolve(COPY + "-journal"), "hot");
+        assertReason(send("POST", "/api/vault/merge/trash", "application/json", body), 409, "UNFINISHED_TRANSACTION");
+        assertTrue(Files.exists(copy));
+        Files.delete(journal);
+        assertEquals(200, send("POST", "/api/vault/merge/trash", "application/json", body).statusCode());
+    }
+
+    @Test
     void deletingTheSecondVersionKeepsTheEntry() throws Exception {
         start();
         unlock();

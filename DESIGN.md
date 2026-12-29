@@ -1018,6 +1018,9 @@ the Epsilon GC.
 * *Delete* never destroys data: it takes the vault's lock and moves the file
   to `.trash/<name>-<UTC time>.db` (folder `700`). The open vault cannot be
   deleted.
+  A merged conflict copy moves there under the same rules: with the lock of its own name
+  (and of the vault it is under another spelling, where the file system ignores case) and
+  never with a hot journal next to it.
 * *Backup* writes `<name>-<UTC time>.db` (`600`) with SQLite's `VACUUM INTO`
   on a read-only connection. SQLite's own locking makes the copy consistent,
   so it works while the vault is open, and the copy contains no free pages

@@ -16,6 +16,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /** {@code hatch vaults restore} and the list of possible sync conflict copies (VaultDirectory). */
 class RestoreAndConflictCopiesTest {
@@ -207,5 +208,85 @@ class RestoreAndConflictCopiesTest {
         assertEquals(40, VaultDirectory.suggestedName(Path.of("a".repeat(60) + ".db")).orElseThrow().length());
         assertEquals(Optional.empty(), VaultDirectory.suggestedName(Path.of("äöü.db")));
         assertEquals(Optional.empty(), VaultDirectory.suggestedName(Path.of("--.db")));
+    }
+
+    @Test
+    void aConflictCopyIsMovedToTheTrashOnlyWhileNobodyHasItOpen() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path copy = Files.writeString(dir.resolve("vault (conflicted copy 2026-12-24).db"), "x");
+        try (VaultLock open = VaultLock.acquire(copy)) {
+            assertThrows(VaultInUseException.class, () -> directory.trashConflictCopy(copy));
+        }
+        assertTrue(Files.exists(copy));
+        assertFalse(Files.exists(directory.trashFolder()));
+
+        Path trashed = directory.trashConflictCopy(copy);
+        assertEquals(directory.trashFolder().resolve(copy.getFileName()), trashed);
+        assertFalse(Files.exists(copy));
+        assertFalse(VaultLock.isHeld(copy), "the lock is released");
+    }
+
+    @Test
+    void aConflictCopyWithAnUnfinishedTransactionStays() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path copy = Files.writeString(dir.resolve("vault 2.db"), "x");
+        Path journal = Files.writeString(dir.resolve("vault 2.db-journal"), "hot");
+        assertThrows(UnfinishedTransactionException.class, () -> directory.trashConflictCopy(copy));
+        assertTrue(Files.exists(copy));
+        assertFalse(VaultLock.isHeld(copy), "the lock is released");
+        Files.write(journal, new byte[512]); // zeroed: finished
+        assertTrue(Files.exists(directory.trashConflictCopy(copy)));
+    }
+
+    /**
+     * {@code Work.db} is the vault {@code work} where the file system ignores case; elsewhere a hard link gives one file
+     * both names.
+     */
+    @Test
+    void aCopyThatIsAVaultUnderAnotherSpellingNeedsThatVaultsLock() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path copy = Files.writeString(dir.resolve("Work.db"), "x");
+        Path vault = dir.resolve("work.db");
+        if (!Files.exists(vault)) {
+            Files.createLink(vault, copy);
+        }
+        try (VaultLock open = VaultLock.acquire(vault)) {
+            assertThrows(VaultInUseException.class, () -> directory.trashConflictCopy(copy));
+            assertFalse(VaultLock.isHeld(copy), "the copy's own lock is released again");
+        }
+        Path journal = Files.writeString(dir.resolve("work.db-journal"), "hot");
+        assertThrows(UnfinishedTransactionException.class, () -> directory.trashConflictCopy(copy));
+        Files.delete(journal);
+        assertTrue(Files.exists(copy));
+        assertTrue(Files.exists(directory.trashConflictCopy(copy)));
+    }
+
+    @Test
+    void theExtensionIsLeftOutInAnyCase() {
+        assertEquals("Work", VaultDirectory.stemOf(Path.of("Work.DB")));
+        assertEquals("vault 2", VaultDirectory.stemOf(Path.of("vault 2.db")));
+        assertEquals("notes.txt", VaultDirectory.stemOf(Path.of("notes.txt")));
+    }
+
+    @Test
+    void aCopyThatIsAVaultUnderAnyOtherNameNeedsThatVaultsLock() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path copy = Files.writeString(dir.resolve("vault 2.db"), "x");
+        try (VaultLock open = VaultLock.acquire(Files.createLink(dir.resolve("job.db"), copy))) {
+            assertThrows(VaultInUseException.class, () -> directory.trashConflictCopy(copy));
+        }
+        assertTrue(Files.exists(directory.trashConflictCopy(copy)));
+    }
+
+    @Test
+    void aDifferentFileOfTheSameNameInOtherCaseIsNoObstacle() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path copy = Files.writeString(dir.resolve("Work.db"), "x");
+        assumeFalse(Files.exists(dir.resolve("work.db")), "the file system ignores case");
+        Path vault = Files.writeString(dir.resolve("work.db"), "y");
+        try (VaultLock open = VaultLock.acquire(vault)) {
+            assertTrue(Files.exists(directory.trashConflictCopy(copy)));
+        }
+        assertEquals("y", Files.readString(vault));
     }
 }
