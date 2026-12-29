@@ -1,3 +1,4 @@
+Approved: 2026-12-29 (reviewer)
 # Plan: the local sync files follow a renamed vault
 
 ## Task
