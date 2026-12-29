@@ -9,7 +9,7 @@ new device id. Nothing sets sync up yet, so nothing visible changes.
 risky — a device counter or sequence number used twice loses an edit in a later merge; user data.
 
 ## Baseline
-`mvn -B -q test-compile` exit 0. `mvn verify`: 8 tests need IPv6, which this machine lacks (CI has it).
+`mvn -B -q test-compile` exit 0, `mvn -B -q verify` exit 1. The failures: 8 tests need IPv6, which this machine lacks (CI has it).
 
 ## Assumptions
 - A vault without folder sync keeps today's `sync/<sha256>.json` byte for byte, and gets no `.hw` file;
@@ -22,6 +22,7 @@ risky — a device counter or sequence number used twice loses an edit in a late
   last 16 publishes, own ids to retire, `basis` (see below)
 - new `sync/HighWater` (pure): device, epoch, sequence number, manifest generation; text with a checksum
 - new `sync/LiveState` (pure): of the open vault: sync id, epoch, publisher block, generation
+- new `vault/BackupExclusion`: the Time Machine attribute (`setxattr`), nothing on other systems
 - new `sync/LocalRecord` (pure): counters plus the optional setup; text form; decides whether the
   device id may still be used; the next sequence number
 - `vault/DeviceIdentity`: reads and writes both files, order as below; `SqliteVault` passes the live
@@ -30,7 +31,8 @@ risky — a device counter or sequence number used twice loses an edit in a late
 
 Rules, only for a vault with folder sync set up:
 1. New id if the `.hw` file is missing or damaged, names another id, has a larger generation than the
-   vault or (same epoch, same publisher) a larger sequence number; or if the vault's `sync.pub.dev` is not
+   vault or (same epoch) a larger sequence number than the vault holds for this id, or if the
+   configuration does; or if the vault's `sync.pub.dev` is not
    this id. After a new id the vault still names the old one until the next publish: that one name
    (`basis`) is accepted. Today's exact comparison of the counters stays, with or without folder sync.
 2. A setup whose vault mark is not the vault's is dropped (another vault took the name).
@@ -46,6 +48,10 @@ Rules, only for a vault with folder sync set up:
 
 Not in this change: turning sync on, the cycle, `sync/<sha256>.idx`, files following a renamed vault (such
 a vault takes a new id, as today).
+
+The comparison happens before the first commit after an unlock of any kind, also of a setting (today: before
+the first edit of an entry), so that such a commit cannot raise the generation of a restored vault first. So the
+configuration file is created at that commit too, for every vault, as DESIGN 9.21 already says.
 
 ## Slices
 | # | Slice (runs on its own) | Check command | expected |
