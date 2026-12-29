@@ -237,7 +237,7 @@ public final class Relay {
         // browser's log; never on the pipe)
         List<String> weaker = JvmOptions.weakenings(JVM_FLAGS);
         if (!weaker.isEmpty()) {
-            List<String> set = JvmOptions.setVariables(System.getenv());
+            List<String> set = JvmOptions.appliedVariables(System.getenv());
             System.err.println("hatchlock-bridge: does not start, the hardening of its JVM was undone ("
                     + String.join(", ", weaker) + ")"
                     + (set.isEmpty() ? "." : "; Java option variables are set in the browser's environment ("

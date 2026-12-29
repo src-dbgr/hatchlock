@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { parseSecretFrame } from "../lib/secretFrame";
 import { keyFileBytesFromText } from "../lib/unlockFrame";
-import { confirmRecoveryCode, createdMaster, formError, installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
+import { confirmRecoveryCode, createdMaster, DEV_KEY_FILE, formError, installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
 
 const FILE = "/data/HIBP downloads/pwnedpasswords.txt";
 const LEAKED = "lemon river castle violin 77";
@@ -32,7 +32,10 @@ describe("leak check of a new passphrase against the remembered Pwned Passwords 
     renderApp();
     await screen.findByRole("heading", { name: /Create vault/ });
     expect(
-      screen.getByText("Not checked against leaked passwords: no Pwned Passwords file is set (see “Check passwords”)."),
+      // "Check passwords" cannot be reached here: no vault is open
+      screen.getByText(
+        "Not checked against leaked passwords: no Pwned Passwords file is set. Once a vault is open, you can choose one in “Check passwords” for later passphrases.",
+      ),
     ).toBeTruthy();
     await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.type(screen.getByLabelText("Repeat master passphrase"), SAMPLE_MASTER);
@@ -244,7 +247,20 @@ describe("leak check of a new passphrase against the remembered Pwned Passwords 
     expect(screen.getByRole("dialog", { name: "Export entries" })).toBeTruthy();
   });
 
-  it("does not promise a check when only the key file may change", async () => {
+  it("points to Check passwords where it can be reached, in an open vault", async () => {
+    installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /Security/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Security" });
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    expect(
+      within(dialog).getByText("Not checked against leaked passwords: no Pwned Passwords file is set (see “Check passwords”)."),
+    ).toBeTruthy();
+  });
+
+  it("names the file the app remembers now, not the one when the page opened", async () => {
     const mock = installMock({ breachFile: FILE });
     const user = userEvent.setup();
     renderApp();
@@ -259,5 +275,26 @@ describe("leak check of a new passphrase against the remembered Pwned Passwords 
     expect(within(dialog).getByText("Checked against your Pwned Passwords file other.txt when you continue.")).toBeTruthy();
     const note = within(dialog).getByText(/^Checked against your Pwned Passwords file/);
     expect(within(dialog).getByLabelText("New master passphrase").getAttribute("aria-describedby")).toContain(note.id);
+  });
+
+  it("does not promise a check when only the key file may change", async () => {
+    const mock = installMock({ breachFile: FILE });
+    mock.server.dir.current.setSeedKeyFile(DEV_KEY_FILE, false);
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /Security/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Security" });
+    await user.click(within(dialog).getByRole("button", { name: "Change master passphrase" }));
+    const always = "Checked against your Pwned Passwords file pwnedpasswords.txt when you continue.";
+    const ifChanged =
+      "Checked against your Pwned Passwords file pwnedpasswords.txt when you continue, unless you keep the current master passphrase.";
+    const removal = within(dialog).getByRole("checkbox", { name: "Remove the key file from this vault" });
+    expect(within(dialog).getByText(always)).toBeTruthy();
+    await user.click(removal);
+    expect(within(dialog).getByText(ifChanged)).toBeTruthy();
+    expect(within(dialog).queryByText(always)).toBeNull();
+    await user.click(removal);
+    expect(within(dialog).getByText(always)).toBeTruthy();
   });
 });

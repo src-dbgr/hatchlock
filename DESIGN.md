@@ -318,14 +318,19 @@ the server adds a lookup in a downloaded leak list (below):
   `Secret` the key derivation gets (NFC for a master, as typed for an export)
   with `BreachList`, which wipes its SHA-1. The passphrase fields say whether
   the file will be used ("Checked against your Pwned Passwords file …" or
-  "Not checked: no Pwned Passwords file is set"). A remembered file that
+  "Not checked: no Pwned Passwords file is set"). The check happens once,
+  when the passphrase is set, against the file as it is then; a newer file
+  does not check the existing master again. A remembered file that
   cannot be used (moved, deleted, another format) does not block: the
   request goes on and the app says that the check was skipped and why. A
   change that keeps the master (only the key file changes) is not checked.
   A network path (`\\host\share\…`, `//host/…`) is never opened, here or
   for the password report (`BreachList.localPath`): it would contact that
   host, on Windows with the user's credentials, and an unreachable share can
-  hang the request.
+  hang the request. A mounted share (a drive letter, `/Volumes/…`, `/mnt/…`)
+  looks like a local folder and is not detected: its server sees which
+  positions of the file are read, and so part of the hash. The app, the
+  command line help and the user guide say to keep the file on this computer.
   On the command line `--breached <file>` does the same for `hatch init`,
   `recover`, `master`, `rekey` and `export`; there a file that cannot be used
   is an error before any passphrase is asked for, since it was just typed.
@@ -440,8 +445,9 @@ garbage collector.** What remains is listed at the end of this section.
     `sun.net.useExclusiveBind` exactly `true`, as pinned (on Windows another value
     could let another process bind the app's loopback address and port as well). If anything is
     weaker it refuses to start (exit code 1), naming the settings and the
-    variables that are set, never their values; it does not relaunch again,
-    which would end the same way. If the options cannot be read at all, that
+    variables that are set and apply (`JvmOptions.appliedVariables`: not
+    `JDK_JAVA_OPTIONS` in a packaged app, below), never their values; it does
+    not relaunch again, which would end the same way. If the options cannot be read at all, that
     counts as weaker. This list of code-loading options is a denylist: it
     covers the ways known to us, not every option a future JDK may add.
     Running the jar directly needs a HotSpot JDK with `jdk.management`
@@ -465,10 +471,10 @@ garbage collector.** What remains is listed at the end of this section.
     `open`, `rundll32 url.dll,FileProtocolHandler` or `xdg-open` with the
     file's path as the one argument, deleted once the browser has read it).
     The page has no script and a Content Security Policy of
-    `default-src 'none'`; it names the weakened settings and the variables
-    that are set (from the fixed lists of `JvmOptions`, reduced to plain
-    characters and escaped), never a value, and says where desktop apps get
-    such variables on that system (`launchctl setenv` on macOS, the user and
+    `default-src 'none'`; it names the weakened settings and the same
+    variables as the line on standard error (from the fixed lists of
+    `JvmOptions`, reduced to plain characters and escaped), never a value,
+    and says where desktop apps get such variables on that system (`launchctl setenv` on macOS, the user and
     system environment variables on Windows, `~/.profile`, `environment.d`
     or `/etc/environment` on Linux). The weakened process does nothing else:
     no vault, no input, no server. A native dialog (`osascript`, PowerShell
@@ -1938,7 +1944,7 @@ is asked for and never stored:
 * **What leaves the vault.** Titles, usernames, the rounded strength and group numbers, never a
   password or a MAC. Entries with the re-prompt flag are included: the report shows nothing that
   needs a re-entry. Nothing is written (tested: the vault file is byte for byte the same), and no
-  part of it uses the network.
+  part of it asks an online service (a Pwned Passwords file on a network drive: 6.2).
 * **Leaked passwords, offline.** With a downloaded copy of Have I Been Pwned's Pwned Passwords
   (SHA-1, ordered by hash; `hatch health --breached <file>`, `POST /api/health`) every password is
   also looked up by its SHA-1 (`health/BreachList`): a binary search over byte positions in the file,

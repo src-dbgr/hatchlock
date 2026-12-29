@@ -167,6 +167,18 @@ public final class JvmOptions {
     }
 
     /**
+     * The {@link #VARIABLES} set in {@code environment} that apply to this JVM, in that order (names only): all but
+     * {@code JDK_JAVA_OPTIONS} if a jpackage launcher started it, which does not read that one. The message on
+     * standard error and the page about a refused start both name these.
+     */
+    public static List<String> appliedVariables(Map<String, String> environment) {
+        boolean packaged = System.getProperty("jpackage.app-path") != null
+                || System.getProperty("jpackage.app-version") != null;
+        return setVariables(environment).stream()
+                .filter(name -> !packaged || !name.equals("JDK_JAVA_OPTIONS")).toList();
+    }
+
+    /**
      * The {@link #VARIABLES} set in {@code environment}, in that order; on Windows also when spelt in another
      * case ({@code ProcessBuilder.environment()} is case-sensitive there, the JVM and the launcher are not).
      */
