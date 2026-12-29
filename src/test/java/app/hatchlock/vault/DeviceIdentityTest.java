@@ -297,6 +297,21 @@ class DeviceIdentityTest {
         assertEquals(replaced.device(), unlock(me.device()).device());
     }
 
+    /** As after one run of the command line as another user: the vault can still be written, without an id. */
+    @Test
+    void aLocalFolderThatCannotBeEnteredStopsNoCommit() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(dir).supportsFileAttributeView("posix"));
+        edit(unlock("00000000"));
+        Path folder = config.getParent();
+        Files.setPosixFilePermissions(folder, java.util.Set.of());
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isExecutable(folder), "root enters everything");
+            assertNull(unlock("00000000"));
+        } finally {
+            Files.setPosixFilePermissions(folder, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
     @Test
     void aSaveWhileTheAppEndsIsRecorded() throws Exception {
         DeviceIdentity me = syncing();

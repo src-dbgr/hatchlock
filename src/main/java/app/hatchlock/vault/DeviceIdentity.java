@@ -82,7 +82,9 @@ final class DeviceIdentity {
             if (Files.notExists(highFile)) { // no folder sync: nothing is lost with the old file
                 return renewed(config, null, vault, live, random);
             }
-            spoil(highFile, e); // replacing the configuration would forget the folder
+            if (Files.exists(highFile)) { // replacing the configuration would forget the folder
+                spoil(highFile, e);
+            } // else the folder cannot be entered: the files stay as they are, and nothing is counted
             return null;
         }
         LocalRecord recorded = text == null ? null : LocalRecord.parse(text);
@@ -115,7 +117,7 @@ final class DeviceIdentity {
         try {
             return written(config, next, live);
         } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
-            if (!Files.notExists(highFile(config))) {
+            if (Files.exists(highFile(config))) {
                 spoil(highFile(config), e); // edits without an id raise the generation: an old file would accept them
             }
             return null;
