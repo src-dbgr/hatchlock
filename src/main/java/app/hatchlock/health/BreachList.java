@@ -153,7 +153,8 @@ public final class BreachList implements Closeable {
                 if (blank(length)) {
                     continue;
                 }
-                throw wrongFormat(path);
+                // zeros: room that a download reserved and did not fill
+                throw indexOf((byte) 0, 0, length) >= 0 ? incomplete(path) : wrongFormat(path);
             }
             long prefix = prefixAt(0);
             if (Long.compareUnsigned(prefix, previous) < 0) {
