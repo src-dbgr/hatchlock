@@ -613,7 +613,8 @@ public final class Main {
     /**
      * Opens the address in the browser, if asked to. If that failed or was not asked for, prints the address, for
      * the user to open by hand. It holds the session token: while it is unknown whether the browser opened it, it
-     * is printed only on a terminal, where a person sees it, and never into the log of a start from the desktop.
+     * is printed only on a terminal, where a person sees it, and never into the log of a start from the desktop
+     * (which gets a line without the address).
      *
      * @param opened   what to print once the browser opened it, null for nothing
      * @param terminal whether a person sees what is printed
@@ -628,6 +629,7 @@ public final class Main {
             return;
         }
         if (outcome == BrowserLauncher.Outcome.UNKNOWN && !terminal.getAsBoolean()) {
+            out.println("If no browser window opened, start with --no-browser to see the address.");
             return;
         }
         out.println("Open this address in your browser (it contains your session key, keep it private):");

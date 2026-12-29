@@ -171,7 +171,7 @@ public final class JvmOptions {
      * {@code JDK_JAVA_OPTIONS} if a jpackage launcher started it, which does not read that one. The message on
      * standard error and the page about a refused start both name these.
      */
-    static List<String> appliedVariables(Map<String, String> environment) {
+    public static List<String> appliedVariables(Map<String, String> environment) {
         boolean packaged = System.getProperty("jpackage.app-path") != null
                 || System.getProperty("jpackage.app-version") != null;
         return setVariables(environment).stream()

@@ -473,8 +473,8 @@ garbage collector.** What remains is listed at the end of this section.
     The page has no script and a Content Security Policy of
     `default-src 'none'`; it names the weakened settings and the same
     variables as the line on standard error (from the fixed lists of
-    `JvmOptions`, reduced to plain characters and escaped), never a value, and says where desktop apps get
-    such variables on that system (`launchctl setenv` on macOS, the user and
+    `JvmOptions`, reduced to plain characters and escaped), never a value,
+    and says where desktop apps get such variables on that system (`launchctl setenv` on macOS, the user and
     system environment variables on Windows, `~/.profile`, `environment.d`
     or `/etc/environment` on Linux). The weakened process does nothing else:
     no vault, no input, no server. A native dialog (`osascript`, PowerShell
@@ -1944,7 +1944,7 @@ is asked for and never stored:
 * **What leaves the vault.** Titles, usernames, the rounded strength and group numbers, never a
   password or a MAC. Entries with the re-prompt flag are included: the report shows nothing that
   needs a re-entry. Nothing is written (tested: the vault file is byte for byte the same), and no
-  part of it uses the network.
+  part of it asks an online service (a Pwned Passwords file on a network drive: 6.2).
 * **Leaked passwords, offline.** With a downloaded copy of Have I Been Pwned's Pwned Passwords
   (SHA-1, ordered by hash; `hatch health --breached <file>`, `POST /api/health`) every password is
   also looked up by its SHA-1 (`health/BreachList`): a binary search over byte positions in the file,

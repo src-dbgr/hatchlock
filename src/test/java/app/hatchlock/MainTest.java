@@ -205,7 +205,8 @@ class MainTest {
         String address = "Open this address in your browser (it contains your session key, keep it private):\n  " + url + "\n";
         for (String message : java.util.Arrays.asList(null, "Opened it.")) {
             assertEquals(address, opened(true, Outcome.UNKNOWN, url, message, true), "no browser may have appeared");
-            assertEquals("", opened(true, Outcome.UNKNOWN, url, message, false), "nobody sees it: nothing in the log");
+            assertEquals("If no browser window opened, start with --no-browser to see the address.\n",
+                    opened(true, Outcome.UNKNOWN, url, message, false), "nobody sees it: no address in the log");
             for (boolean terminal : new boolean[]{true, false}) {
                 assertEquals(message == null ? "" : "Opened it.\n", opened(true, Outcome.OPENED, url, message, terminal));
                 assertEquals(address, opened(true, Outcome.FAILED, url, message, terminal));

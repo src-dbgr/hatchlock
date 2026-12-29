@@ -91,7 +91,7 @@ public final class Commands {
                       changed for over a year and possible duplicates: logins with the same
                       username for the same site (by name or by the host of their URL), as
                       imports from several password managers leave them. Everything is computed
-                      in memory: no network, nothing written.
+                      in memory: no online service is asked, nothing is written.
                       --breached <file>   also look up every password in a downloaded copy of Have I
                                           Been Pwned's Pwned Passwords (SHA-1, ordered by hash); the
                                           file is searched in place; keep it on this computer (a network

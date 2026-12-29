@@ -119,9 +119,9 @@ final class HardenedJvm {
      * Checks the hardened JVM at start, before any input is read: if a flag was undone, prints
      * why on {@code err} and returns {@code false} (the program must not start). Otherwise, if an
      * {@link JvmOptions#appliedVariables option variable} that applies to it is set (only
-     * possible when a packaged launcher or a
-     * hand-made command started the JVM; the relaunch removes them), prints one note that the
-     * hardening is intact and that Hatchlock does not need them.
+     * possible when a packaged launcher or a hand-made command started the JVM; the relaunch
+     * removes them), prints one note that the hardening is intact and that Hatchlock does not
+     * need them.
      */
     static boolean verify(Map<String, String> environment, PrintStream err) {
         List<String> weaker = weakenings();
