@@ -448,7 +448,7 @@ class MergeCopyTest {
         with(copy, v -> v.add(draft("b.example", "there"), PasswordPolicy.DEFAULT));
         with(file, v -> {
             v.mergeCopy(copy); // makes the sync id
-            v.syncThrough("/home/me/Dropbox", "vault");
+            v.setUpSync(Files.createDirectories(dir.resolve("Dropbox")), "vault", "Mac");
             v.update(idOf(v, "a.example"), draft("a.example", "two"));
         });
         return file;
@@ -516,7 +516,7 @@ class MergeCopyTest {
         assertEquals(null, deviceAfterAnEdit(cloned, "by the clone"));
         with(file, v -> v.mergeCopy(cloned));
         assertFalse(device.equals(deviceNow(file)));
-        with(file, v -> assertEquals("/home/me/Dropbox", v.identityForTest().record().folder().folder()));
+        with(file, v -> assertEquals(dir.resolve("Dropbox").toRealPath().toString(), v.identityForTest().record().folder().folder()));
     }
 
     /** A setting counts nothing, but its commit would lift the restored vault past the high-water file. */

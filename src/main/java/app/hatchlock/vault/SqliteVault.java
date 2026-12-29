@@ -19,9 +19,11 @@ import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.sync.DeviceCounters;
 import app.hatchlock.sync.Envelope;
 import app.hatchlock.sync.ExchangeFolder;
+import app.hatchlock.sync.FolderSetup;
 import app.hatchlock.sync.LiveState;
 import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.sync.SyncHashes;
+import app.hatchlock.sync.SyncSetupException;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.Keyring.KeyId;
@@ -4633,18 +4635,87 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return LiveState.of(state.json(), LocalMerge.epoch(metadata.tokenSalt()), manifest.generation());
     }
 
-    /** Leads this vault, which has a sync id, through a folder from now on, on this computer under a new device id. */
-    synchronized void syncThrough(String syncFolder, String exchange) {
+    /**
+     * Sets this vault up to sync through a folder, or through another one (concept folder-sync 3.1, 8.1), under a new id
+     * of this computer: the vault gets a sync id if it has none, and its registry names this computer. The first sync
+     * cycle does the rest (a vector for every entry, the first snapshot).
+     * <p>
+     * The local configuration is written before the vault. If the vault then cannot be saved, a first set-up is dropped
+     * at the next unlock and can be repeated at once; a move to another folder is completed by {@link #registerDevice}.
+     *
+     * @param syncFolder an existing folder that a sync service or a network share takes to the other computers
+     * @param exchange   the name of this vault's folder in it, made if it is missing; a valid vault name
+     * @param label      this computer's name for the user
+     * @throws SyncSetupException    if the folder, the label or the vault does not allow it; the vault was not changed
+     * @throws VaultStorageException if it cannot be saved
+     */
+    synchronized void setUpSync(Path syncFolder, String exchange, String label) {
         requireUnlocked();
         requireWritable();
-        if (liveState().syncId() == null) {
-            throw new IllegalStateException("The vault has no sync id");
-        }
         if (device() == null || identity == null) {
             throw new VaultStorageException("Cannot write the local sync configuration");
         }
-        use(identity.syncThrough(syncFolder, exchange, heldVersions(entries.values(), tombstoneRecords), liveState(),
-                random));
+        LocalMerge.requireLabel(label);
+        VaultDirectory.requireValidName(exchange);
+        LiveState before = liveState();
+        String given = deviceId;
+        String device = identity.newId(heldVersions(entries.values(), tombstoneRecords), before, random);
+        // the vault agrees with the records of the id it gives up, so it holds every edit made under it; ids given up
+        // earlier, for a doubt, are left to registerDevice
+        Set<String> merged = before.devices().contains(given) ? Set.of(given) : Set.of();
+        JsonValue.Obj next = LocalMerge.registered(LocalMerge.setUp(state.json(), before.epoch(),
+                slots.stream().map(Slot::idHex).toList(), java.util.HexFormat.of().formatHex(randomBytes(32)), device),
+                device, label, merged, Instant.now().toString());
+        Path local = fileLock.syncConfig().getParent();
+        Path folder = SyncFolderCheck.requireSyncFolder(syncFolder, repository.file(), local);
+        // a manual merge gives a vault a sync id as well, another one on each computer, but no registry
+        SyncFolderCheck.requireExchange(folder, exchange, repository.file(), local, !before.devices().isEmpty());
+        use(identity.syncThrough(device, folder.toString(), exchange, label,
+                LiveState.of(next, before.epoch(), before.generation())));
+        Change change = new Change();
+        change.setState(VaultState.parse(next.canonical()));
+        change.commit();
+    }
+
+    /**
+     * Brings the registry up to date before a snapshot is made (concept folder-sync 3.3, 4.2): this computer is in
+     * it, also after it took a new id, and the ids it used before are marked as removed. Writes nothing if nothing changes.
+     *
+     * @param merged ids whose last snapshot this vault has merged. The others ignore the files of a removed device, so an
+     *               id is never marked because its file is <em>missing</em>: it may only not have arrived yet, and hold
+     *               the only copy of an edit. Ids that this computer did not use are left alone
+     * @throws SyncSetupException    if this computer was removed on another device, or the registry has no room
+     * @throws IllegalStateException if the vault does not sync through a folder
+     */
+    synchronized void registerDevice(Set<String> merged) {
+        requireUnlocked();
+        requireWritable();
+        FolderSetup setup = requireSyncing();
+        Set<String> marked = new HashSet<>(setup.retire());
+        marked.retainAll(merged);
+        // the id was replaced after another device had removed it: the user decides whether this computer comes back
+        if (!liveState().devices().contains(deviceId) && !setup.retire().isEmpty()
+                && LocalMerge.isRemoved(state.json(), setup.retire().getLast())) {
+            throw new SyncSetupException(SyncSetupException.Problem.REMOVED, "This computer was removed from sync");
+        }
+        JsonValue.Obj next = LocalMerge.registered(state.json(), deviceId,
+                LocalMerge.labelOf(state.json(), setup.retire(), setup.label()), marked, Instant.now().toString());
+        if (next != state.json()) {
+            Change change = new Change();
+            change.setState(VaultState.parse(next.canonical()));
+            change.commit();
+        }
+    }
+
+    /** How this device syncs this vault; a setup that was made for a sync id that was never saved does not count. */
+    private FolderSetup requireSyncing() {
+        if (device() == null || identity == null) {
+            throw new VaultStorageException("Cannot write the local sync configuration");
+        }
+        if (!identity.record().syncs(liveState())) {
+            throw new IllegalStateException("The vault does not sync through a folder");
+        }
+        return identity.record().folder();
     }
 
     /**
@@ -4691,12 +4762,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     synchronized SnapshotFile makeSnapshot(long maxPayload, SnapshotSteps steps) throws ExchangeFolder.TooLargeException {
         requireUnlocked();
         requireWritable();
-        if (device() == null || identity == null) {
-            throw new VaultStorageException("Cannot write the local sync configuration");
-        }
-        if (identity.record().folder() == null) {
-            throw new IllegalStateException("The vault does not sync through a folder");
-        }
+        requireSyncing();
         LiveState before = liveState();
         long sequence = identity.nextSequence(before);
         JsonValue.Obj next = LocalMerge.published(state.json(), before.epoch(), deviceId, sequence, Instant.now().toString());

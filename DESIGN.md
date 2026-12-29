@@ -2687,9 +2687,14 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   (`DeviceCounters`, `DeviceIdentity`; concept 3.3). The comparison comes before the first commit of any
   kind after an unlock. For folder sync the same file can also hold the folder and the last 16 published
   snapshots, with a high-water file `sync/<sha256>.hw` beside it (`LocalRecord`, `HighWater`); nothing in the
-  app sets that up yet. Renaming a vault takes these files along; an error there costs the id.
+  app calls the set-up yet. Renaming a vault takes these files along; an error there costs the id.
   An instance without a lock (a vault in `backups/`, a read-only folder)
   has no device id and writes as a version without sync.
+* **Set-up and device registry** (not used yet). `SqliteVault.setUpSync` refuses a folder that holds the vault or the
+  local `sync/` files (`SyncFolderCheck`) and an exchange folder that another vault uses, writes the local
+  configuration under a new id, then the state key `sync` with this device in one transaction.
+  `registerDevice` adds this device after it took a new id and marks an old id as removed, but only once its
+  snapshot was merged: every device ignores the files of a removed one.
 * **This device's snapshot** (not used yet). `SqliteVault.makeSnapshot` writes the publisher block, copies the vault to
   `sync/tmp`, compares the copy with the manifest (computed anew over its rows), wraps it in the envelope of
   docs/sync-1.md 14, and records its number locally before it hands the file out.

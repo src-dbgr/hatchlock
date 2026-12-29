@@ -5,6 +5,7 @@ import app.hatchlock.sync.Sequences.Publish;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -26,11 +27,11 @@ class LocalRecordTest {
     private static final String ENTRY = "00000000-0000-4000-8000-000000000001";
 
     private static LiveState live(String publisher, long sequence, long generation) {
-        return new LiveState(SYNC_ID, EPOCH, List.of(EPOCH), publisher, sequence, generation);
+        return new LiveState(SYNC_ID, EPOCH, List.of(EPOCH), publisher, sequence, generation, Set.of());
     }
 
     private static LiveState rekeyed(long sequence, long generation) {
-        return new LiveState(SYNC_ID, NEXT_EPOCH, List.of(EPOCH, NEXT_EPOCH), ME, sequence, generation);
+        return new LiveState(SYNC_ID, NEXT_EPOCH, List.of(EPOCH, NEXT_EPOCH), ME, sequence, generation, Set.of());
     }
 
     private static HighWater high(long sequence, long generation) {
@@ -49,7 +50,7 @@ class LocalRecordTest {
     /** Counter 4 given out, nothing published. */
     private static LocalRecord setUp() {
         return new LocalRecord(DeviceCounters.none("0000beef"), null)
-                .syncingThrough(ME, "/home/me/Dropbox", "vault", live(PEER, 6, 19)).with(counted(4).counters());
+                .syncingThrough(ME, "/home/me/Dropbox", "vault", "Mac", live(PEER, 6, 19)).with(counted(4).counters());
     }
 
     /** Counter 4 given out, number 7 published at generation 20. */
@@ -75,7 +76,7 @@ class LocalRecordTest {
         for (String folder : List.of("/home/me/Dropbox", "C:\\Users\\me\\\"One\"Drive", "/a}{,\"check\":\"\n\u2028\u0085/ü 🔑")) {
             LocalRecord record = syncing();
             FolderSetup setup = record.folder();
-            LocalRecord moved = new LocalRecord(record.counters(), new FolderSetup(setup.vault(), folder, setup.exchange(),
+            LocalRecord moved = new LocalRecord(record.counters(), new FolderSetup(setup.vault(), folder, setup.exchange(), setup.label(),
                     setup.epoch(), setup.publishes(), List.of(PEER, NEW)));
             LocalRecord read = LocalRecord.parse(moved.toText());
             assertEquals(moved.folder(), read.folder());
@@ -160,24 +161,24 @@ class LocalRecordTest {
     /** The old id may have published before, under numbers that a record without a setup does not know. */
     @Test
     void turningSyncOnAlwaysTakesANewId() {
-        LocalRecord on = counted(4).syncingThrough(NEW, "/f", "vault", live(ME, 6, 19));
+        LocalRecord on = counted(4).syncingThrough(NEW, "/f", "vault", "Mac", live(ME, 6, 19));
         assertEquals(NEW, on.device());
         assertEquals(0, on.counters().total());
         assertEquals(List.of(ME), on.folder().retire(), "the vault names it");
-        assertEquals(List.of(), counted(4).syncingThrough(NEW, "/f", "vault", live(PEER, 6, 19)).folder().retire());
-        LocalRecord moved = syncing().syncingThrough(NEW, "/other", "vault", live(PEER, 9, 30));
+        assertEquals(List.of(), counted(4).syncingThrough(NEW, "/f", "vault", "Mac", live(PEER, 6, 19)).folder().retire());
+        LocalRecord moved = syncing().syncingThrough(NEW, "/other", "vault", "Mac", live(PEER, 9, 30));
         assertEquals(List.of(ME), moved.folder().retire(), "it published");
         assertEquals("/other", moved.folder().folder());
         assertEquals(1, moved.nextSequence(null, live(PEER, 9, 30)));
-        LocalRecord again = moved.syncingThrough(PEER, "/other", "vault", live(ME, 9, 30));
+        LocalRecord again = moved.syncingThrough(PEER, "/other", "vault", "Mac", live(ME, 9, 30));
         assertEquals(List.of(ME), again.folder().retire(), "kept");
     }
 
     @Test
     void anotherVaultUnderTheSameNameGetsANewIdAndNoSetup() {
         LocalRecord record = syncing();
-        for (LiveState other : List.of(new LiveState("cd".repeat(32), EPOCH, List.of(EPOCH), ME, 7, 20),
-                new LiveState(null, EPOCH, List.of(EPOCH), null, 0, 20))) {
+        for (LiveState other : List.of(new LiveState("cd".repeat(32), EPOCH, List.of(EPOCH), ME, 7, 20, Set.of()),
+                new LiveState(null, EPOCH, List.of(EPOCH), null, 0, 20, Set.of()))) {
             assertFalse(record.agreesWith(high(7, 20), vault(4), other));
             assertNull(record.renewed(NEW, other).folder());
         }

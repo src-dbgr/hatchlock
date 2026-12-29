@@ -20,16 +20,17 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * @param vault     which vault this belongs to ({@link #mark}), 32 hex digits
  * @param folder    the sync folder, an absolute path
  * @param exchange  the name of the exchange folder in it
+ * @param label     this device's name for the user, as the registry may hold it
  * @param epoch     the epoch of {@code publishes}, 16 hex digits
  * @param publishes this device's last publishes, at most {@link #MAX_PUBLISHES}, their numbers increasing
  * @param retire    ids this computer used before and may have published under: to be marked as removed in the registry
  */
-public record FolderSetup(String vault, String folder, String exchange, String epoch, List<Publish> publishes,
-                          List<String> retire) {
+public record FolderSetup(String vault, String folder, String exchange, String label, String epoch,
+                          List<Publish> publishes, List<String> retire) {
 
     static final int MAX_PUBLISHES = 16;
     private static final List<String> KEYS =
-            List.of("vault", "folder", "exchange", "epoch", "publishes", "retire");
+            List.of("vault", "folder", "exchange", "label", "epoch", "publishes", "retire");
     private static final Pattern DEVICE = Pattern.compile("[0-9a-f]{8}");
     private static final Pattern EPOCH = Pattern.compile("[0-9a-f]{16}");
     private static final Pattern MARK = Pattern.compile("[0-9a-f]{32}");
@@ -56,19 +57,19 @@ public record FolderSetup(String vault, String folder, String exchange, String e
         if (next.size() > MAX_PUBLISHES) {
             next.removeFirst();
         }
-        return new FolderSetup(vault, folder, exchange, inEpoch, next, retire);
+        return new FolderSetup(vault, folder, exchange, label, inEpoch, next, retire);
     }
 
     /** For a new device id in the place of {@code old}. */
     FolderSetup renewed(String old, LiveState live) {
         List<String> ids = new ArrayList<>(retire);
-        if ((!publishes.isEmpty() || old.equals(live.publisher())) && !ids.contains(old)) {
+        if ((!publishes.isEmpty() || old.equals(live.publisher()) || live.devices().contains(old)) && !ids.contains(old)) {
             ids.add(old);
         }
         if (ids.size() > SyncMerge.MAX_DEVICES) { // more than a registry holds
             ids.removeFirst();
         }
-        return new FolderSetup(vault, folder, exchange, live.epoch(), List.of(), ids);
+        return new FolderSetup(vault, folder, exchange, label, live.epoch(), List.of(), ids);
     }
 
     Obj toJson() {
@@ -77,7 +78,8 @@ public record FolderSetup(String vault, String folder, String exchange, String e
             list.add(Json.object("seq", Num.of(publish.seq()), "ident", new Str(publish.ident())));
         }
         return Json.object("vault", new Str(vault), "folder", new Str(folder), "exchange", new Str(exchange),
-                "epoch", new Str(epoch), "publishes", new JsonValue.Arr(list), "retire", SyncState.strArray(retire));
+                "label", new Str(label), "epoch", new Str(epoch), "publishes", new JsonValue.Arr(list),
+                "retire", SyncState.strArray(retire));
     }
 
     /** @throws RuntimeException if it is not what {@link #toJson} makes */
@@ -98,7 +100,8 @@ public record FolderSetup(String vault, String folder, String exchange, String e
         require(json.members().size() == KEYS.size() && json.keys().containsAll(KEYS)
                 && publishes.size() <= MAX_PUBLISHES && retire.size() <= SyncMerge.MAX_DEVICES);
         return new FolderSetup(text(MARK, json.get("vault")), ((Str) json.get("folder")).value(),
-                ((Str) json.get("exchange")).value(), text(EPOCH, json.get("epoch")), publishes, retire);
+                ((Str) json.get("exchange")).value(), ((Str) json.get("label")).value(),
+                text(EPOCH, json.get("epoch")), publishes, retire);
     }
 
     private static String text(Pattern pattern, JsonValue value) {
