@@ -1,3 +1,4 @@
+Approved: 2026-12-29 (reviewer)
 # Plan: remember the Pwned Passwords file across starts
 
 ## Task
