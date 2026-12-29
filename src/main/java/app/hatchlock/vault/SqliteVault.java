@@ -4629,6 +4629,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     synchronized void syncThrough(String syncFolder, String exchange) {
         requireUnlocked();
         requireWritable();
+        if (liveState().syncId() == null) {
+            throw new IllegalStateException("The vault has no sync id");
+        }
         if (device() == null || identity == null) {
             throw new VaultStorageException("Cannot write the local sync configuration");
         }

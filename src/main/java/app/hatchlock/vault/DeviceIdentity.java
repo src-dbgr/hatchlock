@@ -18,6 +18,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
@@ -77,8 +78,11 @@ final class DeviceIdentity {
         try {
             text = read(config, MAX_FILE);
             highText = read(highFile, MAX_HIGH_FILE);
-        } catch (IOException | SecurityException e) { // it may be there: replacing it would forget the folder
-            invalidateIfPresent(highFile, e);
+        } catch (IOException | SecurityException e) {
+            if (Files.notExists(highFile)) { // no folder sync: nothing is lost with the old file
+                return renewed(config, null, vault, live, random);
+            }
+            spoil(highFile, e); // replacing the configuration would forget the folder
             return null;
         }
         LocalRecord recorded = text == null ? null : LocalRecord.parse(text);
@@ -111,7 +115,9 @@ final class DeviceIdentity {
         try {
             return written(config, next, live);
         } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
-            invalidateIfPresent(highFile(config), e); // edits without an id raise the generation: an old file would accept them
+            if (!Files.notExists(highFile(config))) {
+                spoil(highFile(config), e); // edits without an id raise the generation: an old file would accept them
+            }
             return null;
         }
     }
@@ -126,15 +132,19 @@ final class DeviceIdentity {
         return device;
     }
 
-    /** Both files for a new id, the high-water file first: if it cannot be written, no id is used up. */
+    /**
+     * Both files for a new id, the high-water file first: if it cannot be written, no id is used up. Without folder
+     * sync there is none; an old one goes last, since beside the old configuration it shows that this is an old one.
+     */
     private static DeviceIdentity written(Path config, LocalRecord next, LiveState live) throws IOException {
         HighWater high = next.folder() == null ? null : HighWater.of(next, live);
         if (high != null) {
             write(highFile(config), high.toText(), true);
-        } else {
-            Files.deleteIfExists(highFile(config));
         }
         write(config, next.toText(), false);
+        if (high == null) {
+            Files.deleteIfExists(highFile(config));
+        }
         return new DeviceIdentity(config, next, high);
     }
 
@@ -220,10 +230,15 @@ final class DeviceIdentity {
         outdated = false;
     }
 
-    /** Also if it cannot be told whether the file is there. Without folder sync there is none. */
-    private static void invalidateIfPresent(Path file, Exception cause) {
-        if (!Files.notExists(file)) {
-            invalidate(file, cause);
+    /**
+     * Makes the high-water file one that agrees with nothing: whatever configuration is found beside it, also one
+     * without folder sync, the next unlock takes a new id. Deletes it if that does not work.
+     */
+    private static void spoil(Path highFile, Exception cause) {
+        try {
+            write(highFile, "{}\n", true);
+        } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
+            invalidate(highFile, cause);
         }
     }
 
@@ -294,9 +309,12 @@ final class DeviceIdentity {
      * @throws IOException if it cannot be read, now or ever
      */
     private static String read(Path file, int max) throws IOException {
+        if (!Files.isDirectory(file.getParent())) {
+            return null;
+        }
         try {
-            return Files.notExists(file) || !Files.isRegularFile(file) || Files.size(file) > max ? null
-                    : Files.readString(file, UTF_8);
+            BasicFileAttributes found = Files.readAttributes(file, BasicFileAttributes.class);
+            return found.isRegularFile() && found.size() <= max ? Files.readString(file, UTF_8) : null;
         } catch (CharacterCodingException | NoSuchFileException e) {
             return null;
         }

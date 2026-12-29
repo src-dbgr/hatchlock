@@ -249,8 +249,9 @@ never mistakes one for a vault or for a conflict copy of one.
   taken back only if it certainly did not commit. A crash in between leaves them ahead of the vault:
   a new id, never a counter used twice. If they cannot be written, the file is deleted (no file: a
   new id at the next unlock), with folder sync the high-water file instead, which keeps the folder's settings; if
-  that fails too, the edit is refused. If a new id is due and cannot be written, none is used: the high-water file
-  is deleted and the vault is written as by a version without sync. Devices that take turns on one file
+  that fails too, the edit is refused. If a new id is due and cannot be written, or
+  the configuration cannot be read, none is used: the high-water file is made invalid, which forces a new id
+  later, and the vault is written as by a version without sync. Devices that take turns on one file
   keep their ids, since every file then holds all earlier counters. A new id is used up only when a
   file really went missing from the line, so the 32 of 4.1 and 4.2 last.
 * **Two devices with one id.** A direct computer-to-computer migration may copy the high-water file

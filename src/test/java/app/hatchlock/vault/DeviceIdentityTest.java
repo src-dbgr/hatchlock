@@ -251,6 +251,16 @@ class DeviceIdentityTest {
         assertNotEquals(me.device(), found.device());
         assertFalse(Files.exists(highFile));
         assertEquals(found.device(), unlock(me.device()).device(), "once");
+
+        // the same, but the new id cannot be written: what shows that the configuration is old stays
+        Files.writeString(highFile, new HighWater(me.device(), EPOCH, 0, 9, generation).toText());
+        Files.delete(config);
+        Files.createDirectories(config.resolve("in the way"));
+        assertNull(unlock(me.device()));
+        Files.delete(config.resolve("in the way"));
+        Files.delete(config);
+        Files.write(config, old);
+        assertNotEquals(me.device(), unlock(me.device()).device());
     }
 
     /** Only the high-water file cannot be written: no id is used up, session after session. */
@@ -273,10 +283,18 @@ class DeviceIdentityTest {
         Files.setPosixFilePermissions(config, java.util.Set.of());
         org.junit.jupiter.api.Assumptions.assumeFalse(Files.isReadable(config), "root reads everything");
         assertNull(unlock(me.device()), "no id for this session");
-        assertFalse(Files.exists(highFile), "it writes without counting");
+        assertNull(high(), "it writes without counting");
         Files.setPosixFilePermissions(config, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
         assertEquals(before, Files.readString(config));
-        assertEquals("/home/me/Dropbox", unlock(me.device()).record().folder().folder());
+        DeviceIdentity later = unlock(me.device());
+        assertNotEquals(me.device(), later.device());
+        assertEquals("/home/me/Dropbox", later.record().folder().folder());
+
+        Files.delete(highFile); // without folder sync there is nothing to forget: a new id at once
+        Files.setPosixFilePermissions(config, java.util.Set.of());
+        DeviceIdentity replaced = unlock(me.device());
+        assertNotEquals(later.device(), replaced.device());
+        assertEquals(replaced.device(), unlock(me.device()).device());
     }
 
     @Test
@@ -321,7 +339,7 @@ class DeviceIdentityTest {
         Files.write(dir.resolve("old"), old);
         Files.createDirectories(config.resolve("in the way"));
         assertNull(unlock(me.device()));
-        assertFalse(Files.exists(highFile));
+        assertNull(high(), "no old one");
         generation += 5; // edits without an id
         Files.delete(config.resolve("in the way"));
         Files.delete(config);

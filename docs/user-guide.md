@@ -384,7 +384,7 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   that was taken from the copy; check it in the app.
   If a file `<copy>-journal` lies next to the copy, a change in it was not
   finished, and Hatchlock does not merge it. Wait until the sync service is
-  done. If the file stays: copy both files in the same folder as `copy.db` and
+  done. If the file stays: copy both files into the vault folder as `copy.db` and
   `copy.db-journal` (or under another name that no vault has), open the vault
   `copy` and unlock it once, switch back, rename `copy.db` to `copy 2.db` and
   merge that. The unfinished change itself is not included: keep the two
