@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.4.1](https://github.com/src-dbgr/hatchlock/compare/v2.4.0...v2.4.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **health:** refuse an incomplete Pwned Passwords file ([#166](https://github.com/src-dbgr/hatchlock/issues/166)) ([5ed0c91](https://github.com/src-dbgr/hatchlock/commit/5ed0c9105345db25c93a4d09422d3e56e326a92d))
+* **sync:** move a conflict copy to the trash only while nobody has it open ([#159](https://github.com/src-dbgr/hatchlock/issues/159)) ([4b1347e](https://github.com/src-dbgr/hatchlock/commit/4b1347e4f9358ed5572e57433ddd138ba4f9794e))
+* **vault:** use one lock for a vault whatever the case of its name ([#165](https://github.com/src-dbgr/hatchlock/issues/165)) ([2748df4](https://github.com/src-dbgr/hatchlock/commit/2748df4ec42c1f1c8d7a3f65153c61b41f9f26c5))
+* **web:** ask for a lock again if it is not answered ([#160](https://github.com/src-dbgr/hatchlock/issues/160)) ([0cab374](https://github.com/src-dbgr/hatchlock/commit/0cab374188cbe19046a2defa0d42f9d96c4b996e))
+* **web:** ask nothing for a screen that is gone ([#167](https://github.com/src-dbgr/hatchlock/issues/167)) ([3d1ab14](https://github.com/src-dbgr/hatchlock/commit/3d1ab14145f7c03b83f73956700144d70442d9e0))
+* **web:** keep answering the open tab during a long operation ([#164](https://github.com/src-dbgr/hatchlock/issues/164)) ([8eec61c](https://github.com/src-dbgr/hatchlock/commit/8eec61cd2facc4cb890d7f5296b37d88b0b827f7))
+* **web:** remember the Pwned Passwords file across starts ([#161](https://github.com/src-dbgr/hatchlock/issues/161)) ([1949efb](https://github.com/src-dbgr/hatchlock/commit/1949efb7bd3f4875dd0d454fff5ef0d3c9317ace))
+
 ## [2.4.0](https://github.com/src-dbgr/hatchlock/compare/v2.3.0...v2.4.0) (2026-12-28)
 
 
