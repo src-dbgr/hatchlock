@@ -4,19 +4,27 @@ import app.hatchlock.crypto.Hmac;
 import org.bouncycastle.crypto.digests.SHA512Digest;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
 /**
  * The snapshot envelope {@code hlsync2} (docs/sync-1.md, section 14) over byte arrays: encoding,
- * the header and {@code unlock} grammar, and the tag. No file access: {@link ExchangeFolder}
- * streams the same checks over a file, with the header from {@link #parse(byte[], long)}.
+ * the header and {@code unlock} grammar, and the tag. {@link #write} streams the encoding from file to
+ * file; {@link ExchangeFolder} streams the checks over a file, with the header from {@link #parse(byte[], long)}.
  */
 public final class Envelope {
 
@@ -117,6 +125,46 @@ public final class Envelope {
         byte[] tag = tag(snapshotKey, header, payload);
         ByteBuffer out = ByteBuffer.allocate(header.length + TAG + payload.length);
         return out.put(header).put(tag).put(payload).array();
+    }
+
+    /**
+     * {@link #encode} from a file into a new file, in one pass through one buffer, brought to the disk. If it fails, an
+     * incomplete file may stay for the caller to delete.
+     *
+     * @param target must not exist; readable by the owner only
+     */
+    public static void write(byte[] snapshotKey, byte[] dev, long seq, byte[] ident, Unlock unlock, Path payload,
+                             Path target) throws IOException {
+        Set<StandardOpenOption> create = Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        FileAttribute<?>[] owner = target.getFileSystem().supportedFileAttributeViews().contains("posix")
+                ? new FileAttribute<?>[] {PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))}
+                : new FileAttribute<?>[0];
+        try (FileChannel in = FileChannel.open(payload, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+             FileChannel out = FileChannel.open(target, create, owner);
+             Hmac hmac = tagger(snapshotKey)) {
+            long size = in.size();
+            byte[] header = header(dev, seq, ident, unlock, size);
+            hmac.update(header);
+            writeAll(out, ByteBuffer.wrap(header), 0);
+            long at = header.length + TAG; // the tag goes before the payload, once it is known
+            byte[] buffer = new byte[64 * 1024];
+            long copied = 0;
+            for (int count; (count = in.read(ByteBuffer.wrap(buffer))) > 0; copied += count) {
+                hmac.update(buffer, 0, count);
+                writeAll(out, ByteBuffer.wrap(buffer, 0, count), at + copied);
+            }
+            if (copied != size) {
+                throw new IOException("The snapshot changed while it was read.");
+            }
+            writeAll(out, ByteBuffer.wrap(hmac.doFinal()), header.length);
+            out.force(true);
+        }
+    }
+
+    private static void writeAll(FileChannel out, ByteBuffer bytes, long position) throws IOException {
+        for (long at = position; bytes.hasRemaining(); ) {
+            at += out.write(bytes, at);
+        }
     }
 
     static byte[] header(byte[] dev, long seq, byte[] ident, Unlock unlock, long payloadLength) {

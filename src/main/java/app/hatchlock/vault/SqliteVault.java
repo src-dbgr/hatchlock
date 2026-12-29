@@ -17,8 +17,11 @@ import app.hatchlock.message.RefusedException;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.sync.DeviceCounters;
+import app.hatchlock.sync.Envelope;
+import app.hatchlock.sync.ExchangeFolder;
 import app.hatchlock.sync.LiveState;
 import app.hatchlock.sync.LocalMerge;
+import app.hatchlock.sync.SyncHashes;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.Keyring.KeyId;
@@ -4587,6 +4590,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return identity;
     }
 
+    /** Test hook: the key of this vault's snapshots. */
+    synchronized byte[] snapshotKeyForTest() {
+        return SyncHashes.snapshotKey(recordKey.bytes());
+    }
+
     /** Test hook: what the vault says of folder sync. */
     synchronized LiveState liveStateForTest() {
         return liveState();
@@ -4637,6 +4645,139 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
         use(identity.syncThrough(syncFolder, exchange, heldVersions(entries.values(), tombstoneRecords), liveState(),
                 random));
+    }
+
+    /**
+     * This device's snapshot, ready for {@link ExchangeFolder#publish}: a local file, the caller's to delete.
+     *
+     * @param device   the id it is published under
+     * @param epoch    the epoch it belongs to, 16 hex digits
+     * @param sequence its number, which no other snapshot of this device has
+     */
+    record SnapshotFile(String device, String epoch, long sequence, Path file) {
+    }
+
+    /** What a test does between the steps of {@link #makeSnapshot(long, SnapshotSteps)}. */
+    interface SnapshotSteps {
+        default void beforeCopy(Path payload) throws Exception {
+        }
+
+        default void beforeEnvelope(Path file) throws Exception {
+        }
+    }
+
+    /**
+     * Makes the snapshot of this vault for the other devices (concept folder-sync 3.4 step 4, 3.5 steps 1 and 2): writes
+     * the publisher block with the next sequence number, copies the vault, checks the copy against the vault's manifest,
+     * wraps it in its envelope, and records number and ident on this computer. A failure costs a sequence number at most.
+     * <p>
+     * The caller has merged first, so that the vault's state is up to date. It publishes the file, which may take long
+     * and is not done under this vault's monitor, while this vault is still open (its file lock keeps another process
+     * from publishing meanwhile), one at a time, and only if this device's id and the epoch are still those of the
+     * snapshot.
+     *
+     * @throws IllegalStateException              if the vault does not sync through a folder, or its state does not
+     *                                            allow a snapshot ({@link LocalMerge#published}); nothing was written
+     * @throws HeapCheck.Refused                  if the app has too little memory for it; nothing was written
+     * @throws ExchangeFolder.TooLargeException   if the others would refuse it for its size
+     * @throws VaultCorruptedException            if the vault file is not what this instance wrote
+     * @throws VaultStorageException              if a file cannot be written
+     */
+    synchronized SnapshotFile makeSnapshot() throws ExchangeFolder.TooLargeException {
+        return makeSnapshot(Envelope.MAX_PAYLOAD, new SnapshotSteps() {
+        });
+    }
+
+    synchronized SnapshotFile makeSnapshot(long maxPayload, SnapshotSteps steps) throws ExchangeFolder.TooLargeException {
+        requireUnlocked();
+        requireWritable();
+        if (device() == null || identity == null) {
+            throw new VaultStorageException("Cannot write the local sync configuration");
+        }
+        if (identity.record().folder() == null) {
+            throw new IllegalStateException("The vault does not sync through a folder");
+        }
+        LiveState before = liveState();
+        long sequence = identity.nextSequence(before);
+        JsonValue.Obj next = LocalMerge.published(state.json(), before.epoch(), deviceId, sequence, Instant.now().toString());
+        VaultRepository.Records records = repository.records();
+        requireHeap(snapshotCost(records.count(), records.bytes()));
+        Path payload = temporary("snapshot");
+        String name = payload.getFileName().toString();
+        Path file = payload.resolveSibling(name.substring(0, name.length() - ".tmp".length()) + ".hlsync");
+        Change change = new Change();
+        change.setState(VaultState.parse(next.canonical()));
+        change.commit();
+        boolean done = false;
+        byte[] snapshotKey = null;
+        try {
+            steps.beforeCopy(payload);
+            repository.backupTo(payload);
+            if (Files.size(payload) > maxPayload) {
+                throw new ExchangeFolder.TooLargeException();
+            }
+            Snapshot rows = requireCopyOfThisVault(new VaultRepository(payload, true));
+            byte[] ident = sha256(rows.manifest());
+            snapshotKey = SyncHashes.snapshotKey(recordKey.bytes());
+            steps.beforeEnvelope(file);
+            Envelope.write(snapshotKey, java.util.HexFormat.of().parseHex(deviceId), sequence, ident, unlockBlock(rows),
+                    payload, file);
+            identity.publishing(liveState(), java.util.HexFormat.of().formatHex(ident));
+            done = true;
+            return new SnapshotFile(deviceId, before.epoch(), sequence, file);
+        } catch (ExchangeFolder.TooLargeException | RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new VaultStorageException("Cannot write the snapshot: " + e.getMessage(), e);
+        } finally {
+            wipe(snapshotKey);
+            deleteQuietly(payload);
+            deleteQuietly(payload.resolveSibling(name + "-journal"));
+            if (!done) {
+                deleteQuietly(file);
+            }
+        }
+    }
+
+    /**
+     * What {@link #makeSnapshot} allocates to compare the copy with the manifest: every record is read once and none is
+     * opened, and the hashes and maps of the rows are built twice (the commit's and the copy's).
+     */
+    static long snapshotCost(long records, long bytes) {
+        return (4L << 20) + 2L * 1024 * records + 3 * bytes;
+    }
+
+    /**
+     * The rows of a fresh copy of the vault file, which must be exactly the vault that this instance last wrote: the same
+     * manifest record, and the manifest computed anew over the rows. So no row that another program or a bad disk
+     * changed gets this device's tag. (Of the chunks the manifest covers the ids; the others check their content.)
+     */
+    private Snapshot requireCopyOfThisVault(VaultRepository copy) {
+        copy.requireIntact();
+        Snapshot rows = copy.loadSnapshot7(record -> {
+            if (!Arrays.equals(record, manifestRecord)) {
+                throw new VaultCorruptedException("Another program changed the vault file");
+            }
+            return Manifest.counts7(openRecord(recordKey, Manifest.AAD, record, "The vault manifest"));
+        });
+        Manifest.of7(0, rows.metadata().tokenHeaderDigest(), rows.keyring(), rows.state(), rows.slots(), rows.entries(),
+                rows.secrets(), rows.tombstones(), rows.attachments(), rows.chunkIds())
+                .verify(openRecord(recordKey, Manifest.AAD, rows.manifest(), "The vault manifest"));
+        return rows;
+    }
+
+    /** The envelope's unlock block for these rows: the vault row's parameters, the master and passkey slots by id. */
+    private static Envelope.Unlock unlockBlock(Snapshot rows) {
+        List<Envelope.UnlockSlot> unlock = new ArrayList<>();
+        for (Slot slot : rows.slots()) {
+            if (slot.kind() == SlotKind.MASTER.code() || slot.kind() == SlotKind.PASSKEY.code()) {
+                unlock.add(new Envelope.UnlockSlot(slot.id(), slot.kind(), slot.params(), slot.wrapped()));
+            }
+        }
+        unlock.sort((a, b) -> Arrays.compareUnsigned(a.id(), b.id()));
+        KdfParameters kdfParameters = rows.metadata().kdf();
+        return new Envelope.Unlock(rows.metadata().tokenSalt(), kdfParameters.memoryKiB(), kdfParameters.iterations(),
+                kdfParameters.parallelism(), unlock);
     }
 
     /** After every commit: this computer remembers how far the vault got ({@link DeviceIdentity#committed}). */
@@ -4847,7 +4988,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /** A private temporary file for the copy: in the local {@code sync/tmp} folder, never in the vault folder. */
     private Path mergeTemporary() {
-        Path folder = fileLock == null ? repository.file().getParent() : fileLock.syncConfig().getParent().resolve("tmp");
+        if (fileLock == null) {
+            return repository.file().resolveSibling(".merge-" + UUID.randomUUID() + ".tmp");
+        }
+        return temporary("merge");
+    }
+
+    /**
+     * A name in the local {@code sync/tmp} folder for a temporary copy of this vault, after what a killed run left
+     * there for the same purpose was removed.
+     */
+    private Path temporary(String purpose) {
+        Path folder = fileLock.syncConfig().getParent().resolve("tmp");
         try {
             if (!Files.isDirectory(folder)) {
                 try {
@@ -4860,23 +5012,20 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         } catch (java.io.IOException e) {
             throw new VaultStorageException("Cannot create the folder " + folder + ": " + e.getMessage(), e);
         }
-        if (fileLock == null) {
-            return folder.resolve(".merge-" + UUID.randomUUID() + ".tmp");
-        }
         String config = fileLock.syncConfig().getFileName().toString();
-        String prefix = ".merge-" + config.substring(0, config.length() - ".json".length()) + "-";
+        String prefix = "." + purpose + "-" + config.substring(0, config.length() - ".json".length()) + "-";
         deleteLeftovers(folder, prefix);
         return folder.resolve(prefix + UUID.randomUUID() + ".tmp");
     }
 
     /**
-     * Removes the temporary copies of merges of <em>this</em> vault that were killed. This instance holds the lock of the
-     * vault and merges one copy at a time, so a file with the vault's prefix is in use by nobody; the files of other
+     * Removes the temporary copies of <em>this</em> vault for one purpose that a killed run left. This instance holds the
+     * lock of the vault and makes one at a time, so a file with the vault's prefix is in use by nobody; the files of other
      * vaults, whose merges may be running, have another prefix. Only regular files, never a link or what it points to.
      */
     private static void deleteLeftovers(Path folder, String prefix) {
         java.util.regex.Pattern name = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(prefix)
-                + "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.tmp(-journal)?");
+                + "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\\.tmp(-journal)?|\\.hlsync)");
         try (java.util.stream.Stream<Path> files = Files.list(folder)) {
             files.filter(file -> name.matcher(file.getFileName().toString()).matches()
                     && Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)).forEach(SqliteVault::deleteQuietly);

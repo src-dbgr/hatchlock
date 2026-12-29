@@ -420,7 +420,7 @@ public final class ExchangeFolder implements Closeable {
         @java.io.Serial
         private static final long serialVersionUID = 1L;
 
-        TooLargeException() {
+        public TooLargeException() {
             super("The snapshot is larger than the other devices accept.");
         }
     }
