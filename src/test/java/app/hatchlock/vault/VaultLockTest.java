@@ -83,6 +83,33 @@ class VaultLockTest {
         assertFalse(VaultLock.isHeld(dir.resolve("missing").resolve("x.db")));
     }
 
+    /** Where the file system ignores case, {@code vault.db} and {@code VAULT.db} are one vault (macOS, Windows). */
+    @Test
+    void anotherSpellingOfTheNameIsTheSameLockIfItIsTheSameFile() throws Exception {
+        Path file = Files.createFile(dir.resolve("vault.db"));
+        Path other = dir.resolve("VAULT.db");
+        boolean ignoresCase = Files.exists(other);
+        try (VaultLock lock = VaultLock.acquire(other)) {
+            assertEquals(ignoresCase, VaultLock.isHeld(file));
+            if (ignoresCase) {
+                assertThrows(VaultInUseException.class, () -> VaultLock.acquire(file));
+                assertEquals("IN_USE", runToEnd(java("try", file)), "another process too");
+                assertTrue(Files.exists(localLockFile(file)), "named after the name in the folder");
+            }
+        }
+        assertFalse(VaultLock.isHeld(file));
+        assertEquals(ignoresCase, VaultLock.sameLock(file, other));
+    }
+
+    @Test
+    void theLockIsNamedAfterTheNameTheFolderLists() {
+        List<String> listed = List.of("other.db", "Work.db", "a-link.db");
+        assertEquals("Work.db", VaultLock.storedName("work.DB", listed, name -> !name.equals("other.db")),
+                "the spelling before a link to the same file");
+        assertEquals("a-link.db", VaultLock.storedName("A-LINK~1.DB", listed, "a-link.db"::equals), "a short name");
+        assertEquals("work.DB", VaultLock.storedName("work.DB", listed, name -> false), "another file: its own name");
+    }
+
     /**
      * The lock must hold against another process - the case it exists for. A holder that opened a
      * second descriptor of its lock file (e.g. to read it back) would lose its POSIX lock at once.

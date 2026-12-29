@@ -767,7 +767,8 @@ message instead. Two writers would each keep their own manifest generation and
 overwrite each other's manifest, and the next unlock would report tampering. Lock files live
 only in a **per-user, local folder that is never synced**: `locks/<sha256>.lock`, next to the
 `instances` folder described below, where `<sha256>` is the hex SHA-256 of the UTF-8 string
-`<real path of the vault's folder>/<vault file name>.lock`. Nothing is created next to the vault:
+`<real path of the vault's folder>/<vault file name>.lock`, the file name as the folder lists it: where the
+file system ignores case, `--vault Work.db` and the vault `work` are one file and one lock. Nothing is created next to the vault:
 the vault folder gets no lock or instance file of any kind, and files that older versions left
 there are neither read nor deleted. The local folder is created owner-only. If it cannot be used,
 taking the lock fails closed ("Could not lock the vault: …"): the vault is not opened without
