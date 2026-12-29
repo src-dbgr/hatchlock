@@ -1541,6 +1541,21 @@ class WebServerTest {
         assertEquals(200, sendWithToken("GET", "/api/state").get(5, TimeUnit.SECONDS).statusCode(), "the places are free again");
     }
 
+    /** Second starts during a long operation are answered at once too, so they take no worker thread away. */
+    @Test
+    void aLongOperationNeverBlocksASecondStart(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        app.hatchlock.vault.SwitchableVault vaults = startRealVault(dir, null);
+        synchronized (vaults) { // as a long operation holds the vaults
+            for (int i = 0; i < WebServer.THREADS + 1; i++) {
+                HttpResponse<String> answer = client.sendAsync(HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + server.port() + "/api/instance")).header("X-Spm-Nonce", "n".repeat(43))
+                        .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString())
+                        .get(3, TimeUnit.SECONDS);
+                assertEquals("vault", json(answer).path("vault").asText());
+            }
+        }
+    }
+
     private CompletableFuture<HttpResponse<String>> sendWithToken(String method, String path) {
         return client.sendAsync(HttpRequest.newBuilder(URI.create(base + path)).header("Authorization", "Bearer " + token)
                 .method(method, HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());

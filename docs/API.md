@@ -25,7 +25,7 @@ It serves the frontend (static files) and this JSON API under `/api`.
     but `200`, `429` and `503`, sends nothing: the tab forgets the token, shows
     "Hatchlock has stopped" and after a few seconds leaves for `about:blank`
     with `location.replace`. After a `429` it asks three more times within two
-    seconds, then says that nothing was sent; a `503` counts as below; no
+    seconds, then says that nothing was done; a `503` counts as below; no
     proof within 10 seconds counts as no answer,
   - after a request that got no answer at all, asks for one more
     proof after five seconds; if that gets no answer either,
@@ -188,7 +188,7 @@ reason it does not know.
 | 422 | an attachment is damaged (`ATTACHMENT_DAMAGED`): nothing of it was sent; the rest of the vault is usable |
 | 415 | wrong `Content-Type` |
 | 423 | vault is locked; or, with the reason `RECOVERING`, in the restricted recover flow, which refuses everything else |
-| 429 | too many requests without a valid token (no body, see "Requests without a valid token") |
+| 429 | too many requests without a valid token, or too many with it waiting for a long operation (no body, nothing was done; see "Requests without a valid token") |
 | 500 | vault data failed its integrity check, the database cannot be accessed, or an internal error (no details are returned) |
 | 503 | server is shutting down (memory budget exhausted: the vault is locked and no operation starts); the user must restart the app |
 
