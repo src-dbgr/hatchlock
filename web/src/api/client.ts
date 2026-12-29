@@ -216,6 +216,13 @@ export const PROOF_REUSE_MS = 1000;
 export const PROOF_BUSY_RETRIES_MS: readonly number[] = [250, 500, 1000];
 /** A proof that has not arrived after this many seconds awake counts as no answer. */
 export const PROOF_TIMEOUT_SECONDS = 10;
+/**
+ * A lock that has not been answered after this many seconds awake counts as no answer, so that it is asked for
+ * again. Behind a long operation the server itself closes the connection after about 10 seconds; this limit is for
+ * an app that cannot do that either, for example a suspended one. It counts ticks, which browsers slow down in a
+ * hidden tab, so there it can take much longer.
+ */
+export const LOCK_TIMEOUT_SECONDS = 60;
 
 let sessionToken: string | null = null;
 /**
@@ -257,16 +264,30 @@ const unverified = (): ApiError => notSent(UNVERIFIED_STATUS);
 const superseded = (): ApiError => (sessionToken === null ? unverified() : notSent(0));
 
 /**
- * One request for a page proof: the status and, of a 200, the `proof`; null if no answer came. Whoever
- * answers is not proven yet, so nothing else of the answer is read. The time limit counts ticks of a
- * timer, which stand still while the computer sleeps, so a tab that wakes up does not find it over.
+ * Aborts `signal` after `limit` seconds, or when `end` is called. The limit counts ticks of a timer, which
+ * stand still while the computer sleeps, so a tab that wakes up does not find it over.
  */
-async function requestProof(nonce: string): Promise<{ status: number; proof: unknown } | null> {
+function timeLimit(limit: number): { signal: AbortSignal; end: () => void } {
   const abort = new AbortController();
   let seconds = 0;
   const timer = setInterval(() => {
-    if (++seconds >= PROOF_TIMEOUT_SECONDS) abort.abort();
+    if (++seconds >= limit) abort.abort();
   }, 1000);
+  return {
+    signal: abort.signal,
+    end: () => {
+      clearInterval(timer);
+      abort.abort();
+    },
+  };
+}
+
+/**
+ * One request for a page proof: the status and, of a 200, the `proof`; null if no answer came within
+ * PROOF_TIMEOUT_SECONDS. Whoever answers is not proven yet, so nothing else of the answer is read.
+ */
+async function requestProof(nonce: string): Promise<{ status: number; proof: unknown } | null> {
+  const limit = timeLimit(PROOF_TIMEOUT_SECONDS);
   let text: string;
   try {
     const res = await fetch(PROOF_PATH, {
@@ -276,15 +297,14 @@ async function requestProof(nonce: string): Promise<{ status: number; proof: unk
       credentials: "same-origin",
       redirect: "error",
       referrerPolicy: "no-referrer",
-      signal: abort.signal,
+      signal: limit.signal,
     });
     if (res.status !== 200) return { status: res.status, proof: null };
     text = await res.text();
   } catch {
     return null;
   } finally {
-    clearInterval(timer);
-    abort.abort(); // a body that was not read
+    limit.end(); // also a body that was not read
   }
   try {
     const body: unknown = JSON.parse(text);
@@ -341,7 +361,8 @@ type Body =
 /**
  * The single place that talks to the server. Nothing is sent without a session token, and nothing
  * before the server has proved that it knows it (proveInstance). `wanted` is asked once more after the
- * proof, right before sending: false if the request is out of date by then.
+ * proof, right before sending: false if the request is out of date by then. `signal` gives up waiting for
+ * the answer, which then counts as none ("network").
  */
 async function request(
   method: string,
@@ -349,6 +370,7 @@ async function request(
   body: Body = { kind: "none" },
   extra: Record<string, string> = {},
   wanted: () => boolean = () => true,
+  signal: AbortSignal | null = null,
 ): Promise<Response> {
   const token = sessionToken;
   if (token === null) throw unverified();
@@ -375,6 +397,7 @@ async function request(
       credentials: "same-origin",
       redirect: "error",
       referrerPolicy: "no-referrer",
+      signal,
     });
   } catch {
     verifiedAt = null; // no answer: the next request asks for a proof again
@@ -662,9 +685,17 @@ export const api = {
     await request("POST", "/api/vaults", { kind: "json", value: { name } });
   },
 
-  /** Locks the vault; not sent if `wanted` says after the server's proof that it is out of date. */
+  /**
+   * Locks the vault; not sent if `wanted` says after the server's proof that it is out of date. Without an
+   * answer it fails after LOCK_TIMEOUT_SECONDS.
+   */
   lock: async (wanted?: () => boolean): Promise<void> => {
-    await request("POST", "/api/lock", { kind: "none" }, {}, wanted);
+    const limit = timeLimit(LOCK_TIMEOUT_SECONDS);
+    try {
+      await request("POST", "/api/lock", { kind: "none" }, {}, wanted, limit.signal);
+    } finally {
+      limit.end();
+    }
   },
 
   quit: async (): Promise<void> => {

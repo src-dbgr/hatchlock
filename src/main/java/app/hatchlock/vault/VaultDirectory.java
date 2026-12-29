@@ -474,7 +474,10 @@ public final class VaultDirectory {
      * @throws UnfinishedTransactionException if there is one
      */
     private void requireNoHotJournal(String name) {
-        Path vaultFile = fileOf(name);
+        requireNoHotJournal(fileOf(name), name);
+    }
+
+    private static void requireNoHotJournal(Path vaultFile, String name) {
         if (isHotJournal(vaultFile.resolveSibling(vaultFile.getFileName() + "-journal"))) {
             throw new UnfinishedTransactionException(name);
         }
@@ -630,6 +633,61 @@ public final class VaultDirectory {
     }
 
     /**
+     * Moves a conflict copy ({@link #conflictCopies}) into {@code .trash/} like {@link #moveToTrash}, but only while
+     * no instance has it open and without an unfinished transaction, as {@link #delete} does for a vault: its lock is
+     * held while the file moves. Where the file system ignores case, a name like {@code Work.db} is listed as a copy
+     * but is the vault {@code work}; then that vault's lock is needed as well.
+     *
+     * @return the file in the trash
+     * @throws IllegalArgumentException       if the file does not exist
+     * @throws VaultInUseException            if an instance has the file open, under either name
+     * @throws UnfinishedTransactionException if there is a hot journal next to it
+     */
+    public Path trashConflictCopy(Path copy) {
+        Path source = copy.toAbsolutePath().normalize();
+        if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("There is no file " + source);
+        }
+        String vault = vaultOfSameFile(source);
+        try (VaultLock copyLock = VaultLock.acquire(source);
+             VaultLock vaultLock = vault == null ? null : VaultLock.acquire(fileOf(vault))) {
+            requireNoHotJournal(source, stemOf(source));
+            if (vault != null) {
+                requireNoHotJournal(vault);
+            }
+            return moveToTrash(source);
+        }
+    }
+
+    /**
+     * The vault that a file of this folder is under another name, or null: one that is the same file (a link), or the
+     * one its name in lower case opens although the folder lists none of that name (the file system ignores case).
+     */
+    private String vaultOfSameFile(Path file) {
+        String name = stemOf(file).toLowerCase(java.util.Locale.ROOT);
+        if (!directory.equals(file.getParent())) {
+            return null;
+        }
+        List<String> names = names();
+        try {
+            for (String vault : names) {
+                if (Files.isSameFile(file, fileOf(vault))) {
+                    return vault;
+                }
+            }
+            return NAME.matcher(name).matches() && !names.contains(name) && exists(name) ? name : null;
+        } catch (IOException e) {
+            throw new VaultStorageException("Cannot read " + file + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** The file name without {@code .db}, in any case: Windows lists {@code Work.DB} as well. */
+    static String stemOf(Path file) {
+        String fileName = file.getFileName().toString();
+        return fileName.toLowerCase(java.util.Locale.ROOT).endsWith(SUFFIX) ? fileName.substring(0, fileName.length() - SUFFIX.length()) : fileName;
+    }
+
+    /**
      * Moves a copy of a vault (a backup) into {@code .trash/}
      * of this folder, e.g. after the master passphrase was changed: a copy opens with the master
      * of its time. Nothing is deleted; a name that exists in the trash gets a counter.
@@ -645,8 +703,7 @@ public final class VaultDirectory {
         try {
             Path trash = trashFolder();
             createPrivateDirectory(trash);
-            String fileName = source.getFileName().toString();
-            String stem = fileName.endsWith(SUFFIX) ? fileName.substring(0, fileName.length() - SUFFIX.length()) : fileName;
+            String stem = stemOf(source);
             for (int attempt = 1; ; attempt++) {
                 // a counter the copy patterns allow (<stem>-<k>.db): the moved file stays a copy by its name too
                 Path target = trash.resolve(stem + (attempt == 1 ? "" : "-" + attempt) + SUFFIX);

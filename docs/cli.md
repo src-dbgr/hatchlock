@@ -192,9 +192,9 @@ Hatchlock reports that this folder "is not private", one of its folders is a
 symbolic link (for example into a synced dotfiles folder), belongs to another
 user, or others may write to it; the browser app does not start until that is
 fixed, the `hatch` commands work. "A newer Hatchlock is running" means that a newer version has the vault
-folder open: update this one, or quit the running one. On Windows the browser app does not start while the Java
-option `sun.net.useExclusiveBind` is set to `false` (for example in `_JAVA_OPTIONS`): it lets another program
-listen on the app's address as well. Remove the option and start again.
+folder open: update this one, or quit the running one. The installed app and its
+`hatch` do not start while `_JAVA_OPTIONS` sets the Java option `sun.net.useExclusiveBind` to anything but `true`: on
+Windows that lets another program listen on the app's address as well. Remove the option and start again.
 
 The browser app runs at `http://localhost:<port>` and holds that port on both `127.0.0.1` and `::1`. When it
 cannot start safely (no port free on both, the Java option `java.net.preferIPv4Stack=true`, a Linux loopback
