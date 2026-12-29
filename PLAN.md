@@ -1,3 +1,4 @@
+Approved: 2026-12-29 (reviewer)
 # Plan: what this computer remembers of folder sync
 
 ## Task
