@@ -252,7 +252,7 @@ class RestoreAndConflictCopiesTest {
         }
         try (VaultLock open = VaultLock.acquire(vault)) {
             assertThrows(VaultInUseException.class, () -> directory.trashConflictCopy(copy));
-            assertFalse(VaultLock.isHeld(copy), "the copy's own lock is released again");
+            assertTrue(VaultLock.isHeld(copy), "one lock for both spellings");
         }
         Path journal = Files.writeString(dir.resolve("work.db-journal"), "hot");
         assertThrows(UnfinishedTransactionException.class, () -> directory.trashConflictCopy(copy));
