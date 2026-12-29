@@ -111,7 +111,11 @@ class VaultLockTest {
     void changingTheCaseOfTheNameDoesNotFreeTheLock() throws Exception {
         Path file = Files.createFile(dir.resolve("vault.db"));
         try (VaultLock lock = VaultLock.acquire(file)) {
-            Files.move(file, dir.resolve("Vault.db"));
+            // atomic: a plain move does nothing if both names already are the same file
+            Files.move(file, dir.resolve("Vault.db"), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            try (var files = Files.list(dir)) {
+                assertEquals(List.of("Vault.db"), files.map(f -> f.getFileName().toString()).toList(), "renamed");
+            }
             assertThrows(VaultInUseException.class, () -> VaultLock.acquire(file));
             if (Files.exists(file)) { // the file system ignores case
                 assertThrows(VaultInUseException.class, () -> VaultLock.acquire(dir.resolve("Vault.db")));
