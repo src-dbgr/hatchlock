@@ -674,16 +674,19 @@ describe("page proof before the token or a secret", () => {
     vi.useFakeTimers();
     try {
       const signals: (AbortSignal | null | undefined)[] = [];
+      let gaveUpAt = 0;
       stubFetch((_url, init) => {
         signals.push(init.signal);
+        init.signal?.addEventListener("abort", () => (gaveUpAt = Date.now()));
         return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
       });
       let outcome: unknown = null;
+      const start = Date.now();
       void api.lock().catch((e: unknown) => (outcome = e));
-      await vi.advanceTimersByTimeAsync((LOCK_TIMEOUT_SECONDS - 1) * 1000);
-      expect(signals).toHaveLength(1);
+      await vi.waitFor(() => expect(signals).toHaveLength(1)); // the page proof takes real time, more under load
       expect(outcome).toBeNull();
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(LOCK_TIMEOUT_SECONDS * 1000);
+      expect(gaveUpAt - start).toBe(LOCK_TIMEOUT_SECONDS * 1000);
       expect(outcome).toMatchObject({ kind: "network", sent: true });
       expect(vi.getTimerCount()).toBe(0);
       void api.listEntries().catch(() => undefined); // a slow answer to anything else is waited for
