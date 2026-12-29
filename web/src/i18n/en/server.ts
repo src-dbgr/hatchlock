@@ -270,6 +270,7 @@ export const server = {
   "server.BREACH_FILE_INVALID.notAFile": "{file} is not a file.",
   "server.BREACH_FILE_INVALID.ntlm": "{file} is the NTLM version of Pwned Passwords; download the SHA-1 version.",
   "server.BREACH_FILE_INVALID.format": "{file} is not a Pwned Passwords file (SHA-1, ordered by hash).",
+  "server.BREACH_FILE_INVALID.incomplete": "{file} is incomplete: a part of the hashes is missing. Download it again.",
   "server.BREACH_FILE_INVALID.path": "“{file}” is not a valid path.",
   "server.BREACH_FILE_INVALID.unreadable": "The Pwned Passwords file {file} cannot be read.",
 

@@ -1938,7 +1938,11 @@ is asked for and never stored:
   (SHA-1, ordered by hash; `hatch health --breached <file>`, `POST /api/health`) every password is
   also looked up by its SHA-1 (`health/BreachList`): a binary search over byte positions in the file,
   two small reads per step (about thirty steps for the full list), so memory stays the same for any file
-  size and nothing is loaded. The SHA-1 and its hex are as sensitive as the password and are wiped
+  size and nothing is loaded. When the file is opened, 64 lines spread over it must ascend (the version
+  ordered by count is refused), and the first and the last hash must lie near the ends of the range of all
+  hashes, as evenly spread values do: a gap of 50 average distances means that a part is missing, as after
+  an interrupted download, and the file is refused instead of counting the missing passwords as not leaked.
+  A gap in the middle is not found. The SHA-1 and its hex are as sensitive as the password and are wiped
   before the lookup returns. The absolute path of the file last used (never anything about a password)
   is remembered in `settings/breach-file` beside `instances` and `locks`, by the rules of 9.4
   (`web/BreachFileStore`), because the browser's storage belongs to the app's address and the port changes
