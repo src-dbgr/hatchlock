@@ -445,8 +445,9 @@ garbage collector.** What remains is listed at the end of this section.
     `sun.net.useExclusiveBind` exactly `true`, as pinned (on Windows another value
     could let another process bind the app's loopback address and port as well). If anything is
     weaker it refuses to start (exit code 1), naming the settings and the
-    variables that are set, never their values; it does not relaunch again,
-    which would end the same way. If the options cannot be read at all, that
+    variables that are set and apply (`JvmOptions.appliedVariables`: not
+    `JDK_JAVA_OPTIONS` in a packaged app, below), never their values; it does
+    not relaunch again, which would end the same way. If the options cannot be read at all, that
     counts as weaker. This list of code-loading options is a denylist: it
     covers the ways known to us, not every option a future JDK may add.
     Running the jar directly needs a HotSpot JDK with `jdk.management`
@@ -470,9 +471,9 @@ garbage collector.** What remains is listed at the end of this section.
     `open`, `rundll32 url.dll,FileProtocolHandler` or `xdg-open` with the
     file's path as the one argument, deleted once the browser has read it).
     The page has no script and a Content Security Policy of
-    `default-src 'none'`; it names the weakened settings and the variables
-    that are set (from the fixed lists of `JvmOptions`, reduced to plain
-    characters and escaped), never a value, and says where desktop apps get
+    `default-src 'none'`; it names the weakened settings and the same
+    variables as the line on standard error (from the fixed lists of
+    `JvmOptions`, reduced to plain characters and escaped), never a value, and says where desktop apps get
     such variables on that system (`launchctl setenv` on macOS, the user and
     system environment variables on Windows, `~/.profile`, `environment.d`
     or `/etc/environment` on Linux). The weakened process does nothing else:

@@ -165,7 +165,7 @@ public final class Main {
             try {
                 if (showsRefusalPage(arguments, System.getProperty("jpackage.app-path"))) {
                     // started from the desktop, where nobody sees standard error: say it in the browser (names only)
-                    WeakenedJvmPage.show(HardenedJvm.weakenings(), JvmOptions.setVariables(System.getenv()));
+                    WeakenedJvmPage.show(HardenedJvm.weakenings(), JvmOptions.appliedVariables(System.getenv()));
                 }
             } catch (RuntimeException e) {
                 // the page is only a help (an invalid java.io.tmpdir, say); the reason is on standard error
