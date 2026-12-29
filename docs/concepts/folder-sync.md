@@ -214,6 +214,8 @@ never mistakes one for a vault or for a conflict copy of one.
 * **The `sync/` files follow the vault.** `<sha256>` is derived from the vault's path (3.1).
   `hatch vaults move`, a rename of the vault and *Restore* under the same name move or re-key the
   configuration, high-water file and sync index together with the vault in the same operation;
+  until all is moved, a high-water file that agrees with nothing stands under the new name, so a crash in between
+  costs the id and never brings an old configuration back;
   a vault moved by other means (Finder) finds no high-water file at its new path and takes a new
   device id (the safe side).
 * **Restore and copy detection (automatic, local).** If the high-water file is **missing**, names

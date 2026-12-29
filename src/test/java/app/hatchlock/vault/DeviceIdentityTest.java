@@ -434,6 +434,74 @@ class DeviceIdentityTest {
     }
 
     @Test
+    void bothFilesFollowARenamedVault() throws Exception {
+        DeviceIdentity me = syncing();
+        Path to = config.resolveSibling("renamed.json");
+        Path toHigh = config.resolveSibling("renamed.hw");
+        Files.writeString(to, "of an earlier vault");
+        Files.writeString(toHigh, "of an earlier vault");
+
+        DeviceIdentity.follow(config, to);
+        assertFalse(Files.exists(config));
+        assertFalse(Files.exists(highFile));
+        DeviceIdentity after = DeviceIdentity.of(to, vault(me.device()), live(), random);
+        assertEquals(me.device(), after.device());
+        assertEquals(sequence + 1, after.nextSequence(live()));
+        assertEquals("/home/me/Dropbox", after.record().folder().folder());
+    }
+
+    @Test
+    void aVaultWithoutLocalFilesTakesNoneOver() throws Exception {
+        syncing();
+        DeviceIdentity.follow(config.resolveSibling("other.json"), config);
+        assertFalse(Files.exists(config));
+        assertFalse(Files.exists(highFile));
+        DeviceIdentity.follow(dir.resolve("missing").resolve("a.json"), dir.resolve("missing").resolve("b.json"));
+    }
+
+    @Test
+    void aMoveThatStopsBeforeTheHighWaterFileGivesANewIdAndKeepsTheFolder() throws Exception {
+        String device = syncing().device();
+        Path to = config.resolveSibling("renamed.json");
+        Files.delete(highFile);
+        Files.createDirectory(highFile); // replaces no file
+        DeviceIdentity.follow(config, to);
+        assertTrue(Files.exists(to));
+        DeviceIdentity after = DeviceIdentity.of(to, vault(device), live(), random);
+        assertNotEquals(device, after.device());
+        assertEquals("/home/me/Dropbox", after.record().folder().folder());
+        assertTrue(after.record().folder().retire().contains(device));
+    }
+
+    @Test
+    void aMoveThatStopsNeverMakesAnOldConfigurationValid() throws Exception {
+        // the configuration from before the setup came back; only the high-water file shows that it is old
+        DeviceIdentity before = unlock("00000000");
+        edit(before);
+        String old = Files.readString(config);
+        before.syncThrough("/home/me/Dropbox", "vault", vault(before.device()), live(), random);
+        Files.writeString(config, old);
+        String high = Files.readString(highFile);
+        Path to = config.resolveSibling("renamed.json");
+        Path toHigh = config.resolveSibling("renamed.hw");
+
+        // under the old name, and the high-water file cannot be moved
+        Files.delete(highFile);
+        Files.createDirectory(highFile);
+        DeviceIdentity.follow(config, to);
+        assertEquals(old, Files.readString(to));
+        assertNotEquals(before.device(), DeviceIdentity.of(to, vault(before.device()), live(), random).device());
+
+        // left under the new name, and nothing can replace the configuration there
+        Files.writeString(to, old);
+        Files.writeString(toHigh, high);
+        Files.createDirectory(config);
+        DeviceIdentity.follow(config, to);
+        assertEquals(old, Files.readString(to));
+        assertNotEquals(before.device(), DeviceIdentity.of(to, vault(before.device()), live(), random).device());
+    }
+
+    @Test
     void theFilesArePrivate() throws Exception {
         syncing();
         if (Files.getFileStore(dir).supportsFileAttributeView("posix")) {

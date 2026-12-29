@@ -320,6 +320,35 @@ class MergeCopyTest {
     }
 
     @Test
+    void aRenamedVaultKeepsItsDeviceId() throws Exception {
+        Path file = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        assertTrue(deviceAfterAnEdit(file, "1") != null);
+        Path old = configOf(file);
+        VaultDirectory vaults = new VaultDirectory(dir);
+
+        vaults.rename("vault", "private");
+        Path renamed = dir.resolve("private.db");
+        assertFalse(Files.exists(old), "nothing stays under the old name");
+        assertEquals(null, deviceAfterAnEdit(renamed, "2"));
+
+        try (SwitchableVault open = new SwitchableVault(vaults, "private", new FastTestKdf(), RANDOM)) {
+            open.rename("private", "vault"); // the open vault, and back to a name it had
+        }
+        assertFalse(Files.exists(configOf(renamed)));
+        assertEquals(null, deviceAfterAnEdit(file, "3"));
+    }
+
+    @Test
+    void aRenameThatFailsLeavesTheLocalFiles() throws Exception {
+        Path file = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        assertTrue(deviceAfterAnEdit(file, "1") != null);
+        Files.writeString(dir.resolve("vault.db-journal"), "x".repeat(600));
+        assertThrows(RuntimeException.class, () -> new VaultDirectory(dir).rename("vault", "private"));
+        Files.delete(dir.resolve("vault.db-journal"));
+        assertEquals(null, deviceAfterAnEdit(file, "2"));
+    }
+
+    @Test
     void aDamagedOrMissingLocalFileGivesANewDeviceIdAndNamesNoEntry() throws Exception {
         Path file = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
         assertTrue(deviceAfterAnEdit(file, "1") != null);

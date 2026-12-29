@@ -176,8 +176,8 @@ public final class VaultDirectory {
 
     /**
      * Renames a vault while the caller holds both locks (the one of {@code to} from
-     * {@link #lockNewName}); the caller still closes both locks. On failure nothing has
-     * changed.
+     * {@link #lockNewName}); the caller still closes both locks. The local sync files go with it
+     * ({@link DeviceIdentity#follow}; an error there is no failure). On failure nothing has changed.
      */
     void renameLocked(String from, String to, VaultLock fromLock, VaultLock toLock) {
         requireValidName(from);
@@ -200,6 +200,7 @@ public final class VaultDirectory {
         } catch (IOException e) {
             throw new VaultStorageException("Cannot rename the vault " + from + " to " + to + ": " + e.getMessage(), e);
         }
+        DeviceIdentity.follow(fromLock.syncConfig(), toLock.syncConfig());
     }
 
     /**
