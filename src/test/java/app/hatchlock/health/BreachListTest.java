@@ -113,7 +113,7 @@ public class BreachListTest {
                 assertEquals("incomplete", problem(file), "the first " + part);
             }
             Files.write(file, Arrays.copyOf(Arrays.copyOf(whole, whole.length / 2), whole.length)); // room reserved, not filled
-            assertNotNull(problem(file));
+            assertEquals("incomplete", problem(file));
             String text = new String(whole, StandardCharsets.US_ASCII);
             Files.writeString(file, text.substring(text.indexOf("\n1") + 1));
             assertEquals("incomplete", problem(file), "the beginning is missing");

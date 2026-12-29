@@ -1940,9 +1940,9 @@ is asked for and never stored:
   two small reads per step (about thirty steps for the full list), so memory stays the same for any file
   size and nothing is loaded. When the file is opened, 64 lines spread over it must ascend (the version
   ordered by count is refused), and the first and the last hash must lie near the ends of the range of all
-  hashes, as evenly spread values do: a gap of 50 average distances means that a part is missing, as after
+  hashes, as evenly spread values do: a gap of at least 50 average distances means that a part is missing, as after
   an interrupted download, and the file is refused instead of counting the missing passwords as not leaked.
-  A gap in the middle is not found. The SHA-1 and its hex are as sensitive as the password and are wiped
+  A gap in the middle is not found, nor anything in a file of at most 3150 bytes (some 70 lines). The SHA-1 and its hex are as sensitive as the password and are wiped
   before the lookup returns. The absolute path of the file last used (never anything about a password)
   is remembered in `settings/breach-file` beside `instances` and `locks`, by the rules of 9.4
   (`web/BreachFileStore`), because the browser's storage belongs to the app's address and the port changes
