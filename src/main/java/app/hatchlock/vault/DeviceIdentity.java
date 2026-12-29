@@ -306,9 +306,9 @@ final class DeviceIdentity {
      * The files of a vault that was renamed go with it, while the caller holds the locks of both names; files that an
      * earlier vault left under the new name go away. A high-water file may be what shows that the configuration beside
      * it is an old one, so there is never a moment without one: a file that agrees with nothing stands under the new
-     * name until all is moved: wherever this stops from then on, the next unlock takes a new id. Before that, it finds
-     * the files of the new name as they were and compares them with the vault as always. An error costs no more than
-     * the id, so none is reported, whatever it is: the vault has its new name already, and the caller must learn that.
+     * name until all is moved. Wherever this stops from then on, the next unlock takes a new id. Before that, it finds
+     * the files of the new name as they were and compares them with the vault as always. An error costs the id, and the
+     * folder's settings if the configuration could not be moved, but never data, so none is reported, whatever it is: the vault has its new name already, and the caller must learn that.
      *
      * @param from the configuration under the old name
      * @param to   the configuration under the new name

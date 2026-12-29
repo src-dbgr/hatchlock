@@ -210,6 +210,34 @@ public final class LocalMerge {
     }
 
     /**
+     * The state record with the publisher block of this device's next snapshot (docs/sync-1.md 8.1, concept 4.2). What
+     * was seen of the others stays within an epoch and is forgotten in the next.
+     *
+     * @throws IllegalStateException if the vault cannot be published as it is: no valid {@code sync}, a re-key that no
+     *                               merge has recorded yet, this device removed, or no room in the record
+     */
+    public static Obj published(Obj state, String epoch, String device, long sequence, String now) {
+        if (!SyncState.valid(state)) {
+            throw new IllegalStateException("The vault has no valid sync state");
+        }
+        SyncState s = SyncState.of(state);
+        if (!s.chain().getLast().equals(epoch)) {
+            throw new IllegalStateException("The epoch of the vault is not recorded yet");
+        }
+        if (s.devices().containsKey(device) && s.devices().get(device).has("removed")) {
+            throw new IllegalStateException("This device was removed from sync");
+        }
+        TreeMap<String, SyncState.Seen> seen = s.pub().epoch().equals(epoch) ? s.pub().seen() : new TreeMap<>();
+        Obj next = withSyncState(state, s.with(s.chain(), s.since(), s.devices(), s.slots(), s.removedSlots(), s.lww(),
+                s.merge(), s.forgot(), new SyncState.Pub(device, epoch, sequence, now, seen)));
+        if (next.get("sync").canonical().length > SyncMerge.MAX_SYNC_STATE
+                || next.canonical().length > SyncMerge.RECORD_LIMIT) {
+            throw new IllegalStateException("The state record has no room for the publisher block");
+        }
+        return next;
+    }
+
+    /**
      * The device a copy's stale versions are counted to: derived from the copy's identity, never this
      * device's (its versions would then be excluded as {@code own-id}).
      */
