@@ -42,7 +42,8 @@ final class SyncFolderCheck {
      */
     static void requireOutside(Path folder, Path file) throws IOException {
         Path name = file.toAbsolutePath();
-        for (Path start : new Path[] {name.getParent().toRealPath(), name.toRealPath()}) {
+        Path above = name.getParent(); // null for a drive or a share, which is no link
+        for (Path start : new Path[] {name.toRealPath(), above == null ? null : above.toRealPath()}) {
             for (Path p = start; p != null; p = p.getParent()) {
                 if (Files.isSameFile(p, folder)) {
                     throw new SyncSetupException(Problem.VAULT_IN_FOLDER, "The vault or its local sync files and "

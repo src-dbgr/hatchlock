@@ -170,6 +170,12 @@ class SyncSetupTest {
         assertEquals(Problem.VAULT_IN_FOLDER, refused.problem());
     }
 
+    /** A whole drive or network share can be the sync folder. */
+    @Test
+    void aFolderWithoutAParentLiesInNoOther() throws Exception {
+        SyncFolderCheck.requireOutside(config.getParent(), dir.toRealPath().getRoot());
+    }
+
     private static void link(Path link, Path target) throws Exception {
         try {
             Files.createSymbolicLink(link, target);
@@ -286,10 +292,17 @@ class SyncSetupTest {
         try (SqliteVault vault = open(file)) {
             vault.setUpSync(cloud, "one", "Mac");
             String old = device(vault);
+            snapshot(vault);
+            edit(vault, "after the snapshot");
             vault.setUpSync(cloud, "two", "Mac mini");
             assertTrue(removed(vault, old));
             assertEquals("Mac mini", label(vault, device(vault)));
             assertEquals(1, snapshot(vault).sequence());
+            String unpublished = device(vault);
+            vault.setUpSync(cloud, "three", "Mac mini");
+            assertTrue(removed(vault, unpublished));
+            vault.setUpSync(cloud, "four", "Mac mini");
+            assertEquals(4, devices(vault).keys().size());
         }
     }
 
