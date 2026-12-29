@@ -15,8 +15,8 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 
 /**
  * The snapshot envelope {@code hlsync2} (docs/sync-1.md, section 14) over byte arrays: encoding,
- * the header and {@code unlock} grammar, and the tag. No file access; the engine streams the same
- * checks over a file.
+ * the header and {@code unlock} grammar, and the tag. No file access: {@link ExchangeFolder}
+ * streams the same checks over a file, with the header from {@link #parse(byte[], long)}.
  */
 public final class Envelope {
 
@@ -26,6 +26,8 @@ public final class Envelope {
     static final int TAG = 64;
     public static final int MAX_UNLOCK = 32 * 1024;
     public static final long MAX_PAYLOAD = 128L * 1024 * 1024;
+    /** The longest header: a file is never longer than this, the tag and {@link #MAX_PAYLOAD}. */
+    static final int MAX_HEADER = FIXED + MAX_UNLOCK + 8;
     static final int WRAPPED = 161;
     static final long MAX_SEQ = Json.MAX_INTEGER;
     private static final HexFormat HEX = HexFormat.of();
@@ -126,11 +128,16 @@ public final class Envelope {
     }
 
     static byte[] tag(byte[] snapshotKey, byte[] header, byte[] payload) {
-        try (Hmac hmac = new Hmac(new SHA512Digest(), snapshotKey)) {
+        try (Hmac hmac = tagger(snapshotKey)) {
             hmac.update(header);
             hmac.update(payload);
             return hmac.doFinal();
         }
+    }
+
+    /** The MAC of the tag, for a caller that streams {@code header || payload} into it. */
+    static Hmac tagger(byte[] snapshotKey) {
+        return new Hmac(new SHA512Digest(), snapshotKey);
     }
 
     /**
@@ -139,35 +146,54 @@ public final class Envelope {
      * and {@code epoch}.
      */
     public static Header parse(byte[] file) throws Refused {
-        if (file.length < FIXED) {
+        return parse(file, file.length);
+    }
+
+    /**
+     * The length of a file's header (steps 1 to 4), from its first {@link #FIXED} bytes: what has to be read, and
+     * no more, before {@link #parse(byte[], long)}.
+     *
+     * @param start    the start of the file, at least {@code min(FIXED, fileSize)} bytes
+     * @param fileSize the size of the whole file
+     */
+    static int headerLength(byte[] start, long fileSize) throws Refused {
+        if (fileSize < FIXED) {
             throw new Refused("truncated");
         }
-        ByteBuffer b = ByteBuffer.wrap(file);
-        byte[] magic = new byte[8];
-        b.get(magic);
-        if (!Arrays.equals(magic, MAGIC)) {
+        if (!Arrays.equals(start, 0, MAGIC.length, MAGIC, 0, MAGIC.length)) {
             throw new Refused("magic");
         }
+        ByteBuffer b = ByteBuffer.wrap(start);
+        long seq = b.getLong(8 + 8 + 4);
+        if (seq < 1 || seq > MAX_SEQ) {
+            throw new Refused("seq");
+        }
+        long unlockLength = b.getInt(FIXED - 4) & 0xffffffffL;
+        if (unlockLength > MAX_UNLOCK || FIXED + unlockLength + 8 + TAG > fileSize) {
+            throw new Refused("unlock-length");
+        }
+        return FIXED + (int) unlockLength + 8;
+    }
+
+    /**
+     * {@link #parse(byte[])} for a file that is not in memory.
+     *
+     * @param start    the start of the file, at least its {@link #headerLength} bytes (what follows is not looked at)
+     * @param fileSize the size of the whole file
+     */
+    static Header parse(byte[] start, long fileSize) throws Refused {
+        int headerLength = headerLength(start, fileSize);
+        ByteBuffer b = ByteBuffer.wrap(start, MAGIC.length, headerLength - MAGIC.length);
         byte[] epoch = new byte[8];
         b.get(epoch);
         byte[] dev = new byte[4];
         b.get(dev);
         long seq = b.getLong();
-        if (seq < 1 || seq > MAX_SEQ) {
-            throw new Refused("seq");
-        }
         byte[] ident = new byte[32];
         b.get(ident);
-        long unlockLength = b.getInt() & 0xffffffffL;
-        if (unlockLength > MAX_UNLOCK || FIXED + unlockLength + 8 + TAG > file.length) {
-            throw new Refused("unlock-length");
-        }
-        byte[] block = Arrays.copyOfRange(file, FIXED, FIXED + (int) unlockLength);
-        Unlock unlock = parseUnlock(block);
-        b.position(FIXED + (int) unlockLength);
-        long payloadLength = b.getLong();
-        int headerLength = FIXED + (int) unlockLength + 8;
-        if (payloadLength != file.length - headerLength - TAG || payloadLength > MAX_PAYLOAD) {
+        Unlock unlock = parseUnlock(Arrays.copyOfRange(start, FIXED, headerLength - 8));
+        long payloadLength = b.getLong(headerLength - 8);
+        if (payloadLength != fileSize - headerLength - TAG || payloadLength > MAX_PAYLOAD) {
             throw new Refused("payload-length");
         }
         if (!Arrays.equals(epoch, Arrays.copyOf(SyncHashes.sha256(unlock.tokenSalt()), 8))) {
