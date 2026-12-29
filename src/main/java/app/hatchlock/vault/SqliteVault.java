@@ -4665,10 +4665,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             throw new VaultStorageException("Cannot read " + from + ": " + e.getMessage(), e);
         }
         VaultDirectory.requireReadableSource(from, "merge it");
+        String sha256;
         try {
             if (Files.size(from) > MAX_MERGE_FILE) {
                 throw mergeRefused("too-large", null);
             }
+            sha256 = VaultDirectory.sha256(from); // before the copy: a file replaced from here on is another file
         } catch (java.io.IOException e) {
             throw new VaultStorageException("Cannot read " + from + ": " + e.getMessage(), e);
         }
@@ -4684,7 +4686,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 }
                 throw mergeRefused("damaged", e);
             }
-            return mergeFrom(copy);
+            return mergeFrom(copy, sha256);
         } finally {
             deleteQuietly(temporary);
             deleteQuietly(temporary.resolveSibling(temporary.getFileName() + "-journal"));
@@ -4838,7 +4840,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /** A copy above the size of the largest snapshot (docs/sync-1.md 15) is not read. */
-    private static final long MAX_MERGE_FILE = 134_217_728;
+    static final long MAX_MERGE_FILE = 134_217_728;
 
     /**
      * What a merge that changes nothing allocates besides attachments, at most (Epsilon never frees it; measured by
@@ -4887,7 +4889,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new RefusedException(Code.MERGE_REFUSED, message, Map.of("problem", reason), cause);
     }
 
-    private MergeOutcome mergeFrom(VaultRepository copy) {
+    private MergeOutcome mergeFrom(VaultRepository copy, String sha256) {
         Metadata copyMeta;
         try {
             copyMeta = copy.loadMetadata().orElseThrow(() -> new IllegalArgumentException("The file is not a vault"));
@@ -4956,7 +4958,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 String reason = result.excluded().getFirst().reason();
                 throw mergeRefused(reason.equals("damaged-state") ? "damaged" : reason, null);
             }
-            return applyMerge(result, live, other, copy, copied);
+            return applyMerge(result, live, other, copy, copied, sha256);
         } finally {
             plaintexts.forEach(SqliteVault::wipe);
         }
@@ -5014,7 +5016,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** Writes the merge result: only what differs from the vault, verified before the commit. */
     private MergeOutcome applyMerge(app.hatchlock.sync.SyncModel.MergeResult result,
                                     app.hatchlock.sync.SyncModel.Snapshot live,
-                                    app.hatchlock.sync.SyncModel.Snapshot other, VaultRepository copy, Loaded copied) {
+                                    app.hatchlock.sync.SyncModel.Snapshot other, VaultRepository copy, Loaded copied,
+                                    String sha256) {
         byte[] kSync = java.util.HexFormat.of().parseHex(LocalMerge.syncId(result.state()));
         Change change = new Change();
         change.verifyFirst = true;
@@ -5136,14 +5139,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
         }
         if (change.writesNothing()) {
-            return new MergeOutcome(false, 0, 0, 0, List.of(), held, List.of());
+            return new MergeOutcome(false, 0, 0, 0, List.of(), held, List.of(), sha256);
         }
         try {
             change.commit();
         } catch (VaultCorruptedException e) {
             throw mergeRefused("damaged", e);
         }
-        return new MergeOutcome(true, added, updated, removed, copies, held, settings);
+        return new MergeOutcome(true, added, updated, removed, copies, held, settings, sha256);
     }
 
     /** The attachment a conflict copy's attachment with a derived id was copied from (concept 4.3). */

@@ -9,6 +9,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HexFormat;
+import java.security.MessageDigest;
+import java.nio.file.attribute.FileTime;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.List;
@@ -215,12 +219,12 @@ class RestoreAndConflictCopiesTest {
         VaultDirectory directory = new VaultDirectory(dir);
         Path copy = Files.writeString(dir.resolve("vault (conflicted copy 2026-12-24).db"), "x");
         try (VaultLock open = VaultLock.acquire(copy)) {
-            assertThrows(VaultInUseException.class, () -> directory.trashConflictCopy(copy));
+            assertThrows(VaultInUseException.class, () -> directory.trashConflictCopy(copy, hash(copy)));
         }
         assertTrue(Files.exists(copy));
         assertFalse(Files.exists(directory.trashFolder()));
 
-        Path trashed = directory.trashConflictCopy(copy);
+        Path trashed = directory.trashConflictCopy(copy, hash(copy));
         assertEquals(directory.trashFolder().resolve(copy.getFileName()), trashed);
         assertFalse(Files.exists(copy));
         assertFalse(VaultLock.isHeld(copy), "the lock is released");
@@ -231,11 +235,11 @@ class RestoreAndConflictCopiesTest {
         VaultDirectory directory = new VaultDirectory(dir);
         Path copy = Files.writeString(dir.resolve("vault 2.db"), "x");
         Path journal = Files.writeString(dir.resolve("vault 2.db-journal"), "hot");
-        assertThrows(UnfinishedTransactionException.class, () -> directory.trashConflictCopy(copy));
+        assertThrows(CopyUnfinishedException.class, () -> directory.trashConflictCopy(copy, hash(copy)));
         assertTrue(Files.exists(copy));
         assertFalse(VaultLock.isHeld(copy), "the lock is released");
         Files.write(journal, new byte[512]); // zeroed: finished
-        assertTrue(Files.exists(directory.trashConflictCopy(copy)));
+        assertTrue(Files.exists(directory.trashConflictCopy(copy, hash(copy))));
     }
 
     /**
@@ -251,14 +255,14 @@ class RestoreAndConflictCopiesTest {
             Files.createLink(vault, copy);
         }
         try (VaultLock open = VaultLock.acquire(vault)) {
-            assertThrows(VaultInUseException.class, () -> directory.trashConflictCopy(copy));
+            assertThrows(VaultInUseException.class, () -> directory.trashConflictCopy(copy, hash(copy)));
             assertTrue(VaultLock.isHeld(copy), "one lock for both spellings");
         }
         Path journal = Files.writeString(dir.resolve("work.db-journal"), "hot");
-        assertThrows(UnfinishedTransactionException.class, () -> directory.trashConflictCopy(copy));
+        assertThrows(UnfinishedTransactionException.class, () -> directory.trashConflictCopy(copy, hash(copy)));
         Files.delete(journal);
         assertTrue(Files.exists(copy));
-        assertTrue(Files.exists(directory.trashConflictCopy(copy)));
+        assertTrue(Files.exists(directory.trashConflictCopy(copy, hash(copy))));
     }
 
     @Test
@@ -273,9 +277,9 @@ class RestoreAndConflictCopiesTest {
         VaultDirectory directory = new VaultDirectory(dir);
         Path copy = Files.writeString(dir.resolve("vault 2.db"), "x");
         try (VaultLock open = VaultLock.acquire(Files.createLink(dir.resolve("job.db"), copy))) {
-            assertThrows(VaultInUseException.class, () -> directory.trashConflictCopy(copy));
+            assertThrows(VaultInUseException.class, () -> directory.trashConflictCopy(copy, hash(copy)));
         }
-        assertTrue(Files.exists(directory.trashConflictCopy(copy)));
+        assertTrue(Files.exists(directory.trashConflictCopy(copy, hash(copy))));
     }
 
     @Test
@@ -285,8 +289,67 @@ class RestoreAndConflictCopiesTest {
         assumeFalse(Files.exists(dir.resolve("work.db")), "the file system ignores case");
         Path vault = Files.writeString(dir.resolve("work.db"), "y");
         try (VaultLock open = VaultLock.acquire(vault)) {
-            assertTrue(Files.exists(directory.trashConflictCopy(copy)));
+            assertTrue(Files.exists(directory.trashConflictCopy(copy, hash(copy))));
         }
         assertEquals("y", Files.readString(vault));
+    }
+
+    private static String hash(Path file) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+    }
+
+    @Test
+    void aFileThatIsNotTheMergedOneStays() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path copy = Files.writeString(dir.resolve("vault 2.db"), "merged");
+        String merged = hash(copy);
+        Files.writeString(copy, "MERGED"); // the same size
+        assertThrows(CopyChangedException.class, () -> directory.trashConflictCopy(copy, merged));
+        assertEquals("MERGED", Files.readString(copy));
+        assertFalse(Files.exists(directory.trashFolder()));
+        assertFalse(VaultLock.isHeld(copy), "the lock is released");
+    }
+
+    @Test
+    void aReplacedFileWithAJournalIsCalledChanged() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path copy = Files.writeString(dir.resolve("vault 2.db"), "merged");
+        String merged = hash(copy);
+        Files.writeString(copy, "MERGED");
+        Files.writeString(dir.resolve("vault 2.db-journal"), "hot");
+        assertThrows(CopyChangedException.class, () -> directory.trashConflictCopy(copy, merged));
+    }
+
+    @Test
+    void aNewTimeStampAloneDoesNotKeepTheCopy() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path copy = Files.writeString(dir.resolve("vault 2.db"), "merged");
+        String merged = hash(copy);
+        Files.setLastModifiedTime(copy, FileTime.fromMillis(1_000_000));
+        assertTrue(Files.exists(directory.trashConflictCopy(copy, merged)));
+    }
+
+    @Test
+    void aFileReplacedWhileItIsReadStays() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path copy = Files.writeString(dir.resolve("vault 2.db"), "merged");
+        String merged = hash(copy);
+        Path next = Files.writeString(dir.resolve("next"), "MERGED"); // the same size: file key and time tell
+        Files.setLastModifiedTime(next, FileTime.fromMillis(1_000_000));
+        assertThrows(CopyChangedException.class, () -> directory.trashConflictCopy(copy, merged,
+                () -> Files.move(next, copy, StandardCopyOption.REPLACE_EXISTING)));
+        assertEquals("MERGED", Files.readString(copy));
+        assertFalse(Files.exists(directory.trashFolder()));
+    }
+
+    @Test
+    void aFileTooLargeToHaveBeenMergedStaysUnread() throws Exception {
+        VaultDirectory directory = new VaultDirectory(dir);
+        Path copy = dir.resolve("vault 2.db");
+        try (var sparse = new java.io.RandomAccessFile(copy.toFile(), "rw")) {
+            sparse.setLength(SqliteVault.MAX_MERGE_FILE + 1);
+        }
+        assertThrows(CopyChangedException.class, () -> directory.trashConflictCopy(copy, "0".repeat(64)));
+        assertTrue(Files.exists(copy));
     }
 }

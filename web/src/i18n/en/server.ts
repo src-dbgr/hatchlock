@@ -30,6 +30,7 @@ export const server = {
   "server.VALUE_REQUIRED.characterClasses": "Choose at least one character class.",
   "server.VALUE_REQUIRED.policy": "The password rules are missing.",
   "server.VALUE_REQUIRED.file": "Choose one of the possible conflict copies of the vault folder.",
+  "server.VALUE_REQUIRED.sha256": "Merge the file first.",
 
   // ---- errors: vault state ----
   "server.NO_VAULT": "The vault does not exist yet.",
@@ -119,6 +120,10 @@ export const server = {
   "server.CURRENT_VAULT": "The open vault cannot be deleted; switch to another vault first.",
   "server.UNFINISHED_TRANSACTION":
     "The vault “{name}” has an unfinished change (for example after a crash). Open and unlock it once, then try again.",
+  "server.COPY_CHANGED":
+    "The file “{file}” has changed since it was merged, probably through your sync service. It was not moved. Merge it again first.",
+  "server.COPY_UNFINISHED":
+    "Next to the file “{file}” lies “{file}-journal” with an unfinished change. The file was not moved. If your sync service is still working, try again later; otherwise move both files yourself.",
   "server.VAULT_NAME_INVALID": "A vault name has 1–40 characters: a–z, 0–9, - and _, starting with a letter or digit.",
   "server.VAULT_NAME_OF_COPY": "“{name}” looks like the name of a copy that Hatchlock saves, which opens read-only. Choose another name.",
   "server.SAME_NAME": "The new name is the old name.",

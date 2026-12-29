@@ -94,10 +94,10 @@ export function ManageVaultsDialog({ unlocked, onClose, onMerged }: { unlocked: 
   const [formDirty, setFormDirty] = useState(false);
   // The merged file is of no use any more: it can go to the trash folder, never by itself.
   const doneRef = useRef<HTMLButtonElement>(null);
-  const trashCopy = async (file: string) => {
+  const trashCopy = async (file: string, sha256: string) => {
     setBusy(`trash:${file}`);
     try {
-      const trashedTo = await api.trashConflictCopy(file);
+      const trashedTo = await api.trashConflictCopy(file, sha256);
       setView((v) => (v.kind === "merged" ? { ...v, trashedTo } : v));
       doneRef.current?.focus(); // the button pressed is gone
       await load();
@@ -354,7 +354,7 @@ export function ManageVaultsDialog({ unlocked, onClose, onMerged }: { unlocked: 
           )}
           <div className="dialog-actions">
             {view.trashedTo === undefined ? (
-              <button type="button" className="button" onClick={() => void trashCopy(view.file)} disabled={anyBusy}>
+              <button type="button" className="button" onClick={() => void trashCopy(view.file, view.result.sha256)} disabled={anyBusy}>
                 <TrashIcon /> {t("vault.manage.mergedTrash")}
               </button>
             ) : null}
