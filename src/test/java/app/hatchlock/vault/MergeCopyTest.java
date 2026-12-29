@@ -817,6 +817,18 @@ class MergeCopyTest {
         assertRefused(live, copy, "damaged");
     }
 
+    /** Reading it would finish the transaction, so neither the copy nor its journal is touched. */
+    @Test
+    void aCopyWithAHotJournalIsRefusedAsUnfinished() throws Exception {
+        Path live = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        Path copy = copyOf(live);
+        Path journal = Files.writeString(copy.resolveSibling(copy.getFileName() + "-journal"), "hot");
+        String before = NewerFormats.sha256(copy);
+        assertRefused(live, copy, "unfinished");
+        assertEquals(before, NewerFormats.sha256(copy));
+        assertEquals("hot", Files.readString(journal));
+    }
+
     @Test
     void aCopyAbove128MiBIsRefusedBeforeItIsRead() throws Exception {
         Path live = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));

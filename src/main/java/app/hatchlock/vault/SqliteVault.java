@@ -4675,7 +4675,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * are never taken from the copy. Merging the same copy again writes nothing.
      *
      * @throws RefusedException         {@link Code#MERGE_REFUSED} with a {@code reason}: {@code other-key} (made
-     *                                  under another key: re-keyed since, or another vault), {@code damaged}, or a
+     *                                  under another key: re-keyed since, or another vault), {@code damaged}, {@code unfinished}
+     *                                  (a hot journal next to it, with the {@code file} name), or a
      *                                  limit of the merged vault (docs/sync-1.md 5.4) or of the file ({@code too-large}, above
      *                                  128 MiB); nothing was written
      * @throws HeapCheck.Refused        if the app has too little memory for the merge right now; nothing was written
@@ -4694,7 +4695,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         } catch (java.io.IOException e) {
             throw new VaultStorageException("Cannot read " + from + ": " + e.getMessage(), e);
         }
-        VaultDirectory.requireReadableSource(from, "merge it");
+        VaultDirectory.requireReadableSource(from, "merge it", message -> new RefusedException(Code.MERGE_REFUSED, message,
+                Map.of("problem", "unfinished", "file", from.getFileName().toString())));
         String sha256;
         try {
             if (Files.size(from) > MAX_MERGE_FILE) {
