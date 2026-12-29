@@ -79,6 +79,11 @@ final class VaultState {
         return json.canonical();
     }
 
+    /** The whole record, also the keys this class does not know. */
+    JsonValue.Obj json() {
+        return json;
+    }
+
     // ---- rules ----
 
     private void validate() {

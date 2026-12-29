@@ -17,6 +17,7 @@ import app.hatchlock.message.RefusedException;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.sync.DeviceCounters;
+import app.hatchlock.sync.LiveState;
 import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
@@ -1531,6 +1532,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             Secret sealingKey = newRk;
             java.util.concurrent.atomic.AtomicBoolean written = new java.util.concurrent.atomic.AtomicBoolean();
             try {
+                if (device() != null && identity != null) {
+                    identity.reserve(List.of()); // counts nothing, but refuses while the local files cannot be kept
+                }
                 repository.rekey(manifestRecord, tokenSalt, removedSlots, newSlots, sealedKeyring,
                         sealedState, resealing, resealed -> {
                             rows[0] = resealed;
@@ -1598,6 +1602,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             // a new unlock number: the browser bridge ends every session opened under the former key (its pairings stay)
             unlockSerial = UNLOCKS.incrementAndGet();
             discardPendingCode();
+            rememberCommit();
             int open = 0;
             for (StoredEntry stored : entries.values()) {
                 open += RotationDone.open(stored.v2(), since) ? 1 : 0; // every entry, unless its clock was ahead
@@ -4117,6 +4122,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
         void commit() {
             requireWritable();
+            device(); // also for a change that counts nothing: it raises the generation, which may show that the vault went back
             write.expectedManifest = manifestRecord;
             pruneKeyring();
             List<Slot> nextSlots = slots;
@@ -4194,6 +4200,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             attachmentHeaders.putAll(putAttachmentHeaders);
             manifest = committed;
             manifestRecord = write.manifest;
+            rememberCommit();
         }
 
         /** The entries and tombstones this change writes, for the counters in them. */
@@ -4574,6 +4581,17 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return record == null ? null : Tombstone.parse(openRecord(recordKey, Tombstone.aad(id), record, "A tombstone"));
     }
 
+    /** Test hook: what this computer remembers of the vault, resolved as at the first write. */
+    synchronized DeviceIdentity identityForTest() {
+        device();
+        return identity;
+    }
+
+    /** Test hook: what the vault says of folder sync. */
+    synchronized LiveState liveStateForTest() {
+        return liveState();
+    }
+
     /** Test hook: the number of keys in the keyring while unlocked. */
     synchronized int keyringSizeForTest() {
         return keyringIds.size();
@@ -4597,9 +4615,35 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private String device() {
         if (!deviceResolved && manifest != null) {
             use(fileLock == null ? null : DeviceIdentity.of(fileLock.syncConfig(),
-                    heldVersions(entries.values(), tombstoneRecords), random));
+                    heldVersions(entries.values(), tombstoneRecords), liveState(), random));
         }
         return deviceId;
+    }
+
+    /** What the vault says of folder sync, as it is in the file. */
+    private LiveState liveState() {
+        return LiveState.of(state.json(), LocalMerge.epoch(metadata.tokenSalt()), manifest.generation());
+    }
+
+    /** Leads this vault, which has a sync id, through a folder from now on, on this computer under a new device id. */
+    synchronized void syncThrough(String syncFolder, String exchange) {
+        requireUnlocked();
+        requireWritable();
+        if (liveState().syncId() == null) {
+            throw new IllegalStateException("The vault has no sync id");
+        }
+        if (device() == null || identity == null) {
+            throw new VaultStorageException("Cannot write the local sync configuration");
+        }
+        use(identity.syncThrough(syncFolder, exchange, heldVersions(entries.values(), tombstoneRecords), liveState(),
+                random));
+    }
+
+    /** After every commit: this computer remembers how far the vault got ({@link DeviceIdentity#committed}). */
+    private void rememberCommit() {
+        if (identity != null && identity.record().folder() != null) {
+            identity.committed(liveState());
+        }
     }
 
     private void use(DeviceIdentity found) {
@@ -4934,7 +4978,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         } else if (identity != null && identity.usedElsewhere(heldVersions(copied.entries().values(),
                 copied.tombstones()))) {
             // the copy has edits counted under this id that this computer did not make: it is not this computer's alone
-            use(DeviceIdentity.renewed(fileLock.syncConfig(), heldVersions(entries.values(), tombstoneRecords), random));
+            use(identity.renewed(heldVersions(entries.values(), tombstoneRecords), liveState(), random));
             if (deviceId == null) {
                 deviceId = LocalMerge.newDeviceId(random);
             }
