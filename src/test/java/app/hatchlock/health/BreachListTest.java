@@ -9,6 +9,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Random;
@@ -92,6 +94,42 @@ public class BreachListTest {
         try (BreachList list = BreachList.open(file)) {
             assertEquals(1, count(list, "hunter2"));
             assertEquals(0, count(list, "hunter3"));
+        }
+    }
+
+    private static String problem(Path file) {
+        var e = assertThrows(app.hatchlock.message.InvalidInputException.class, () -> BreachList.open(file));
+        return String.valueOf(e.data().get("problem"));
+    }
+
+    @Test
+    void anIncompleteFileIsRefused() throws Exception {
+        for (String newline : List.of("\r\n", "\n")) {
+            Path file = breachFile(dir, 20_000, newline, new TreeMap<>());
+            byte[] whole = Files.readAllBytes(file);
+            BreachList.open(file).close();
+            for (double part : new double[] {0.1, 0.5, 0.9, 0.99}) { // an interrupted download
+                Files.write(file, Arrays.copyOf(whole, (int) (whole.length * part)));
+                assertEquals("incomplete", problem(file), "the first " + part);
+            }
+            Files.write(file, Arrays.copyOf(Arrays.copyOf(whole, whole.length / 2), whole.length)); // room reserved, not filled
+            assertEquals("incomplete", problem(file));
+            String text = new String(whole, StandardCharsets.US_ASCII);
+            Files.writeString(file, text.substring(text.indexOf("\n1") + 1));
+            assertEquals("incomplete", problem(file), "the beginning is missing");
+            Files.writeString(file, text + newline); // an empty line at the end is no gap
+            BreachList.open(file).close();
+        }
+    }
+
+    @Test
+    void theVersionOrderedByCountIsRefused() throws Exception {
+        for (int lines : new int[] {200, 20_000}) {
+            Path file = breachFile(dir, lines, "\r\n", new TreeMap<>());
+            List<String> shuffled = new ArrayList<>(Files.readAllLines(file));
+            Collections.shuffle(shuffled, new Random(3));
+            Files.write(file, shuffled);
+            assertEquals("format", problem(file));
         }
     }
 

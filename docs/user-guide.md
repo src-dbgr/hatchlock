@@ -234,7 +234,8 @@ on your computer, a few hundred bytes per password, without loading it.
    *Check passwords*, field *Pwned Passwords file* (Hatchlock remembers the path on this computer; *Forget this file* removes it).
 
 Leaked passwords come first in the report, with how often they were seen. The NTLM version of the
-list (`-n`) does not work here; Hatchlock names it if you pick it. Download the file again now and
+list (`-n`) does not work here; Hatchlock names it if you pick it. It also refuses a
+file whose beginning or end is missing, for example after an interrupted download. Download the file again now and
 then to include newer leaks.
 
 Once the file is remembered, every **new master passphrase** (create the vault, *Forgot

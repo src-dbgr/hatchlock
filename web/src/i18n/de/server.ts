@@ -280,6 +280,7 @@ export const server: Translation<typeof source> = {
   "server.BREACH_FILE_INVALID.notAFile": "{file} ist keine Datei.",
   "server.BREACH_FILE_INVALID.ntlm": "{file} ist die NTLM-Version von Pwned Passwords; laden Sie die SHA-1-Version herunter.",
   "server.BREACH_FILE_INVALID.format": "{file} ist keine Pwned-Passwords-Datei (SHA-1, nach Hash sortiert).",
+  "server.BREACH_FILE_INVALID.incomplete": "{file} ist unvollständig: Ein Teil der Hashes fehlt. Laden Sie die Datei erneut herunter.",
   "server.BREACH_FILE_INVALID.path": "«{file}» ist kein gültiger Pfad.",
   "server.BREACH_FILE_INVALID.unreadable": "Die Pwned-Passwords-Datei {file} kann nicht gelesen werden.",
 

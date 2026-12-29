@@ -267,7 +267,7 @@ below are all the server sends (a test checks this list against the server and t
 | `ATTACHMENT_TOO_LARGE` | 400 | `max`, `size` (bytes) | a file larger than an attachment may be |
 | `BITWARDEN_ACCOUNT_RESTRICTED` | 400 |  | an account-restricted encrypted Bitwarden export |
 | `BODY_TOO_LARGE` | 413 |  | the body is larger than the endpoint takes |
-| `BREACH_FILE_INVALID` | 400 | `problem`: `notAFile` · `ntlm` · `format` · `path` · `unreadable`; `file` | the Pwned Passwords file of `POST /api/health` cannot be used |
+| `BREACH_FILE_INVALID` | 400 | `problem`: `notAFile` · `ntlm` · `format` · `incomplete` · `path` · `unreadable`; `file` | the Pwned Passwords file of `POST /api/health` cannot be used |
 | `CHARACTER_CLASS_REQUIRED` | 400 |  | a policy without character classes |
 | `CSV_EMPTY` | 400 |  | an empty CSV file |
 | `CSV_INVALID` | 400 | `problem`: `utf8` · `afterQuote` · `openQuote` · `longField` · `longRow` · `manyFields` · `manyRows`; `line`; `max` for a limit | unreadable CSV |
@@ -642,7 +642,7 @@ accepted request says what happened:
 
 - `X-Breach-Check: checked` – the file was searched and the passphrase is not in it;
 - `X-Breach-Check: skipped` with `X-Breach-Check-Problem` (a `problem` of `BREACH_FILE_INVALID`: `notAFile`,
-  `ntlm`, `format`, `path`, `unreadable`) – the file could not be used; this never blocks the request.
+  `ntlm`, `format`, `incomplete`, `path`, `unreadable`) – the file could not be used; this never blocks the request.
 
 Without the header nothing is checked and neither header is answered; nor when the new master is the current one
 (`PUT /api/vault/master` changing only the key file; a re-key answers `400 SAME_MASTER` first). A network path

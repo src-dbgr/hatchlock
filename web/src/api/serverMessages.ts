@@ -54,7 +54,7 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
   INVALID_TOKEN: { problem: ["prefix", "characters", "length", "checksum", "version", "parameters"] },
   TAG_EMPTY: { what: ["tag", "newName"] },
   ATTACHMENT_NAME_INVALID: { problem: ["dots", "character", "control", "reserved"] },
-  BREACH_FILE_INVALID: { problem: ["notAFile", "ntlm", "format", "path", "unreadable"] },
+  BREACH_FILE_INVALID: { problem: ["notAFile", "ntlm", "format", "incomplete", "path", "unreadable"] },
   CSV_INVALID: { problem: ["utf8", "afterQuote", "openQuote", "longField", "longRow", "manyFields", "manyRows"] },
   JSON_INVALID: {
     problem: ["notAnObject", "dataAfterEnd", "syntax", "tooManyValues", "tooDeep", "longKey", "duplicateKey", "unreadable"],

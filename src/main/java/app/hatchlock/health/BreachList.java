@@ -28,6 +28,15 @@ public final class BreachList implements Closeable {
 
     private static final int HASH = 40;
 
+    /** Hash, colon, a count of 20 digits, CRLF: no line is longer, so a file has at least size / this many. */
+    private static final int MAX_LINE = 63;
+
+    /** How many times the average distance of two hashes may be missing at the ends of the file. */
+    private static final int MAX_GAP = 50;
+
+    /** Lines compared with each other when the file is opened. */
+    private static final int ORDER_SAMPLES = 64;
+
     private final FileChannel file;
     private final long size;
     private final ByteBuffer buffer = ByteBuffer.allocate(WINDOW);
@@ -60,10 +69,11 @@ public final class BreachList implements Closeable {
     }
 
     /**
-     * Opens the file and checks that its first line looks like the SHA-1 version.
+     * Opens the file and checks that its first line looks like the SHA-1 version, that it is ordered by hash
+     * and that neither its beginning nor its end is missing ({@link #checkOrder}, {@link #checkComplete}).
      *
-     * @throws IllegalArgumentException if it is not a regular file or not in that format (the NTLM version
-     *                                  is named as such)
+     * @throws IllegalArgumentException if it is not a regular file, not in that format (the NTLM version
+     *                                  is named as such) or incomplete
      * @throws UncheckedIOException     if it cannot be read
      */
     public static BreachList open(Path path) {
@@ -80,6 +90,8 @@ public final class BreachList implements Closeable {
         try {
             BreachList list = new BreachList(channel, channel.size());
             list.checkFormat(path);
+            list.checkOrder(path);
+            list.checkComplete(path);
             return list;
         } catch (IOException e) {
             close(channel);
@@ -106,10 +118,114 @@ public final class BreachList implements Closeable {
                     java.util.Map.of("problem", "ntlm", "file", String.valueOf(path.getFileName())));
         }
         if (!hex || end != HASH) {
-            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.BREACH_FILE_INVALID, path.getFileName()
-                    + " is not a Pwned Passwords file (SHA-1, ordered by hash)",
-                    java.util.Map.of("problem", "format", "file", String.valueOf(path.getFileName())));
+            throw wrongFormat(path);
         }
+    }
+
+    private static RuntimeException wrongFormat(Path path) {
+        return new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.BREACH_FILE_INVALID, path.getFileName()
+                + " is not a Pwned Passwords file (SHA-1, ordered by hash)",
+                java.util.Map.of("problem", "format", "file", String.valueOf(path.getFileName())));
+    }
+
+    private static RuntimeException incomplete(Path path) {
+        return new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.BREACH_FILE_INVALID, path.getFileName()
+                + " is incomplete: a part of the hashes is missing. Download it again",
+                java.util.Map.of("problem", "incomplete", "file", String.valueOf(path.getFileName())));
+    }
+
+    /** Lines spread over the file must ascend: in the version ordered by count the search would find almost nothing. */
+    private void checkOrder(Path path) throws IOException {
+        long previous = 0;
+        long lastStart = -1;
+        for (int i = 0; i < ORDER_SAMPLES; i++) {
+            long position = size / ORDER_SAMPLES * i;
+            int newline = i == 0 ? -1 : indexOf((byte) '\n', 0, read(position));
+            if (i > 0 && newline < 0) {
+                continue; // the last line, or a gap that checkComplete or the search reports
+            }
+            long start = position + newline + 1;
+            if (start >= size || start == lastStart) {
+                continue;
+            }
+            int length = read(start);
+            if (!hashAt(0, length)) {
+                if (blank(length)) {
+                    continue;
+                }
+                // zeros: room that a download reserved and did not fill
+                throw indexOf((byte) 0, 0, length) >= 0 ? incomplete(path) : wrongFormat(path);
+            }
+            long prefix = prefixAt(0);
+            if (Long.compareUnsigned(prefix, previous) < 0) {
+                throw wrongFormat(path);
+            }
+            previous = prefix;
+            lastStart = start;
+        }
+    }
+
+    /**
+     * SHA-1 values are spread evenly, so in a file of {@code n} lines the first and the last hash lie about
+     * {@code 1/n} of the whole range from its ends. A gap {@value #MAX_GAP} times as wide (by chance: about e^-50) means
+     * that lines are missing there, as after an interrupted download: their passwords would count as not leaked.
+     */
+    private void checkComplete(Path path) throws IOException {
+        double lines = (double) size / MAX_LINE; // at least so many
+        if (lines <= MAX_GAP) {
+            return; // too short to tell
+        }
+        double gap = MAX_GAP / lines;
+        read(0);
+        if (fraction(prefixAt(0)) > gap) {
+            throw incomplete(path);
+        }
+        int length = read(size - WINDOW);
+        int last = -1;
+        for (int i = 0; i < length; i++) {
+            if (buffer.get(i) == '\n' && hashAt(i + 1, length)) {
+                last = i + 1; // the last whole hash; a line cut off after it does not count
+            }
+        }
+        if (last < 0 || 1 - fraction(prefixAt(last)) > gap) {
+            throw incomplete(path);
+        }
+    }
+
+    /** Whether a whole hash stands at this place of the buffer. */
+    private boolean hashAt(int from, int length) {
+        if (from + HASH > length) {
+            return false;
+        }
+        for (int i = from; i < from + HASH; i++) {
+            if (Character.digit(buffer.get(i), 16) < 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean blank(int length) {
+        for (int i = 0; i < length; i++) {
+            if (buffer.get(i) != '\r' && buffer.get(i) != '\n') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The first 64 bits of the hash at this place of the buffer. */
+    private long prefixAt(int from) {
+        long prefix = 0;
+        for (int i = from; i < from + 16; i++) {
+            prefix = prefix << 4 | Character.digit(buffer.get(i), 16);
+        }
+        return prefix;
+    }
+
+    /** Where in the range of all hashes this one lies, from 0 to 1. */
+    private static double fraction(long prefix) {
+        return (prefix >>> 11) * 0x1.0p-53;
     }
 
     /**
