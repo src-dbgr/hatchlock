@@ -83,31 +83,51 @@ class VaultLockTest {
         assertFalse(VaultLock.isHeld(dir.resolve("missing").resolve("x.db")));
     }
 
-    /** Where the file system ignores case, {@code vault.db} and {@code VAULT.db} are one vault (macOS, Windows). */
+    /**
+     * Two spellings of one file have one lock. Where the file system ignores case (macOS, Windows) they always are one
+     * file; elsewhere a hard link gives the file both names.
+     */
     @Test
     void anotherSpellingOfTheNameIsTheSameLockIfItIsTheSameFile() throws Exception {
         Path file = Files.createFile(dir.resolve("vault.db"));
         Path other = dir.resolve("VAULT.db");
-        boolean ignoresCase = Files.exists(other);
-        try (VaultLock lock = VaultLock.acquire(other)) {
-            assertEquals(ignoresCase, VaultLock.isHeld(file));
-            if (ignoresCase) {
-                assertThrows(VaultInUseException.class, () -> VaultLock.acquire(file));
-                assertEquals("IN_USE", runToEnd(java("try", file)), "another process too");
-                assertTrue(Files.exists(localLockFile(file)), "named after the name in the folder");
+        if (!Files.exists(other)) {
+            Files.createLink(other, file);
+        }
+        assertTrue(VaultLock.sameLock(file, other));
+        for (Path held : List.of(file, other)) {
+            Path tried = held.equals(file) ? other : file;
+            try (VaultLock lock = VaultLock.acquire(held)) {
+                assertTrue(VaultLock.isHeld(tried));
+                assertThrows(VaultInUseException.class, () -> VaultLock.acquire(tried));
+                assertEquals("IN_USE", runToEnd(java("try", tried)), "another process too");
+            }
+            assertFalse(VaultLock.isHeld(tried));
+        }
+    }
+
+    /** Somebody changes the case of the name of an open vault (or a sync service delivers it like that). */
+    @Test
+    void changingTheCaseOfTheNameDoesNotFreeTheLock() throws Exception {
+        Path file = Files.createFile(dir.resolve("vault.db"));
+        try (VaultLock lock = VaultLock.acquire(file)) {
+            Files.move(file, dir.resolve("Vault.db"));
+            assertThrows(VaultInUseException.class, () -> VaultLock.acquire(file));
+            if (Files.exists(file)) { // the file system ignores case
+                assertThrows(VaultInUseException.class, () -> VaultLock.acquire(dir.resolve("Vault.db")));
             }
         }
-        assertFalse(VaultLock.isHeld(file));
-        assertEquals(ignoresCase, VaultLock.sameLock(file, other));
     }
 
     @Test
-    void theLockIsNamedAfterTheNameTheFolderLists() {
-        List<String> listed = List.of("other.db", "Work.db", "a-link.db");
-        assertEquals("Work.db", VaultLock.storedName("work.DB", listed, name -> !name.equals("other.db")),
-                "the spelling before a link to the same file");
-        assertEquals("a-link.db", VaultLock.storedName("A-LINK~1.DB", listed, "a-link.db"::equals), "a short name");
-        assertEquals("work.DB", VaultLock.storedName("work.DB", listed, name -> false), "another file: its own name");
+    void differentFilesWhoseNamesDifferInCaseHaveTheirOwnLocks() throws Exception {
+        Path file = Files.createFile(dir.resolve("vault.db"));
+        Path other = dir.resolve("VAULT.db");
+        org.junit.jupiter.api.Assumptions.assumeFalse(Files.exists(other), "the file system ignores case");
+        Files.createFile(other);
+        try (VaultLock lock = VaultLock.acquire(file); VaultLock second = VaultLock.acquire(other)) {
+            assertFalse(VaultLock.sameLock(file, other));
+        }
     }
 
     /**

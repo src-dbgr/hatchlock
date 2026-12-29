@@ -247,13 +247,12 @@ class RestoreAndConflictCopiesTest {
         VaultDirectory directory = new VaultDirectory(dir);
         Path copy = Files.writeString(dir.resolve("Work.db"), "x");
         Path vault = dir.resolve("work.db");
-        boolean ignoresCase = Files.exists(vault);
-        if (!ignoresCase) {
+        if (!Files.exists(vault)) {
             Files.createLink(vault, copy);
         }
         try (VaultLock open = VaultLock.acquire(vault)) {
             assertThrows(VaultInUseException.class, () -> directory.trashConflictCopy(copy));
-            assertEquals(ignoresCase, VaultLock.isHeld(copy), "one lock for one name; a link's own lock is released again");
+            assertTrue(VaultLock.isHeld(copy), "one lock for both spellings");
         }
         Path journal = Files.writeString(dir.resolve("work.db-journal"), "hot");
         assertThrows(UnfinishedTransactionException.class, () -> directory.trashConflictCopy(copy));

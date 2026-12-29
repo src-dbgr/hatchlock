@@ -4,8 +4,6 @@ import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
-import java.nio.file.DirectoryIteratorException;
-import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -15,12 +13,10 @@ import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
-import java.util.List;
+import java.util.Locale;
 import java.util.Set;
-import java.util.function.Predicate;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -40,10 +36,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * {@code <key>.lock}, where {@code <key>} is the lower-case hex SHA-256 of the UTF-8 bytes of
  * {@code <real path of the vault's folder>/<vault file name>.lock} (the folder's
  * {@link Path#toRealPath}, so that two spellings of the same folder, e.g. through a symbolic
- * link, give the same lock). The file name is the one the folder lists, not the one that was typed:
- * where the file system ignores case, {@code Work.db} and {@code work.db} open the same file and
- * must be the same lock. A vault that does not exist yet has the name as given. That string is only
- * a key; no file of that name is created.
+ * link, give the same lock). Where the file system ignores case, {@code Work.db} and {@code work.db}
+ * open the same file and must be the same lock: the file name is taken in lower case if that opens the
+ * same file. (Not the name the folder lists: that one changes when somebody renames the file from one case
+ * to the other while it is open.) That string is only a key; no file of that name is created.
  * <p>
  * <b>The operating system lock is the truth, not the file.</b> The OS releases the lock when
  * the process ends, also after a crash, so a lock file left behind is never mistaken for a
@@ -71,9 +67,6 @@ public final class VaultLock implements AutoCloseable {
     /** Lock files held by this process (absolute, real folder); guarded by itself. */
     private static final Set<Path> HELD = new HashSet<>();
 
-    /** Attempts to lock a vault whose stored name changes at that moment. */
-    private static final int KEY_ATTEMPTS = 3;
-
     /** The folder of the local locks (below {@link LocalState}). */
     static Path localFolder() {
         return LocalState.forCurrentUser().below("locks").path();
@@ -97,39 +90,16 @@ public final class VaultLock implements AutoCloseable {
      * @throws VaultStorageException if the lock cannot be taken, also if the local folder cannot be used
      */
     public static VaultLock acquire(Path vaultFile) {
-        for (int attempt = 1; ; attempt++) {
-            VaultLock lock = lock(localFileOf(vaultFile));
-            try {
-                if (lock.lockFile.equals(localFileOf(vaultFile))) {
-                    return lock;
-                }
-            } catch (RuntimeException | Error e) {
-                lock.close();
-                throw e;
-            }
-            // meanwhile another process created or renamed the file, under another spelling of the name
-            lock.close();
-            if (attempt == KEY_ATTEMPTS) {
-                throw new VaultInUseException();
-            }
-        }
-    }
-
-    /** The local lock file of a vault; creates the vault's folder and the local folder if they are missing. */
-    private static Path localFileOf(Path vaultFile) {
+        Path localFile;
         try {
             Path key = key(vaultFile, true);
             Path folder = localFolder();
             createPrivateDirectories(folder);
-            return folder.toRealPath().resolve(fileName(key));
+            localFile = folder.toRealPath().resolve(fileName(key));
         } catch (IOException | SecurityException | InvalidPathException e) {
             throw new VaultStorageException("Could not lock the vault: " + e.getMessage(), e);
         }
-    }
-
-    /** Whether two existing files have one lock: the same file under two spellings of one name, not two links to it. */
-    static boolean sameLock(Path vaultFile, Path other) {
-        return localFileOf(vaultFile).equals(localFileOf(other));
+        return lock(localFile);
     }
 
     /**
@@ -223,49 +193,27 @@ public final class VaultLock implements AutoCloseable {
         if (createFolder) {
             createPrivateDirectories(folder);
         }
-        Path realFolder = folder.toRealPath();
-        return realFolder.resolve(storedName(realFolder.resolve(absolute.getFileName())) + ".lock");
+        Path file = folder.toRealPath().resolve(absolute.getFileName());
+        Path lowerCase = file.resolveSibling(file.getFileName().toString().toLowerCase(Locale.ROOT));
+        return file.resolveSibling((isSameFile(file, lowerCase) ? lowerCase : file).getFileName() + ".lock");
     }
 
-    /**
-     * The name under which the folder lists this file; the given one if it does not exist, or if the folder
-     * cannot be listed.
-     */
-    private static String storedName(Path file) {
-        String given = file.getFileName().toString();
-        if (!Files.exists(file)) {
-            return given;
+    /** Whether both exist and are one file. A file that cannot be read keeps its own name. */
+    private static boolean isSameFile(Path file, Path other) {
+        try {
+            return !file.toString().equals(other.toString()) && Files.exists(other) && Files.isSameFile(file, other);
+        } catch (IOException | SecurityException e) {
+            return false;
         }
-        List<String> listed = new ArrayList<>();
-        try (DirectoryStream<Path> files = Files.newDirectoryStream(file.getParent())) {
-            for (Path entry : files) {
-                String name = entry.getFileName().toString();
-                if (name.equals(given)) {
-                    return given;
-                }
-                listed.add(name);
-            }
-        } catch (IOException | DirectoryIteratorException | SecurityException e) {
-            return given;
-        }
-        return storedName(given, listed, name -> {
-            try {
-                return Files.isSameFile(file.resolveSibling(name), file);
-            } catch (IOException | SecurityException e) {
-                return false; // deleted meanwhile, or not readable: another file
-            }
-        });
     }
 
-    /**
-     * The listed name that opens the same file as {@code given}, which is not listed itself: first one that differs
-     * only in case (a link beside it is the same file as well), else the first of any other name (a short name on
-     * Windows, another Unicode form); {@code given} if there is none.
-     */
-    static String storedName(String given, List<String> listed, Predicate<String> sameFile) {
-        return listed.stream().filter(name -> name.equalsIgnoreCase(given)).sorted().filter(sameFile).findFirst()
-                .or(() -> listed.stream().sorted().filter(sameFile).findFirst())
-                .orElse(given);
+    /** Whether two names of a vault have one lock, as two spellings of one name do; two links to a file may not. */
+    static boolean sameLock(Path vaultFile, Path other) {
+        try {
+            return key(vaultFile, false).equals(key(other, false));
+        } catch (IOException | SecurityException | InvalidPathException e) {
+            throw new VaultStorageException("Could not lock the vault: " + e.getMessage(), e);
+        }
     }
 
     /** The name of a vault's local lock file: hex SHA-256 of its key, then {@code .lock}. */
