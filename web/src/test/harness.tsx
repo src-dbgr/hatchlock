@@ -30,7 +30,7 @@ export function installMock(options: MockOptions = {}) {
   /** The nonce of every page proof asked for. */
   const proofs: string[] = [];
   /** Overrides for single requests: return a Response to answer instead of the mock. */
-  const overrides: ((method: string, url: string) => Response | null)[] = [];
+  const overrides: ((method: string, url: string, signal: AbortSignal | null) => Response | Promise<Response> | null)[] = [];
   /** Answers the page proof instead of the mock (null: the mock answers). */
   const proof: { answer: ((nonce: string, signal: AbortSignal | null) => Response | Promise<Response>) | null } = { answer: null };
   const fetchStub = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -53,7 +53,7 @@ export function installMock(options: MockOptions = {}) {
     const body = ArrayBuffer.isView(raw) ? Uint8Array.from(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)) : typeof raw === "string" ? new TextEncoder().encode(raw) : new Uint8Array(0);
     calls.push({ method, url, body: Uint8Array.from(body), headers: new Headers(init.headers) });
     for (const o of overrides) {
-      const r = o(method, url);
+      const r = o(method, url, init.signal ?? null);
       if (r !== null) return r;
     }
     if (server.quit) throw new TypeError("Failed to fetch");

@@ -1490,6 +1490,62 @@ class WebServerTest {
         assertEquals(200, state.statusCode(), "the token holder still gets through");
     }
 
+    /** What other websites load from the app's port cannot use up the budget of the app's own page load. */
+    @Test
+    void requestsFromOtherPagesNeverBlockAPageLoad() throws Exception {
+        AtomicLong clock = new AtomicLong(); // frozen: the buckets never refill
+        restart(WebServer.start(vault, new SecureRandom(), 600, "/web-test", null, () -> false, clock::get));
+        String get = "GET / HTTP/1.1\r\nHost: localhost:" + server.port() + "\r\n";
+        for (String site : List.of("cross-site", "same-site")) { // same-site: another port of localhost
+            for (String kind : List.of("Sec-Fetch-Mode: no-cors\r\nSec-Fetch-Dest: image\r\n",
+                    "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\n")) {
+                for (int i = 0; i < WebServer.UNAUTHENTICATED_BURST; i++) {
+                    rawRequest(get + "Sec-Fetch-Site: " + site + "\r\n" + kind + "\r\n");
+                }
+            }
+        }
+        assertEquals(429, rawRequest(get + "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\n\r\n"));
+        assertEquals(200, rawRequest(get + "Sec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: no-cors\r\n\r\n"));
+        assertEquals(200, rawRequest(get + "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n"
+                + "Sec-Fetch-Dest: document\r\n\r\n"), "the launcher's private page opens the app like this");
+    }
+
+    /** However many requests wait for a long operation, the app still proves itself, and one lock waits its turn. */
+    @Test
+    void aLongOperationNeverBlocksThePageProof() throws Exception {
+        unlock("/api/vault", null, MASTER);
+        List<CompletableFuture<HttpResponse<String>>> states = new java.util.ArrayList<>();
+        CompletableFuture<HttpResponse<String>> lock;
+        synchronized (vault) { // as a long operation holds the vault
+            for (int i = 0; i < WebServer.VAULT_REQUESTS; i++) {
+                states.add(sendWithToken("GET", "/api/state"));
+            }
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(8), () -> {
+                while (sendWithToken("GET", "/api/state").completeOnTimeout(null, 200, TimeUnit.MILLISECONDS).get() == null) {
+                    // one of the first has not arrived yet, so this one took its place
+                }
+            }, "refused at once when all places are taken");
+            lock = sendWithToken("POST", "/api/lock");
+            assertThrows(java.util.concurrent.TimeoutException.class, () -> lock.get(500, TimeUnit.MILLISECONDS), "waits");
+            assertEquals(429, sendWithToken("POST", "/api/lock").get(3, TimeUnit.SECONDS).statusCode(), "one is enough");
+            HttpResponse<String> proof = client.sendAsync(HttpRequest.newBuilder(URI.create(base + "/api/proof"))
+                    .header(WebServer.PROOF_NONCE_HEADER, "n".repeat(43)).build(), HttpResponse.BodyHandlers.ofString())
+                    .get(3, TimeUnit.SECONDS);
+            assertEquals(200, proof.statusCode());
+        }
+        assertEquals(204, lock.get(5, TimeUnit.SECONDS).statusCode());
+        assertEquals(State.LOCKED, vault.state());
+        for (CompletableFuture<HttpResponse<String>> state : states) {
+            state.handle((answer, failure) -> null).get(5, TimeUnit.SECONDS);
+        }
+        assertEquals(200, sendWithToken("GET", "/api/state").get(5, TimeUnit.SECONDS).statusCode(), "the places are free again");
+    }
+
+    private CompletableFuture<HttpResponse<String>> sendWithToken(String method, String path) {
+        return client.sendAsync(HttpRequest.newBuilder(URI.create(base + path)).header("Authorization", "Bearer " + token)
+                .method(method, HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
     /** A rejected request's body is never read, so slow senders cannot pin the worker threads. */
     @Test
     void slowBodiesOfRejectedRequestsDoNotBlockTheApp() throws Exception {

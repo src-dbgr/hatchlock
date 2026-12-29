@@ -33,8 +33,8 @@ import java.util.stream.Stream;
  *   <li><b>Exclusive port binding</b> on Windows ({@code sun.net.useExclusiveBind=true}, the JDK's
  *       default): no other process can bind the web server's loopback port as well. On the command
  *       line it overrides a {@code false} from {@code JAVA_TOOL_OPTIONS} or {@code JDK_JAVA_OPTIONS};
- *       {@code _JAVA_OPTIONS} is applied after the command line, so {@code Main} still refuses the
- *       browser app if the property ends up off.</li>
+ *       {@code _JAVA_OPTIONS} is applied after the command line: the hardened process then refuses every
+ *       start ({@link #weakenings}).</li>
  *   <li><b>Both IP versions</b> ({@code java.net.preferIPv4Stack=false}, the JDK's default): the browser
  *       app holds {@code 127.0.0.1} and {@code ::1}; see {@link #IPV4_STACK_PIN}.</li>
  *   <li><b>Limits of the web server</b> ({@link JdkServerLimits}): the JDK reads them once, so
@@ -71,7 +71,7 @@ final class HardenedJvm {
             // (class path is one unnamed module)
             "--enable-native-access=ALL-UNNAMED",
             // Windows: the web server's port stays exclusive (SO_EXCLUSIVEADDRUSE); wins over
-            // JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS, not over _JAVA_OPTIONS (Main refuses then)
+            // JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS, not over _JAVA_OPTIONS (every start is refused then)
             "-Dsun.net.useExclusiveBind=true",
             // the browser app holds 127.0.0.1 and ::1: no IPv4-only Java from an option variable
             IPV4_STACK_PIN),

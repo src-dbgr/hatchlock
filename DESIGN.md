@@ -958,16 +958,25 @@ Requests without the session token are cheap: a rejected one gets a constant
 `403` with `Connection: close`, its body is never read. Requests without the
 token pass a token bucket: one for rejected requests and one for static files
 and the instance challenge (64 at once, 16 per second each), and one for the
-page proof (64 at once, 32 per second). Method and nonce of a page proof are
+page proof (64 at once, 32 per second). A static file that the browser says
+another page is loading (`Sec-Fetch-Site: cross-site` or `same-site`, unless it
+opens the app in a tab) is charged to the bucket of the rejected ones, so an
+image or frame on a website that knows the port cannot use up the budget of the
+app's own page load; pages that open the app in tabs again and again still can. Method and nonce of a page proof are
 checked before its bucket: a request without a well-formed nonce is charged to
-the bucket of the rejected ones. That is all another website can cause: the
-nonce header needs a CORS preflight, which is refused. So a flood of wrong
+the bucket of the rejected ones. That is all another website can send to the page
+proof: the nonce header needs a CORS preflight, which is refused. So a flood of wrong
 tokens never blocks a page reload, a second start or an open tab, and a website
-never blocks an open tab. Beyond its bucket a
+never uses up the budget an open tab depends on (it can still take connections
+and memory, as any flood below). Beyond its bucket a
 request gets a bodiless `429` with `Connection: close` and no work. (It must
 be answered: an exchange closed without an answer closes its connection behind
 the JDK server's back, which then counts it against its connection limit for
-good.) Requests with the token are never limited themselves, but the tab asks
+good.) Requests with the token have no rate limit, only a number of places: while
+a long operation holds the vault, at most six of them run or wait, plus one lock
+and one quit; any other gets the `429` at once. So one of the nine worker threads
+is always left for the page proof and the static files, and the tab can tell a
+busy app from one that is gone. But the tab asks
 for a page proof before them, so a local process that floods the page proof
 with well-formed nonces keeps the tab from sending anything, Lock and Quit
 included, for as long as it goes on. The tab repeats a limited proof request
@@ -2722,7 +2731,7 @@ specifies the API.
 | Forgotten open session | auto-lock after 5 minutes without requests, measured on the wall clock as well, and lock on wake from sleep (below); the tab asks for the state when it becomes visible again; Lock and Quit buttons |
 | Java option variables (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`) undoing a hardening flag or loading an agent | the relaunch removes them from the app's environment; the app checks the JVM options in effect, not its command line, and refuses to start if a flag was undone, an agent loaded or a heap dump enabled (7.2) |
 | Memory | under Epsilon GC the heap only grows. Argon2id and scrypt share one block pool that is reused across runs (9.10), static files are cached, and before and after every request that reaches the app, after every rejected or rate-limited one, and once a second in any case, the server checks the heap: at 85 % the vault locks, a request gets `503` and the server stops, instead of failing in the middle of an operation. The periodic tasks (memory check, auto-lock) survive their own exceptions; an `Error` such as an `OutOfMemoryError` in one of them locks the vault and stops the server. Moving an attachment (upload, download, 9.15) is refused before anything is read if the used heap plus four times its size would pass 80 % (`vault/HeapCheck`, concept entry-model-2 7.4); request bodies are limited to 64 KiB (`Http.MAX_BODY_BYTES`), except the imports (5 MiB; 16 MiB for a ZIP archive; 64 MiB + 128 KiB for this app's complete export with attachments; the plain import after a heap check for four times the declared length, the encrypted one streamed into a private temporary file) and the upload of an attachment (1 MiB + 4 KiB) |
-| Slow or many connections (slowloris) | 4 worker threads; incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections per listener, 64 in all; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
+| Slow or many connections (slowloris) | 9 worker threads, at most 8 of them for requests that may wait for the vault (9.4); incomplete requests are dropped after 10 s, as are clients that do not read their response within 10 s; at most 32 connections per listener, 64 in all; a rejected request's body is never read (the JDK server drains nothing). The JDK reads these limits once, with the first server of the JVM, so the app's JVM gets them on its command line |
 | A local process flooding the server | requests without the token pass token buckets (9.4: rejected ones, static files and the page proof each have their own), so wrong tokens never block the user's own requests; well-formed page proof requests can use up the page proof's bucket (32 per second) and so hold up an open tab while the flood lasts. The buckets cannot protect the memory: every connection costs about 60 KiB that the Epsilon GC never frees, so a flood forces the clean stop of the memory budget within a minute: the vault locks, nothing leaks, the user restarts the app (availability only) |
 | Early answers (413, 415, 403, 423 …) | the unread rest of the body is discarded (up to 24 MiB: the largest accepted body, 16 MiB, and 8 MiB more) and the answer carries `Connection: close`, so a keep-alive client never sends its next request into the old body, and closing sends no TCP reset that could destroy the answer |
 
@@ -2759,7 +2768,7 @@ request. The app therefore holds both (`LoopbackListeners`):
   starting: availability only.
 * Never a wildcard address. Exclusive binds on Windows come from the JDK's
   default (above). The two JDK servers share the handler, the guard, the token,
-  the rate limits, the 4 worker threads and the memory budget.
+  the rate limits, the worker threads and the memory budget.
 * **Resolution check.** Before any `localhost` address is opened (at start, by
   a second start, from the browser extension's "open the app"), the system
   resolver must return `127.0.0.1` and `::1` only; anything else (such as the
@@ -2787,14 +2796,17 @@ request. The app therefore holds both (`LoopbackListeners`):
   `about:blank` (`location.replace`), as it does after Quit and after a `503`
   of a shutting-down app. No text, reason or value of an answer without a valid
   proof is ever used or shown. A request that gets no answer at all, or no proof
-  within ten seconds (counted while the computer is awake), is retried once
-  after five seconds (transient failures such as a network change after wake,
-  or a local flood that fills the connections, exist); only if the retry gets
+  within ten seconds (counted while the computer is awake), is followed by one more
+  page proof after five seconds, which the app answers even while a long operation holds the vault (transient failures such as a network change after wake,
+  or a local flood that fills the connections, exist); only if that gets
   no answer either does the tab forget its token (`sessionStorage`) and show a
   static "Hatchlock has stopped" message, with no unlock form, no further retry
   and no automatic reload. A manual reload of a tab left on that screen loads
   whatever answers at the address then; that page is not Hatchlock's, but it
-  runs under the same origin and could ask for the master passphrase.
+  runs under the same origin and could ask for the master passphrase. The same
+  holds for a tab the browser itself loads again, for example when it restores
+  its tabs after a restart or reloads one it had discarded to save memory: no
+  script of the old page runs before that, so the app cannot prevent it.
 * **One script.** The page proof covers the tab's requests, not what the browser
   loads by itself: a script fetched later, such as a chunk loaded on demand,
   would come from whatever answers at the address by then and run in the open

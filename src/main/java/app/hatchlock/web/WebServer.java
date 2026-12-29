@@ -14,6 +14,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -35,7 +36,9 @@ import java.util.function.Predicate;
  *       rejected ones (and malformed page proof requests) one bucket, static files and the
  *       instance challenge another, the page proof a third, so a flood of rejected requests never
  *       blocks a page load, a second start or an open tab. Beyond the rate a request gets
- *       {@code 429} without any work. Rejected requests are answered without reading their
+ *       {@code 429} without any work. What a browser reports as loaded by another page counts as
+ *       rejected. Requests with the token are limited only in how many wait for the vault at a time
+ *       ({@link #VAULT_REQUESTS}), so the page proof is answered during a long operation too. Rejected requests are answered without reading their
  *       body.</li>
  *   <li><b>Auto-lock:</b> the vault locks itself after a period without API requests, and
  *       after the computer slept: idle time counts on the wall clock as well, and a jump of
@@ -67,7 +70,14 @@ public final class WebServer implements AutoCloseable {
      * clock.
      */
     static final long TIME_JUMP_MILLIS = 30_000;
-    static final int THREADS = 4;
+    /**
+     * Requests with the token wait for the vault while an operation holds it, for as long as that takes. So
+     * that they never use up the worker threads, only this many run or wait at a time (a browser opens at
+     * most 6 connections to the app), beside one lock and one quit; any other is refused at once.
+     */
+    static final int VAULT_REQUESTS = 6;
+    /** One more than all requests that may wait for the vault: the page proof never waits behind them. */
+    static final int THREADS = VAULT_REQUESTS + 3;
     /** Asking for the state does not count as activity (see {@link #dispatch}). */
     static final String STATE_PATH = "/api/state";
     static final double MEMORY_BUDGET = 0.85;
@@ -137,6 +147,10 @@ public final class WebServer implements AutoCloseable {
     private final RateLimiter publicRequests;
     /** Well-formed page proof requests: never drained by malformed or rejected ones or page loads. */
     private final RateLimiter proofRequests;
+    /** Places for requests with the token (see {@link #VAULT_REQUESTS}); a lock and a quit have one each. */
+    private final Semaphore vaultRequests = new Semaphore(VAULT_REQUESTS);
+    private final Semaphore lockRequest = new Semaphore(1);
+    private final Semaphore quitRequest = new Semaphore(1);
     private final CountDownLatch stopped = new CountDownLatch(1);
     /** Set by the first check that finds the budget exceeded: only that one stops the server. */
     private final AtomicBoolean memoryBudgetReached = new AtomicBoolean();
@@ -438,13 +452,26 @@ public final class WebServer implements AutoCloseable {
     }
 
     /**
-     * The bucket a request without a token is charged to. A page proof request with another method or
+     * Whether a browser says that another page made this request (another port of {@code localhost} included),
+     * other than by opening the app in a tab, as the launcher's private page does.
+     */
+    private static boolean fromAnotherPage(HttpExchange exchange) {
+        var headers = exchange.getRequestHeaders();
+        String site = headers.getFirst("Sec-Fetch-Site");
+        return ("cross-site".equals(site) || "same-site".equals(site))
+                && !("navigate".equals(headers.getFirst("Sec-Fetch-Mode"))
+                        && "document".equals(headers.getFirst("Sec-Fetch-Dest")));
+    }
+
+    /**
+     * The bucket a request without a token is charged to. What another website loads (images, frames) counts as
+     * rejected, so it cannot use up the budget of the app's own page load. A page proof request with another method or
      * without a well-formed nonce counts as rejected: any website can send one (a GET without
      * {@code Origin}), but not the nonce header, so it cannot use up the budget the open tab depends on.
      */
     private RateLimiter bucketFor(HttpExchange exchange, String path) {
         if (!RequestGuard.PROOF_PATH.equals(path)) {
-            return publicRequests;
+            return fromAnotherPage(exchange) ? rejected : publicRequests;
         }
         return exchange.getRequestMethod().equals("GET") && pageProofNonce(exchange) != null ? proofRequests : rejected;
     }
@@ -474,7 +501,30 @@ public final class WebServer implements AutoCloseable {
             files.handle(exchange);
             return;
         }
-        exchange.setAttribute(Http.AUTHENTICATED, Boolean.TRUE);
+        Semaphore places = placesFor(exchange.getRequestMethod(), path);
+        if (!places.tryAcquire()) {
+            Http.tooManyRequests(exchange); // no activity; a lock that already waits will still be done
+            return;
+        }
+        try {
+            exchange.setAttribute(Http.AUTHENTICATED, Boolean.TRUE);
+            answerApi(exchange, path);
+        } finally {
+            places.release();
+        }
+    }
+
+    /** Locking and quitting never compete with the requests that may be waiting for the vault. */
+    private Semaphore placesFor(String method, String path) {
+        return switch (method + " " + path) {
+            case "POST /api/lock" -> lockRequest;
+            case "POST /api/quit" -> quitRequest;
+            default -> vaultRequests;
+        };
+    }
+
+    /** A request with the token that has its place: may wait for the vault. */
+    private void answerApi(HttpExchange exchange, String path) throws IOException {
         // Before this request counts as activity: the first request after a sleep (or after
         // the idle time) must not overtake the next tick of the maintenance task and keep
         // the vault open.

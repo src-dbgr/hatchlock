@@ -88,7 +88,10 @@ Details are in [DESIGN.md](../DESIGN.md) and [SECURITY.md](../SECURITY.md).
   Hatchlock cannot, and the tab then sends it nothing, says that Hatchlock has
   stopped and empties itself. The old tab never reloads by itself either.
   Reloading by hand a tab that shows "Hatchlock has stopped" could show that
-  program's page, so close it instead.
+  program's page, so close it instead. The same can happen when the browser itself
+  loads an old tab again, for example when it restores its tabs after a restart.
+  So type your master passphrase only into a tab that you have just opened by
+  starting Hatchlock.
 - **No program protects against malware** already running on your computer.
 - **Not yet independently audited.** Besides the author's own, reviews so far
   were done by AI models during development; no human cryptographer or security firm has audited the

@@ -704,7 +704,7 @@ describe("page proof before the token or a secret", () => {
       first = false;
       return pageProof("tok_456", nonce, globalThis.location?.origin ?? "").then((proof) => jsonResponse(200, { proof }));
     });
-    await expect(api.state()).rejects.toMatchObject({ kind: "network", sent: false });
+    await expect(api.state()).rejects.toMatchObject({ kind: "network", sent: false, superseded: true });
     expect(sent).toEqual([]);
     await api.state();
     expect(sent.map((s) => s.authorization)).toEqual(["Bearer tok_456"]);
@@ -722,8 +722,9 @@ describe("page proof before the token or a secret", () => {
   });
 
   it("says why the app is gone on the retry, or null while it answers", async () => {
-    server(honest);
+    const { sent } = server(honest);
     expect(await api.goneReason()).toBeNull();
+    expect(sent).toEqual([]); // the proof is enough: anything else would wait behind a long operation
     server(() => {
       throw new TypeError("Failed to fetch");
     });
