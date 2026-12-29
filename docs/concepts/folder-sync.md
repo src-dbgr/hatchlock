@@ -1698,10 +1698,14 @@ refusal rather than a lost edit or an applied change):
   a copy does not record which ones it dropped, and doing so would change its content hash.
 * *Decided (2026-12-15):* a sync-aware writer of phase 1 writes `ext.sync` on every change of an
   entry's content and into the tombstone of every purge; a new entry carries none (its vector is
-  empty, which is what materialisation makes of it). Setting and slot changes record nothing in
-  the state key `sync`. A removed slot is recorded by materialisation at the next merge (5.8, once
-  the first merge wrote `sync.slots`). A changed setting is **not**: materialisation counts it only on
-  top of an `lww` item (docs/sync-1.md 9.3), and nothing writes the first one before phase 2.
+  empty, which is what materialisation makes of it). Slot changes record nothing in
+  the state key `sync`: a removed slot is recorded by materialisation at the next merge (5.8, once
+  the first merge wrote `sync.slots`).
+* *Decided (2026-12-30):* a changed setting is recorded in `sync.lww` as docs/sync-1.md 9.2 says, once the vault has
+  the key `sync` (from its first merge or the set-up of folder sync on). Switching on what is on by default and was never switched off is no
+  change. If the record has no room, the setting changes without it. A re-key does not write the epoch chain, so a
+  change after one does it first; and the manual merge counts what is not recorded in the copy as it does in the
+  live vault, a setting changed by an older version included.
 * *Decided (2026-12-15):* the manual merge (8.4) refuses a copy made under another key with
   "re-keyed since, or another vault" instead of asking for the copy's master passphrase: the
   catch-up of 7.2 comes with phase 3, and the copy can still be taken in as a vault of its own
@@ -1719,9 +1723,10 @@ refusal rather than a lost edit or an applied change):
   or attachment id with other content, a capacity limit) refuses the whole merge, since the copy
   is its only peer; the refusal writes nothing.
 * *Decided (2026-12-15):* settings that no input recorded in `sync.lww` merge by the value-hash
-  tie of docs/sync-1.md 9.2, the same on every device, rather than "the live vault's stays". In
-  phase 1 that is every setting that differs: which side changed it, and when, plays no part, so a
-  merge can undo a change made in the live vault. The outcome of a merge names every setting of
+  tie of docs/sync-1.md 9.2, the same on every device, rather than "the live vault's stays". That
+  is a setting last changed before the vault's first merge, until it is changed again: which side changed it
+  plays no part, so a merge can undo a change made in the live vault. With a record, the side with more changes wins,
+  and between equal numbers the device id decides, not the time. The outcome of a merge names every setting of
   the live vault that changed (card number hints, browser access), so the user can check it.
 * *Decided (2026-12-15):* *Keep this version* (9.2) keeps the attachments of both versions on the
   entry (a copy's list does not show which shared attachment the losing version had dropped),
