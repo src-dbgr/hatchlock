@@ -1,3 +1,4 @@
+Approved: 2026-12-29 (reviewer)
 # Plan: a manual merge keeps the setting that was changed
 
 ## Task
