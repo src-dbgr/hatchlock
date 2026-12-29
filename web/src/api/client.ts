@@ -36,7 +36,7 @@ import type {
   StateInfo,
   VaultList,
 } from "./types";
-import { rememberedBreachFile } from "../lib/breachFile";
+import { breachFileChanged, breachFileFromState, rememberedBreachFile } from "../lib/breachFile";
 import { buildSecretFrame, type FrameField } from "../lib/secretFrame";
 import { buildUnlockFrame } from "../lib/unlockFrame";
 import { newNonce, PROOF_NONCE_HEADER, PROOF_PATH, verifyPageProof } from "../lib/instanceProof";
@@ -516,7 +516,12 @@ function keyFileChoiceFields(choice: KeyFileChoice): FrameField[] {
 }
 
 export const api = {
-  state: async (): Promise<StateInfo> => json<StateInfo>(await request("GET", "/api/state")),
+  state: async (): Promise<StateInfo> => {
+    const take = breachFileFromState();
+    const info = await json<StateInfo>(await request("GET", "/api/state"));
+    take(info.breachFile);
+    return info;
+  },
   /**
    * Why the app is gone, or null if it is still there (it proved itself or is busy, whatever it then
    * answers): the retry after a request that got no answer (lib/stopped). Asks for the state, which
@@ -832,12 +837,18 @@ export const api = {
     json<EntryDetails>(await request("PUT", `${entryPath(id)}/content`, { kind: "json", value: content })),
 
   /** Weak and reused passwords, computed on the server in memory; no password or hash comes back. */
-  passwordHealth: async (breachFile?: string): Promise<PasswordHealth> =>
-    json<PasswordHealth>(
-      breachFile === undefined
-        ? await request("GET", "/api/health")
-        : await request("POST", "/api/health", { kind: "json", value: { breachFile } }),
-    ),
+  passwordHealth: async (breachFile?: string): Promise<PasswordHealth> => {
+    if (breachFile === undefined) return json<PasswordHealth>(await request("GET", "/api/health"));
+    const report = await json<PasswordHealth>(await request("POST", "/api/health", { kind: "json", value: { breachFile } }));
+    breachFileChanged(report.breachFile ?? null); // the next new passphrase is checked against it
+    return report;
+  },
+
+  /** Forgets the remembered Pwned Passwords file (the file itself stays). */
+  forgetBreachFile: async (): Promise<void> => {
+    await request("DELETE", "/api/health/breach-file");
+    breachFileChanged(null);
+  },
 
   /** Renames a tag, ignoring case, on every entry in one transaction; entries that cannot change are named. */
   renameTag: async (from: string, to: string): Promise<TagRename> =>

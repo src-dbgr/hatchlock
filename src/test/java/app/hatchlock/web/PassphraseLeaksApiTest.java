@@ -59,12 +59,68 @@ class PassphraseLeaksApiTest {
         server = WebServer.start(vaults, new SecureRandom(), 600, "/web-test", null, () -> false, System::nanoTime,
                 System::currentTimeMillis);
         server.exportWorkFactor(10);
+        server.breachFiles(store());
         base = "http://localhost:" + server.port();
         token = server.launchUrl().substring(server.launchUrl().indexOf("#token=") + 7);
         TreeMap<String, Long> known = new TreeMap<>();
         known.put(BreachListTest.sha1(LEAKED), 3_645_804L);
         Path folder = Files.createDirectories(dir.resolve("Zürich downloads"));
         breaches = BreachListTest.breachFile(folder, 2000, "\r\n", known);
+    }
+
+    /** The remembered file of this test only; a new one is what the next start of the app has. */
+    private BreachFileStore store() {
+        return new BreachFileStore(() -> new InstanceDirectory(dir, java.util.List.of("settings"),
+                PrivateFiles.forCurrentUser()));
+    }
+
+    private JsonNode json(String method, String path, String body, int status) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(base + path)).header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/json").method(method, body == null
+                        ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body)).build();
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(status, response.statusCode(), response.body());
+        return response.body().isEmpty() ? null : JSON.readTree(response.body());
+    }
+
+    private String check(Path file) throws Exception {
+        return JSON.writeValueAsString(java.util.Map.of("breachFile", file.toString()));
+    }
+
+    @Test
+    void theFileOfTheLastCheckIsInEveryStateUntilItIsForgotten() throws Exception {
+        assertTrue(json("GET", "/api/state", null, 200).get("breachFile").isNull());
+        assertEquals(204, create(MASTER, null).statusCode());
+        json("POST", "/api/health", check(dir.resolve("missing.txt")), 400);
+        assertTrue(json("GET", "/api/state", null, 200).get("breachFile").isNull(), "only a file that worked");
+        assertTrue(json("GET", "/api/health", null, 200).get("breachFile").isNull());
+
+        JsonNode report = json("POST", "/api/health", check(breaches), 200);
+        assertEquals(breaches.toString(), report.get("breachFile").asText());
+        assertEquals("saved", report.get("breachFileRemembered").asText());
+        assertEquals(204, post("POST", "/api/lock", null, null).statusCode());
+        assertEquals(breaches.toString(), json("GET", "/api/state", null, 200).get("breachFile").asText(), "locked too");
+        json("DELETE", "/api/health/breach-file", null, 423);
+        server.breachFiles(store()); // the next start
+        assertEquals(breaches.toString(), json("GET", "/api/state", null, 200).get("breachFile").asText());
+
+        try (var master = app.hatchlock.crypto.Secret.fromPassphrase(MASTER.toCharArray())) {
+            vaults.unlockVault(master, null);
+        }
+        json("DELETE", "/api/health/breach-file", null, 204);
+        assertTrue(json("GET", "/api/state", null, 200).get("breachFile").isNull());
+        assertNull(store().path());
+    }
+
+    @Test
+    void aFailureToForgetIsAnAnswerOfItsOwn() throws Exception {
+        assertEquals(204, create(MASTER, null).statusCode());
+        server.breachFiles(new BreachFileStore(() -> {
+            throw new java.io.IOException("not private");
+        }));
+        assertEquals("untilStop", json("POST", "/api/health", check(breaches), 200).get("breachFileRemembered").asText());
+        assertEquals("SETTING_NOT_CHANGED", json("DELETE", "/api/health/breach-file", null, 500).get("reason").asText());
+        assertEquals(breaches.toString(), json("GET", "/api/state", null, 200).get("breachFile").asText());
     }
 
     @AfterEach

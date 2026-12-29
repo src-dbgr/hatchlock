@@ -1,5 +1,6 @@
 import { afterEach, vi } from "vitest";
 import { setLanguage } from "../i18n";
+import { breachFileChanged } from "../lib/breachFile";
 
 // Shared by all tests; the DOM part only applies to component tests (jsdom).
 if (typeof window !== "undefined") {
@@ -31,6 +32,7 @@ if (typeof window !== "undefined") {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  breachFileChanged(null); // kept in memory per tab, so per test
   setLanguage(null); // back to the browser language (English in the tests)
   vi.restoreAllMocks();
 });

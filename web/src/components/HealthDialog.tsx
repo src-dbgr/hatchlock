@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ApiError, api, isReadOnlyRefusal } from "../api/client";
 import type { DuplicateEntry, HealthIssue, PasswordHealth } from "../api/types";
 import { useApp } from "../context";
 import { formatDateTime, useI18n } from "../i18n";
-import { rememberBreachFile, rememberedBreachFile } from "../lib/breachFile";
+import { rememberedBreachFile, subscribeBreachFile } from "../lib/breachFile";
 import { formatDate } from "../lib/format";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { TrashIcon } from "./Icons";
@@ -40,6 +40,7 @@ export function HealthDialog({
   const duplicatesHeading = useRef<HTMLHeadingElement>(null);
   const [health, setHealth] = useState<PasswordHealth | null>(null);
   const [breachFile, setBreachFile] = useState(rememberedBreachFile);
+  const remembered = useSyncExternalStore(subscribeBreachFile, rememberedBreachFile);
   const [checkingFile, setCheckingFile] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const closeRef = useRef(onClose);
@@ -78,9 +79,26 @@ export function HealthDialog({
     setFileError(null);
     try {
       setHealth(await api.passwordHealth(path));
-      rememberBreachFile(path);
     } catch (err) {
       if (err instanceof ApiError && err.status === 400) setFileError(err.message);
+      else handleError(err);
+    } finally {
+      setCheckingFile(false);
+    }
+  };
+
+  const fileInput = useRef<HTMLInputElement>(null);
+  const forgetFile = async () => {
+    if (checkingFile) return;
+    setCheckingFile(true);
+    setFileError(null);
+    try {
+      await api.forgetBreachFile();
+      setBreachFile("");
+      notify(t("io.health.fileForgotten"), "success");
+      fileInput.current?.focus(); // the button, which had the focus, is gone
+    } catch (err) {
+      if (err instanceof ApiError && err.reason === "SETTING_NOT_CHANGED") setFileError(err.message);
       else handleError(err);
     } finally {
       setCheckingFile(false);
@@ -249,6 +267,7 @@ export function HealthDialog({
               <div className="health-breach-row">
                 <input
                   id="health-breach-file"
+                  ref={fileInput}
                   className="input"
                   value={breachFile}
                   onChange={(e) => setBreachFile(e.target.value)}
@@ -262,6 +281,18 @@ export function HealthDialog({
                   {checkingFile ? t("io.health.checkingFile") : t("io.health.checkFile")}
                 </button>
               </div>
+              {remembered !== "" ? (
+                <p className="field-hint">
+                  {t("io.health.fileRemembered", { file: remembered })}{" "}
+                  <button type="button" className="button button-ghost button-sm" onClick={() => void forgetFile()} disabled={checkingFile}>
+                    {t("io.health.forgetFile")}
+                  </button>
+                </p>
+              ) : null}
+              {health.breachFileRemembered === "untilStop" && remembered !== "" ? (
+                <p className="field-hint">{t("io.health.fileUntilStop")}</p>
+              ) : null}
+              {health.breachFileRemembered === "no" ? <p className="field-hint">{t("io.health.fileNotRemembered")}</p> : null}
               {fileError ? (
                 <p className="form-error" id="health-breach-error" role="alert">
                   {fileError}

@@ -2,6 +2,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { rememberedBreachFile } from "../lib/breachFile";
 import { installMock, renderApp, waitForVault } from "./harness";
 
 describe("password health", () => {
@@ -35,7 +36,6 @@ describe("password health", () => {
   it("looks the passwords up in a Pwned Passwords file and remembers its path", async () => {
     const mock = installMock();
     const user = userEvent.setup();
-    localStorage.removeItem("hatchlock.breachFile");
     renderApp();
     await waitForVault();
     await screen.findByText("Visa");
@@ -61,8 +61,67 @@ describe("password health", () => {
     expect(within(leaked).getByText("seen 48,211 times")).toBeTruthy();
     expect(within(leaked).getByText("seen 2 times")).toBeTruthy();
     expect(mock.callsTo("POST", "/api/health")).toHaveLength(2);
-    expect(localStorage.getItem("hatchlock.breachFile")).toBe("/data/pwnedpasswords.txt");
+    expect(mock.server.breachFile).toBe("/data/pwnedpasswords.txt");
+    expect(rememberedBreachFile()).toBe("/data/pwnedpasswords.txt"); // at once, without another state
+    expect(localStorage.getItem("hatchlock.breachFile")).toBeNull();
     expect(dialog.textContent).not.toContain("Leaked-But-Long-Passphrase-7");
+  });
+
+  it("forgets the remembered file, and says so if that fails", async () => {
+    const mock = installMock({ breachFile: "/data/pwnedpasswords.txt" });
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await screen.findByText("Visa");
+    await user.click(screen.getByRole("button", { name: /Check passwords/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Password health" });
+    const field = (await within(dialog).findByLabelText("Pwned Passwords file")) as HTMLInputElement;
+    expect(field.value).toBe("/data/pwnedpasswords.txt");
+
+    let fail = true;
+    mock.overrides.push((method) =>
+      fail && method === "DELETE"
+        ? new Response(JSON.stringify({ error: "x", reason: "SETTING_NOT_CHANGED" }), { status: 500, headers: { "Content-Type": "application/json" } })
+        : null,
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Forget this file" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("could not be changed");
+    expect(rememberedBreachFile()).toBe("/data/pwnedpasswords.txt");
+
+    fail = false;
+    await user.click(within(dialog).getByRole("button", { name: "Forget this file" }));
+    await waitFor(() => expect(within(dialog).queryByRole("button", { name: "Forget this file" })).toBeNull());
+    expect(field.value).toBe("");
+    expect(document.activeElement).toBe(field);
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(mock.server.breachFile).toBeNull();
+    expect(rememberedBreachFile()).toBe("");
+  });
+
+  it("says when the path is remembered only until the app stops, or not at all", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await screen.findByText("Visa");
+    await user.click(screen.getByRole("button", { name: /Check passwords/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Password health" });
+    let kept: "untilStop" | "no" = "untilStop";
+    mock.overrides.push((method, url) =>
+      method === "POST" && url === "/api/health"
+        ? new Response(
+            JSON.stringify({ checked: 0, issues: [], skipped: [], breachChecked: true, duplicates: [], breachFile: kept === "no" ? null : "/x.txt", breachFileRemembered: kept }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          )
+        : null,
+    );
+    await user.type(await within(dialog).findByLabelText("Pwned Passwords file"), "/x.txt");
+    await user.click(within(dialog).getByRole("button", { name: "Check against file" }));
+    await within(dialog).findByText(/only until the app stops/);
+    kept = "no";
+    await user.click(within(dialog).getByRole("button", { name: "Check against file" }));
+    await within(dialog).findByText(/cannot remember the path/);
+    expect(within(dialog).queryByText(/only until the app stops/)).toBeNull();
   });
 
   it("opens at the entry a browser asked about, once, and tells the app it was shown", async () => {

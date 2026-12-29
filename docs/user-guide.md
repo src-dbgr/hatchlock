@@ -231,13 +231,13 @@ on your computer, a few hundred bytes per password, without loading it.
    ```
 
 3. Check: `hatch health --breached /path/to/pwnedpasswords.txt`, or in the browser under
-   *Check passwords*, field *Pwned Passwords file* (the path is remembered in this browser).
+   *Check passwords*, field *Pwned Passwords file* (Hatchlock remembers the path on this computer; *Forget this file* removes it).
 
 Leaked passwords come first in the report, with how often they were seen. The NTLM version of the
 list (`-n`) does not work here; Hatchlock names it if you pick it. Download the file again now and
 then to include newer leaks.
 
-Once the browser remembers the file, every **new master passphrase** (create the vault, *Forgot
+Once the file is remembered, every **new master passphrase** (create the vault, *Forgot
 your master passphrase?*, *Change master passphrase*, *Something leaked?*) and every **export
 passphrase** is looked up in it too, on your computer, when you continue. A passphrase found there is
 refused ("Too weak: this passphrase appears … times in your Pwned Passwords file"); choose another

@@ -1,29 +1,46 @@
 /**
- * The Pwned Passwords file the user checked their passwords against ("Check passwords"): only its path, on this
- * computer, remembered after a check with it succeeded. The screens that set a new master or export passphrase
- * send the path along (header X-Breach-File), so the server can refuse a passphrase that the file lists
- * (DESIGN.md §6.2). Nothing is looked up online.
+ * The Pwned Passwords file the user last checked their passwords against ("Check passwords"): only its path, on
+ * this computer. The app remembers it (GET /api/state `breachFile`), since this page's own storage belongs to its
+ * address and the port changes at every start; here it is only kept in memory. The screens that set a new master or
+ * export passphrase send the path along (header X-Breach-File), so the server can refuse a passphrase that the file
+ * lists (DESIGN.md §6.2). Nothing is looked up online.
  */
 
-/** Where the path is remembered (localStorage). */
-export const BREACH_FILE_KEY = "hatchlock.breachFile";
+let current = "";
+/** Counts the changes made in this tab, so that a state asked for before one does not undo it. */
+let changes = 0;
+const listeners = new Set<() => void>();
 
-/** The remembered path, "" if none (or storage is unavailable). */
-export function rememberedBreachFile(): string {
-  try {
-    return (localStorage.getItem(BREACH_FILE_KEY) ?? "").trim();
-  } catch {
-    return "";
-  }
+function set(path: string | null | undefined): void {
+  const next = path ?? "";
+  if (next === current) return;
+  current = next;
+  for (const listener of [...listeners]) listener();
 }
 
-/** Remembers the path; if storage refuses it, it is typed again next time. */
-export function rememberBreachFile(path: string): void {
-  try {
-    localStorage.setItem(BREACH_FILE_KEY, path);
-  } catch {
-    // storage refused
-  }
+/** The remembered path, "" if none. */
+export function rememberedBreachFile(): string {
+  return current;
+}
+
+/** For useSyncExternalStore. */
+export function subscribeBreachFile(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** The app's answer to a check with a file, or null after it was forgotten. */
+export function breachFileChanged(path: string | null): void {
+  changes++;
+  set(path);
+}
+
+/** Call before the state is asked for; the result takes the answer's `breachFile`, unless it is out of date. */
+export function breachFileFromState(): (path: string | null | undefined) => void {
+  const asked = changes;
+  return (path) => {
+    if (asked === changes) set(path);
+  };
 }
 
 /** The last part of a path (either separator), for a short mention. */
