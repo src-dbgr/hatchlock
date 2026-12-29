@@ -1,3 +1,5 @@
+Approved: 2026-12-29 (reviewer)
+
 # Plan: only the merged file goes to the trash folder
 
 ## Task
