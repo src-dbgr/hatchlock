@@ -20,7 +20,7 @@ risky — a device counter or sequence number used twice loses an edit in a late
 ## Changes at a glance
 - new `sync/FolderSetup` (pure): vault mark (hash of the sync id), sync folder, exchange name, epoch, the
   last 16 publishes, own ids to retire
-- new `sync/HighWater` (pure): device, epoch, sequence number, manifest generation; text with a checksum
+- new `sync/HighWater` (pure): device, epoch, sequence number, sum of the counters given out, manifest generation; text with a checksum
 - new `sync/LiveState` (pure): of the open vault: sync id, epoch chain, publisher block, generation
 - new `vault/BackupExclusion`: the Time Machine attribute (`setxattr`), nothing on other systems
 - new `sync/LocalRecord` (pure): counters plus the optional setup; text form; decides whether the
@@ -31,7 +31,9 @@ risky — a device counter or sequence number used twice loses an edit in a late
 
 Rules, only for a vault with folder sync set up:
 1. New id if the `.hw` file is missing or damaged, names another id, has a larger generation than the vault, or
-   an epoch that is not in the vault's chain; or if the vault names this id as its publisher with a smaller
+   an epoch that is neither in the vault's chain nor that of its token salt (a version without sync re-keys without the
+   chain); or if the configuration is behind `.hw`: a smaller sum of counters, or a smaller last number in the epoch of
+   `.hw` (an old configuration under another computer's file, which alone would agree with it); or if the vault names this id as its publisher with a smaller
    sequence number in the same epoch than `.hw` or the configuration. Another publisher is no reason: computers that take
    turns on one vault file name each other, and numbers go on from the configuration and `.hw` anyway (concept 3.3
    changes here: not "all must agree"). Today's exact comparison of the counters stays, with or without folder sync.
@@ -50,8 +52,9 @@ Rules, only for a vault with folder sync set up:
 5. A publish records number and ident in the configuration, then in `.hw`, both with fsync, before it
    returns; if either fails it throws and nothing may be published. The number is one above the largest of
    vault, configuration and `.hw` in the current epoch, never above 2^53 − 1.
-6. macOS: the `.hw` file carries the Time Machine exclusion before it gets its name. If that fails the file is written all the same (concept 10: a backup of
-   it costs the detection, nothing else).
+6. macOS: the `.hw` file carries the Time Machine exclusion before it gets its name. If that fails the file is written all the same (concept 10: if a
+   backup then brings back vault, configuration and `.hw` together, the id stays and counters can be used twice, as
+   accepted there for Linux backup tools; the concept will say so).
 7. A folder fsync that the system refuses is ignored, as today: after a power loss at worst a false report of a second device.
 
 Not in this change: turning sync on, the cycle, `sync/<sha256>.idx`, files following a renamed vault (such
