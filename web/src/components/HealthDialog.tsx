@@ -95,6 +95,7 @@ export function HealthDialog({
     try {
       await api.forgetBreachFile();
       setBreachFile("");
+      setHealth((h) => (h === null ? h : { ...h, breachFileRemembered: null }));
       notify(t("io.health.fileForgotten"), "success");
       fileInput.current?.focus(); // the button, which had the focus, is gone
     } catch (err) {
@@ -284,15 +285,19 @@ export function HealthDialog({
               {remembered !== "" ? (
                 <p className="field-hint">
                   {t("io.health.fileRemembered", { file: remembered })}{" "}
-                  <button type="button" className="button button-ghost button-sm" onClick={() => void forgetFile()} disabled={checkingFile}>
+                  <button type="button" className="button button-ghost button-sm" onClick={() => void forgetFile()} aria-disabled={checkingFile}>
                     {t("io.health.forgetFile")}
                   </button>
                 </p>
               ) : null}
-              {health.breachFileRemembered === "untilStop" && remembered !== "" ? (
-                <p className="field-hint">{t("io.health.fileUntilStop")}</p>
-              ) : null}
-              {health.breachFileRemembered === "no" ? <p className="field-hint">{t("io.health.fileNotRemembered")}</p> : null}
+              {/* always there, so that its text is announced (as above) */}
+              <p className="field-hint" role="status">
+                {health.breachFileRemembered === "untilStop"
+                  ? t("io.health.fileUntilStop")
+                  : health.breachFileRemembered === "no"
+                    ? t("io.health.fileNotRemembered")
+                    : null}
+              </p>
               {fileError ? (
                 <p className="form-error" id="health-breach-error" role="alert">
                   {fileError}

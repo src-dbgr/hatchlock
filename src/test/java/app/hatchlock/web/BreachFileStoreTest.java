@@ -61,8 +61,41 @@ class BreachFileStoreTest {
 
     @Test
     void aRelativePathIsKeptAsAnAbsoluteOne() {
-        assertEquals(SAVED, store().remember(Path.of("lists/../pwned.txt")));
-        assertEquals(Path.of("pwned.txt").toAbsolutePath().normalize().toString(), store().path());
+        assertEquals(SAVED, store().remember(Path.of("pwned.txt")));
+        assertEquals(Path.of("pwned.txt").toAbsolutePath().toString(), store().path());
+    }
+
+    @Test
+    void aPathThroughALinkStillNamesTheFileThatWasChecked() throws Exception {
+        assumeTrue(posix());
+        Path lists = Files.createDirectories(home.resolve("data").resolve("sub")).getParent();
+        Files.writeString(lists.resolve("pwned.txt"), "x");
+        Path link = Files.createSymbolicLink(home.resolve("link"), lists.resolve("sub"));
+        Path used = link.resolve("..").resolve("pwned.txt");
+        assertTrue(Files.isRegularFile(used));
+        assertEquals(SAVED, store().remember(used));
+        assertTrue(Files.isRegularFile(Path.of(store().path())));
+    }
+
+    @Test
+    void theSameFileAgainIsNotWrittenAgain() throws Exception {
+        Path used = home.resolve("a.txt");
+        assertEquals(SAVED, store().remember(used));
+        Object before = Files.getLastModifiedTime(file);
+        Object key = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class).fileKey();
+        assertEquals(SAVED, store().remember(used));
+        assertEquals(before, Files.getLastModifiedTime(file));
+        assertEquals(key, Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class).fileKey());
+    }
+
+    @Test
+    void forgettingRemovesWhatACrashLeftToo() throws Exception {
+        assertEquals(SAVED, store().remember(home.resolve("a.txt")));
+        Files.writeString(file.resolveSibling("breach-file-1.tmp"), "/data/a.txt");
+        store().forget();
+        try (var files = Files.list(file.getParent())) {
+            assertEquals(List.of(), files.toList());
+        }
     }
 
     @Test

@@ -376,6 +376,7 @@ below are all the server sends (a test checks this list against the server and t
 | `ROTATION_OPEN` | 409 | `open` | the forget step while writable entries are still open on the rotation list |
 | `SAME_MASTER` | 400 |  | see `PUT /api/vault/master`; a re-key always needs a new master passphrase |
 | `SAME_NAME` | 400 |  | rename to the same name |
+| `SETTING_NOT_CHANGED` | 500 |  | a setting kept on this computer could not be changed (`DELETE /api/health/breach-file`) |
 | `SLOT_NOT_FOUND` | 409 |  | `POST /api/slots/remove` with an id the vault has no slot of (removed meanwhile); nothing changed |
 | `SLOT_NOT_REMOVABLE` | 409 | `kind`: `master` · `recovery` · `passkey` · `newer` | `POST /api/slots/remove` for a slot that is not a device slot of this version: the master and the recovery code have their own flows, passkeys are not removed by this version, and a slot of a newer version is kept as it is; nothing changed |
 | `SLOT_POLICY` | 409 | `problem`: `unknownSlot` · `tooMany` · `noRecovery` · `noMaster` | a change would leave a set of key slots the design does not allow |
@@ -409,7 +410,6 @@ below are all the server sends (a test checks this list against the server and t
 | `VAULT_READ_ONLY` | 409 | `readOnly`: `BACKUP_COPY` (`folder`, `file`) · `NOT_WRITABLE` (`what`: `file` · `folder`) · `NEWER_SLOT` | the vault is open read-only; nothing was written (also `readOnly.data` in `GET /api/state`) |
 | `VAULT_STATE` | 409/423 | `state` | the vault is in a state that does not allow the operation; answered as `VAULT_LOCKED`, `NO_VAULT` … when it is not unlocked |
 | `VAULT_STORAGE` | 500 |  | the vault database cannot be accessed |
-| `SETTING_NOT_CHANGED` | 500 |  | a setting kept on this computer could not be changed (`DELETE /api/health/breach-file`) |
 | `VAULT_TOO_NEW` | 409 | `format`, `version` (the first release that reads it, if known) | the vault has a newer format; nothing was written |
 | `WHITE_SPACE_AROUND` | 400 | `what`: `title` · `username` · `url` · `tag` | a value begins or ends with white space |
 | `WORD_COUNT` | 400 | `min`, `max` | `words` of `POST /api/passphrase` out of range |

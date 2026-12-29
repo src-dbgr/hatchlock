@@ -800,7 +800,8 @@ every device and every person sharing the folder.
 | Windows | `%LOCALAPPDATA%\Hatchlock\instances\` |
 
 The vault locks are in the folder `locks` beside it (`~/.local/state/hatchlock/locks/` on
-Linux). The instance files are named `<id>.instance` and `<id>.lock`, where `<id>` is the hex
+Linux), and what the browser app remembers on this computer is in `settings` (one file so far,
+9.16), private in the same way. The instance files are named `<id>.instance` and `<id>.lock`, where `<id>` is the hex
 SHA-256 of the UTF-8 bytes of the vault folder's real path
 (`Path.toRealPath()`, links resolved). A folder that has several spellings
 that the real path does not unify (hard links, bind mounts, `subst` drives,

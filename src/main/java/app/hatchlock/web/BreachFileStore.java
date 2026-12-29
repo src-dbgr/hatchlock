@@ -59,6 +59,8 @@ final class BreachFileStore {
     private final Location location;
     private boolean read;
     private String path;
+    /** The path known to be in the file, or null. */
+    private String saved;
 
     BreachFileStore(Location location) {
         this.location = location;
@@ -75,11 +77,16 @@ final class BreachFileStore {
     synchronized String path() {
         if (!read) {
             read = true;
-            try {
-                path = load();
-            } catch (IOException | RuntimeException e) {
-                path = null; // not private, a link, damaged: as if there were none
+            // a second try: another instance may be replacing the file at this moment
+            for (int attempt = 0; attempt < 2 && path == null; attempt++) {
+                try {
+                    path = load();
+                    break;
+                } catch (IOException | RuntimeException e) {
+                    // not private, a link, damaged: as if there were none
+                }
             }
+            saved = path;
         }
         return path;
     }
@@ -89,19 +96,24 @@ final class BreachFileStore {
         String absolute;
         byte[] content;
         try {
-            absolute = file.toAbsolutePath().normalize().toString();
+            // not normalized: "link/../x" names another file once a symbolic link is left out of it
+            absolute = file.toAbsolutePath().toString();
             BreachList.localPath(absolute); // a relative name in a network folder becomes a network path
             content = encode(absolute);
         } catch (CharacterCodingException | RuntimeException e) {
             return Remembered.NO;
         }
-        read = true;
+        if (absolute.equals(path()) && absolute.equals(saved)) {
+            return Remembered.SAVED;
+        }
         path = absolute;
+        saved = null;
         try {
             if (content.length > PrivateFiles.MAX_SIZE) {
                 throw new IOException("the path is too long");
             }
             write(content);
+            saved = absolute;
             return Remembered.SAVED;
         } catch (IOException | RuntimeException e) {
             try {
@@ -126,6 +138,7 @@ final class BreachFileStore {
         }
         read = true;
         path = null;
+        saved = null;
     }
 
     /** Strict UTF-8: a name with half a surrogate pair (possible on Windows) is refused, not altered. */
@@ -171,6 +184,11 @@ final class BreachFileStore {
         Path folder = location.directory().existing().orElse(null);
         if (folder != null) {
             Files.deleteIfExists(folder.resolve(FILE));
+            try (var leftovers = Files.newDirectoryStream(folder, FILE + "-*.tmp")) { // of a crash: they hold a path too
+                for (Path leftover : leftovers) {
+                    Files.deleteIfExists(leftover);
+                }
+            }
         }
     }
 }

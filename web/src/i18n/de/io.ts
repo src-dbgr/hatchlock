@@ -187,7 +187,7 @@ export const io: Translation<typeof source> = {
   "io.health.checkFile": "Mit Datei prüfen",
   "io.health.fileRemembered": "Auch neue Master- und Export-Passwörter werden mit {file} abgeglichen.",
   "io.health.forgetFile": "Diese Datei vergessen",
-  "io.health.fileForgotten": "Die Pwned-Passwords-Datei ist nicht mehr gemerkt. Die Datei selbst wurde nicht verändert.",
+  "io.health.fileForgotten": "Hatchlock merkt sich die Pwned-Passwords-Datei nicht mehr. Die Datei selbst wurde nicht verändert.",
   "io.health.fileUntilStop": "Hatchlock konnte diesen Pfad nicht speichern und merkt ihn sich nur, bis die App beendet wird.",
   "io.health.fileNotRemembered": "Hatchlock kann sich den Pfad der eben verwendeten Datei nicht merken.",
   "io.health.showEntry": "{title} anzeigen",

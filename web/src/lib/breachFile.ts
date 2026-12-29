@@ -7,8 +7,10 @@
  */
 
 let current = "";
-/** Counts the changes made in this tab, so that a state asked for before one does not undo it. */
-let changes = 0;
+/** Numbers the requests for the state and the changes made in this tab, in the order they began. */
+let latest = 0;
+/** The number that `current` comes from: an answer to anything that began earlier is out of date. */
+let applied = 0;
 const listeners = new Set<() => void>();
 
 function set(path: string | null | undefined): void {
@@ -31,15 +33,17 @@ export function subscribeBreachFile(listener: () => void): () => void {
 
 /** The app's answer to a check with a file, or null after it was forgotten. */
 export function breachFileChanged(path: string | null): void {
-  changes++;
+  applied = ++latest;
   set(path);
 }
 
 /** Call before the state is asked for; the result takes the answer's `breachFile`, unless it is out of date. */
 export function breachFileFromState(): (path: string | null | undefined) => void {
-  const asked = changes;
+  const asked = ++latest;
   return (path) => {
-    if (asked === changes) set(path);
+    if (asked < applied) return;
+    applied = asked;
+    set(path);
   };
 }
 
