@@ -175,6 +175,23 @@ describe("the tab after the app is gone", () => {
     expect(mock.proofs).toHaveLength(proofs + 2);
   }, RETRY_DELAY_MS + 8000);
 
+  it("asks nothing again once the app was unmounted", async () => {
+    const mock = installMock();
+    const app = renderApp();
+    await waitForVault();
+    await screen.findByText("github.com");
+    const proofs = mock.proofs.length;
+    mock.server.quit = true;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(mock.proofs).toHaveLength(proofs + 1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100))); // the retry is waiting
+    app.unmount();
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS + 300));
+    expect(mock.proofs).toHaveLength(proofs + 1);
+  }, RETRY_DELAY_MS + 8000);
+
   it("keeps the tab when the retry gets an answer (a transient failure)", async () => {
     const mock = installMock();
     renderApp();

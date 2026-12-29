@@ -142,7 +142,9 @@ export function App() {
           if (stoppedRef.current || checkingRef.current) return;
           checkingRef.current = true;
           const session = sessionRef.current;
-          void goneReason(api.goneReason).then((gone) => {
+          // unmounted, stopped or replaced by a second start meanwhile: nothing is asked for it any more
+          const outdated = () => stoppedRef.current || sessionRef.current !== session;
+          void goneReason(async () => (outdated() ? null : api.goneReason())).then((gone) => {
             if (sessionRef.current !== session) return;
             checkingRef.current = false;
             if (stoppedRef.current) return; // found out meanwhile: the tab already shows why
