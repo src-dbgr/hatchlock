@@ -9,13 +9,18 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
@@ -474,10 +479,7 @@ public final class VaultDirectory {
      * @throws UnfinishedTransactionException if there is one
      */
     private void requireNoHotJournal(String name) {
-        requireNoHotJournal(fileOf(name), name);
-    }
-
-    private static void requireNoHotJournal(Path vaultFile, String name) {
+        Path vaultFile = fileOf(name);
         if (isHotJournal(vaultFile.resolveSibling(vaultFile.getFileName() + "-journal"))) {
             throw new UnfinishedTransactionException(name);
         }
@@ -639,12 +641,28 @@ public final class VaultDirectory {
      * but is the vault {@code work}, with the same lock ({@link VaultLock}). A file that is a vault under another name
      * by a link needs that vault's lock as well.
      *
+     * @param sha256 the hash of the file that was merged ({@link MergeOutcome#sha256}): a sync service may have
+     *               replaced the file since, and changes that nobody merged must not end up in the trash
      * @return the file in the trash
      * @throws IllegalArgumentException       if the file does not exist
      * @throws VaultInUseException            if an instance has the file open, under either name
-     * @throws UnfinishedTransactionException if there is a hot journal next to it
+     * @throws CopyUnfinishedException        if there is a hot journal next to it
+     * @throws UnfinishedTransactionException if there is one next to the vault it is under another name
+     * @throws CopyChangedException           if it is not the file that was merged
      */
-    public Path trashConflictCopy(Path copy) {
+    public Path trashConflictCopy(Path copy, String sha256) {
+        return trashConflictCopy(copy, sha256, () -> {
+        });
+    }
+
+    /** What a test does between the reading of the file and its move. */
+    @FunctionalInterface
+    interface Meanwhile {
+        void run() throws IOException;
+    }
+
+    /** {@link #trashConflictCopy}, running {@code meanwhile} right after the file was read (tests). */
+    Path trashConflictCopy(Path copy, String sha256, Meanwhile meanwhile) {
         Path source = copy.toAbsolutePath().normalize();
         if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("There is no file " + source);
@@ -653,11 +671,52 @@ public final class VaultDirectory {
         try (VaultLock copyLock = VaultLock.acquire(source);
              VaultLock vaultLock = vault == null || VaultLock.sameLock(source, fileOf(vault)) ? null
                      : VaultLock.acquire(fileOf(vault))) {
-            requireNoHotJournal(source, stemOf(source));
             if (vault != null) {
-                requireNoHotJournal(vault);
+                requireNoHotJournal(vault); // first: where case is ignored, both names have one journal
             }
+            String name = source.getFileName().toString();
+            if (isHotJournal(source.resolveSibling(name + "-journal"))) {
+                throw new CopyUnfinishedException(name);
+            }
+            requireSameFile(source, sha256, meanwhile);
             return moveToTrash(source);
+        }
+    }
+
+    /** The file is hashed, and must be the same one (not replaced by a rename, not written) right after that. */
+    private static void requireSameFile(Path file, String sha256, Meanwhile meanwhile) {
+        String name = file.getFileName().toString();
+        try {
+            BasicFileAttributes before = attributes(file);
+            if (before.size() > SqliteVault.MAX_MERGE_FILE || !sha256(file).equals(sha256)) {
+                throw new CopyChangedException(name);
+            }
+            meanwhile.run();
+            BasicFileAttributes after = attributes(file);
+            if (!Objects.equals(before.fileKey(), after.fileKey()) || before.size() != after.size()
+                    || !before.lastModifiedTime().equals(after.lastModifiedTime())) {
+                throw new CopyChangedException(name);
+            }
+        } catch (IOException e) {
+            throw new VaultStorageException("Cannot read " + file + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static BasicFileAttributes attributes(Path file) throws IOException {
+        return Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /** SHA-256 of a file as 64 hex digits, read through one buffer (the app never frees memory while it runs). */
+    static String sha256(Path file) throws IOException {
+        try (InputStream in = Files.newInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[64 * 1024];
+            for (int n; (n = in.read(buffer)) > 0; ) {
+                digest.update(buffer, 0, n);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 

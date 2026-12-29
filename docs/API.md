@@ -269,6 +269,8 @@ below are all the server sends (a test checks this list against the server and t
 | `BODY_TOO_LARGE` | 413 |  | the body is larger than the endpoint takes |
 | `BREACH_FILE_INVALID` | 400 | `problem`: `notAFile` · `ntlm` · `format` · `incomplete` · `path` · `unreadable`; `file` | the Pwned Passwords file of `POST /api/health` cannot be used |
 | `CHARACTER_CLASS_REQUIRED` | 400 |  | a policy without character classes |
+| `COPY_CHANGED` | 409 | `file` | a conflict copy is not the file that was merged any more (a sync service replaced it); it was not moved: merge it again |
+| `COPY_UNFINISHED` | 409 | `file` | a conflict copy has an interrupted change next to it (a `-journal` file); it was not moved |
 | `CSV_EMPTY` | 400 |  | an empty CSV file |
 | `CSV_INVALID` | 400 | `problem`: `utf8` · `afterQuote` · `openQuote` · `longField` · `longRow` · `manyFields` · `manyRows`; `line`; `max` for a limit | unreadable CSV |
 | `CSV_UNKNOWN_FORMAT` | 400 |  | no header with a password and a name or URL column |
@@ -404,7 +406,7 @@ below are all the server sends (a test checks this list against the server and t
 | `URL_NOT_REMOVABLE` | 400 | `count` | the URL of an entry with several websites cannot be removed by `PUT /api/entries/{id}` |
 | `USERNAME_ONLY_LOGIN` | 400 |  | only a login has a username |
 | `VALUE_INVALID_CHARACTER` | 400 |  | a text with an unpaired surrogate |
-| `VALUE_REQUIRED` | 400 | `what`: `master` · `newMaster` · `exportPassphrase` · `kind` · `fieldKind` · `keyFile` · `files` · `order` · `enabled` · `breachFile` · `characterClasses` · `policy` · `file` | a required value is empty or missing |
+| `VALUE_REQUIRED` | 400 | `what`: `master` · `newMaster` · `exportPassphrase` · `kind` · `fieldKind` · `keyFile` · `files` · `order` · `enabled` · `breachFile` · `characterClasses` · `policy` · `file` · `sha256` | a required value is empty or missing |
 | `VAULT_ALREADY_CREATED` | 409 |  | `POST /api/vault` on a vault that exists |
 | `VAULT_CORRUPTED` | 500 |  | the vault data failed its integrity check |
 | `VAULT_EXISTS` | 409 |  | a vault of that name exists |
@@ -1110,22 +1112,27 @@ The file is copied into a private temporary file and verified with the vault's
 key (DESIGN.md 9.21); it is never changed. Every version of every entry is kept
 (see "Conflict copies"); unlock methods are never taken from the copy. One
 transaction: a refusal writes nothing.
-→ `200 { "changed": true, "added": 1, "updated": 2, "removed": 0, "copies": ["<id>"], "heldSlots": 0, "settings": [] }`
+→ `200 { "changed": true, "added": 1, "updated": 2, "removed": 0, "copies": ["<id>"], "heldSlots": 0, "settings": [], "sha256": "<64 hex digits>" }`
 (`changed` false: the vault held everything already and nothing was written;
 `added`, `updated`, `removed`: entries; `copies`: the conflict copies made;
 `heldSlots`: unlock methods that differ and were not taken over; `settings`:
-`cardNumberHint` or `browserAccess` where the copy's value was taken)
+`cardNumberHint` or `browserAccess` where the copy's value was taken; `sha256`: the
+hash of the file that was merged, for `POST /api/vault/merge/trash`)
 · `400 VALUE_REQUIRED` (`what: "file"`) not a listed copy
 · `400` not a vault file of this format · `409 MERGE_REFUSED` (`problem`)
 · `409 MEMORY_LOW` (too little free memory for this copy right now)
 · `409 VAULT_READ_ONLY` · `423`.
 
 #### `POST /api/vault/merge/trash` – move a merged conflict copy into the trash folder
-Body `{ "file": "vault (conflicted copy 2026-12-24).db" }`: a file name of `conflictCopies`, as for the
-merge. The file is moved to `.trash/` of the vault folder; nothing is deleted.
+Body `{ "file": "vault (conflicted copy 2026-12-24).db", "sha256": "<64 hex digits>" }`: a file name of
+`conflictCopies`, as for the merge, and the `sha256` its merge answered. The file is moved to `.trash/` of the
+vault folder; nothing is deleted. A file that a sync service replaced since the merge holds changes that were
+not merged: it stays where it is.
 → `200 { "trashedTo": "/…/.trash/vault (conflicted copy 2026-12-24).db" }`
-· `400 VALUE_REQUIRED` (`what: "file"`) · `409 VAULT_IN_USE` an instance has the file open
-· `409 UNFINISHED_TRANSACTION` a `-journal` file of an interrupted change lies next to it · `423`.
+· `400 VALUE_REQUIRED` (`what`: `file` or `sha256`) · `409 VAULT_IN_USE` an instance has the file open
+· `409 COPY_CHANGED` it is not the file that was merged · `409 COPY_UNFINISHED` a `-journal` file of an
+interrupted change lies next to it · `409 UNFINISHED_TRANSACTION` the file is a vault of the folder under
+another name, and that vault has one · `423`.
 
 #### `POST /api/vaults/open` – switch to another vault
 Body: `{ "name": "work" }`. Locks the current vault (wiping its keys) and

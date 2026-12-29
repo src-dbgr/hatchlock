@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -196,25 +197,61 @@ class MergeApiTest {
                 .get("details").get("conflict");
     }
 
+    private HttpResponse<String> trash(String file, String sha256) throws Exception {
+        return send("POST", "/api/vault/merge/trash", "application/json",
+                JSON.writeValueAsBytes(java.util.Map.of("file", file, "sha256", sha256)));
+    }
+
+    private String hash(Path file) throws Exception {
+        return java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+    }
+
     @Test
     void aMergedCopyIsMovedToTheTrashFolderOnlyByItsListedName() throws Exception {
         start();
-        String path = "/api/vault/merge/trash";
-        assertReason(send("POST", path, "application/json", JSON.writeValueAsBytes(java.util.Map.of("file", COPY))), 423,
-                "VAULT_LOCKED");
+        String sha256 = hash(dir.resolve(COPY));
+        assertReason(trash(COPY, sha256), 423, "VAULT_LOCKED");
         unlock();
         for (String file : List.of("vault.db", "../" + COPY, ".trash/x.db")) {
-            assertReason(send("POST", path, "application/json", JSON.writeValueAsBytes(java.util.Map.of("file", file))),
-                    400, "VALUE_REQUIRED");
+            assertReason(trash(file, sha256), 400, "VALUE_REQUIRED");
         }
-        assertEquals(200, merge(COPY).statusCode());
+        assertEquals(sha256, JSON.readTree(merge(COPY).body()).get("sha256").asText(), "the file that was merged");
         assertTrue(Files.exists(dir.resolve(COPY)), "the merge leaves it");
-        HttpResponse<String> moved = send("POST", path, "application/json",
-                JSON.writeValueAsBytes(java.util.Map.of("file", COPY)));
+        assertEquals(sha256, JSON.readTree(merge(COPY).body()).get("sha256").asText(), "also if nothing changed");
+        HttpResponse<String> moved = trash(COPY, sha256);
         assertEquals(200, moved.statusCode(), moved.body());
         Path trashed = Path.of(JSON.readTree(moved.body()).get("trashedTo").asText());
         assertTrue(Files.isRegularFile(trashed) && trashed.getParent().endsWith(".trash"), trashed.toString());
         assertFalse(Files.exists(dir.resolve(COPY)));
+    }
+
+    @Test
+    void aCopyReplacedSinceItsMergeIsNotMovedToTheTrashFolder() throws Exception {
+        start();
+        unlock();
+        String merged = JSON.readTree(merge(COPY).body()).get("sha256").asText();
+        Path copy = dir.resolve(COPY);
+        byte[] newer = Files.readAllBytes(copy);
+        newer[newer.length - 1] ^= 1;
+        Files.write(copy, newer); // the sync service brings another state
+        HttpResponse<String> answer = trash(COPY, merged);
+        assertReason(answer, 409, "COPY_CHANGED");
+        assertEquals(COPY, JSON.readTree(answer.body()).get("file").asText());
+        assertArrayEquals(newer, Files.readAllBytes(copy));
+        assertFalse(Files.exists(dir.resolve(".trash")));
+    }
+
+    @Test
+    void movingACopyNeedsTheHashOfItsMerge() throws Exception {
+        start();
+        unlock();
+        HttpResponse<String> answer = send("POST", "/api/vault/merge/trash", "application/json",
+                JSON.writeValueAsBytes(java.util.Map.of("file", COPY)));
+        assertReason(answer, 400, "VALUE_REQUIRED");
+        assertEquals("sha256", JSON.readTree(answer.body()).get("what").asText());
+        assertEquals(400, send("POST", "/api/vault/merge", "application/json",
+                JSON.writeValueAsBytes(java.util.Map.of("file", COPY, "sha256", "0"))).statusCode(), "not a field of the merge");
     }
 
     /** A listed name can be the open vault itself (another spelling where case does not matter; here a hard link). */
@@ -224,9 +261,9 @@ class MergeApiTest {
         start();
         unlock();
         Path same = Files.createLink(dir.resolve("vault (conflicted copy 2026-12-25).db"), dir.resolve("vault.db"));
-        HttpResponse<String> answer = send("POST", "/api/vault/merge/trash", "application/json",
-                JSON.writeValueAsBytes(java.util.Map.of("file", same.getFileName().toString())));
+        HttpResponse<String> answer = trash(same.getFileName().toString(), hash(same));
         assertEquals(400, answer.statusCode(), answer.body());
+        assertTrue(answer.body().contains("the vault itself"), answer.body());
         assertTrue(Files.exists(same));
     }
 
@@ -235,15 +272,15 @@ class MergeApiTest {
         start();
         unlock();
         Path copy = dir.resolve(COPY);
-        byte[] body = JSON.writeValueAsBytes(java.util.Map.of("file", COPY));
+        String sha256 = hash(copy);
         try (var open = app.hatchlock.vault.VaultLock.acquire(copy)) {
-            assertReason(send("POST", "/api/vault/merge/trash", "application/json", body), 409, "VAULT_IN_USE");
+            assertReason(trash(COPY, sha256), 409, "VAULT_IN_USE");
         }
         Path journal = Files.writeString(dir.resolve(COPY + "-journal"), "hot");
-        assertReason(send("POST", "/api/vault/merge/trash", "application/json", body), 409, "UNFINISHED_TRANSACTION");
+        assertReason(trash(COPY, sha256), 409, "COPY_UNFINISHED");
         assertTrue(Files.exists(copy));
         Files.delete(journal);
-        assertEquals(200, send("POST", "/api/vault/merge/trash", "application/json", body).statusCode());
+        assertEquals(200, trash(COPY, sha256).statusCode());
     }
 
     @Test

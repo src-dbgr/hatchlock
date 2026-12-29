@@ -540,6 +540,8 @@ export interface MergeResult {
   heldSlots: number;
   /** Settings the copy's value replaced: "cardNumberHint", "browserAccess". */
   settings: string[];
+  /** The hash of the file that was merged: only this file may go to the trash folder. */
+  sha256: string;
 }
 
 /** The details of an entry of the list: what the entry does not carry already (title = site, username, notes, dates). */

@@ -159,9 +159,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
      * @return the file in the trash
      * @throws IllegalArgumentException       if it is the current vault, or does not exist
      * @throws VaultInUseException            if an instance has it open
-     * @throws UnfinishedTransactionException if there is a hot journal next to it
+     * @throws CopyUnfinishedException        if there is a hot journal next to it
+     * @throws UnfinishedTransactionException if there is one next to the vault it is under another name
+     * @throws CopyChangedException           if it is not the file that was merged
      */
-    public synchronized Path trashCopy(Path copy) {
+    public synchronized Path trashCopy(Path copy, String sha256) {
         Path open = directory.fileOf(currentName);
         try {
             if (Files.exists(copy) && Files.exists(open) && Files.isSameFile(copy, open)) {
@@ -170,7 +172,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         } catch (IOException e) {
             throw new VaultStorageException("Cannot read " + copy + ": " + e.getMessage(), e);
         }
-        return directory.trashConflictCopy(copy);
+        return directory.trashConflictCopy(copy, sha256);
     }
 
     /**

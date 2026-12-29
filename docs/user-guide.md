@@ -373,7 +373,8 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   passphrase, recovery code and passkeys of the vault are never taken from the
   copy, and a damaged copy is refused with nothing changed. Merging the same copy
   again changes nothing. The file itself is not changed: afterwards the app
-  offers to move it to the trash folder of the vaults (`.trash`), and after the
+  offers to move it to the trash folder of the vaults (`.trash`) — unless your sync
+  service has replaced it since: then merge it again first — and after the
   command you delete it yourself. The summary names any setting (card number hints, browser access)
   that was taken from the copy; check it in the app.
 - **Review second versions:** after a merge the list says how many entries were

@@ -15,9 +15,11 @@ import java.util.UUID;
  * @param settings    settings the copy's value replaced ({@code cardNumberHint}, {@code browserAccess}): a setting
  *                    that differs is merged by a rule that gives every device the same result (docs/sync-1.md 9.2),
  *                    not by which side changed it last
+ * @param sha256      SHA-256 (64 hex digits) of the file, read before it was copied for the merge: only a file that
+ *                    still has it may be moved to the trash as merged
  */
 public record MergeOutcome(boolean changed, int added, int updated, int removed, List<UUID> copies, int heldSlots,
-                           List<String> settings) {
+                           List<String> settings, String sha256) {
 
     public MergeOutcome {
         copies = List.copyOf(copies);

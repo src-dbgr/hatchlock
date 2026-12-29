@@ -31,6 +31,8 @@ import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.AttachmentDamagedException;
 import app.hatchlock.vault.AttachmentInfo;
+import app.hatchlock.vault.CopyChangedException;
+import app.hatchlock.vault.CopyUnfinishedException;
 import app.hatchlock.vault.CurrentVaultException;
 import app.hatchlock.vault.HeapCheck;
 import app.hatchlock.vault.DuplicateMode;
@@ -371,15 +373,20 @@ final class ApiHandler implements HttpHandler {
 
     /** What a merge of a conflict copy did (POST /api/vault/merge). */
     record MergeDto(boolean changed, int added, int updated, int removed, List<String> copies, int heldSlots,
-                    List<String> settings) {
+                    List<String> settings, String sha256) {
         static MergeDto of(MergeOutcome o) {
             return new MergeDto(o.changed(), o.added(), o.updated(), o.removed(),
-                    o.copies().stream().map(java.util.UUID::toString).toList(), o.heldSlots(), o.settings());
+                    o.copies().stream().map(java.util.UUID::toString).toList(), o.heldSlots(), o.settings(),
+                    o.sha256());
         }
     }
 
-    /** POST /api/vault/merge and /api/vault/merge/trash: a file of {@code conflictCopies} (GET /api/vaults), by its name. */
+    /** POST /api/vault/merge: a file of {@code conflictCopies} (GET /api/vaults), by its name. */
     record MergeRequest(String file) {
+    }
+
+    /** POST /api/vault/merge/trash: the same, with the {@code sha256} that its merge answered. */
+    record TrashCopyRequest(String file, String sha256) {
     }
 
     private EntryDto dto(Entry entry) {
@@ -690,6 +697,10 @@ final class ApiHandler implements HttpHandler {
         } catch (VaultTooNewException e) {
             sendTooNew(exchange, e.format());
         } catch (UnfinishedTransactionException e) {
+            sendCoded(exchange, 409, e.getMessage(), e);
+        } catch (CopyUnfinishedException e) {
+            sendCoded(exchange, 409, e.getMessage(), e);
+        } catch (CopyChangedException e) {
             sendCoded(exchange, 409, e.getMessage(), e);
         } catch (VaultStorageException e) {
             sendError(exchange, 500, "The vault database could not be accessed", Code.VAULT_STORAGE);
@@ -1231,23 +1242,29 @@ final class ApiHandler implements HttpHandler {
     private void mergeCopy(HttpExchange exchange) throws IOException {
         requireVaults();
         requireUnlocked();
-        Http.sendJson(exchange, 200, MergeDto.of(vault.mergeCopy(conflictCopy(exchange))));
+        Http.sendJson(exchange, 200, MergeDto.of(vault.mergeCopy(
+                conflictCopy(Http.readJson(exchange, MergeRequest.class).file()))));
     }
 
     /** Moves a conflict copy, once merged, into the trash folder of the vault folder; nothing is deleted. */
     private void trashConflictCopy(HttpExchange exchange) throws IOException {
         requireVaults();
         requireUnlocked();
-        Path trashed = vaults.trashCopy(conflictCopy(exchange));
+        TrashCopyRequest request = Http.readJson(exchange, TrashCopyRequest.class);
+        Path copy = conflictCopy(request.file());
+        if (request.sha256() == null) {
+            throw new InvalidInputException(Code.VALUE_REQUIRED, "The hash of the merged file is missing",
+                    Map.of("what", "sha256"));
+        }
+        Path trashed = vaults.trashCopy(copy, request.sha256());
         Http.sendJson(exchange, 200, new TrashedDto(trashed.toString()));
     }
 
-    /** The file a {@link MergeRequest} names: one that {@code conflictCopies} lists, never a path from the request. */
-    private Path conflictCopy(HttpExchange exchange) throws IOException {
-        MergeRequest request = Http.readJson(exchange, MergeRequest.class);
+    /** The file a request names: one that {@code conflictCopies} lists, never a path from the request. */
+    private Path conflictCopy(String name) {
         return vaults.directory().conflictCopies().stream()
                 .map(VaultDirectory.ConflictCopy::file)
-                .filter(f -> request.file() != null && f.getFileName().toString().equals(request.file()))
+                .filter(f -> f.getFileName().toString().equals(name))
                 .findFirst()
                 .orElseThrow(() -> new InvalidInputException(Code.VALUE_REQUIRED, "Choose one of the possible conflict"
                         + " copies of the vault folder", Map.of("what", "file")));
