@@ -283,7 +283,7 @@ class MergeApiTest {
         assertEquals(200, trash(COPY, sha256).statusCode());
     }
 
-    /** Refused with a code of its own and nothing touched; then what the web app's text advises leads to the merge. */
+    /** Refused with a code of its own and nothing touched; then the steps of the user guide lead to the merge. */
     @Test
     void aCopyWithAnUnfinishedChangeIsNotMerged() throws Exception {
         start();

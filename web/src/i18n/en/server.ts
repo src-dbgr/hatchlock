@@ -213,7 +213,7 @@ export const server = {
     "The copy was made under another key (this vault was re-keyed since, or it is another vault): it cannot be merged. Nothing was changed.",
   "server.MERGE_REFUSED.damaged": "The copy is damaged or does not belong to this vault. Nothing was changed.",
   "server.MERGE_REFUSED.unfinished":
-    "Next to the file “{file}” lies “{file}-journal” with an unfinished change. The file was not merged. If your sync service is still working, try again later. Otherwise copy both in the same folder as “copy.db” and “copy.db-journal”, unlock the vault “copy” once, switch back, rename “copy.db” to “copy 2.db” and merge that.",
+    "Next to the file “{file}” lies “{file}-journal” with an unfinished change. The file was not merged. If your sync service is still working, try again later; otherwise the user guide has the steps.",
   "server.MERGE_REFUSED.too-large": "The copy is larger than 128 MiB, more than Hatchlock merges. Nothing was changed.",
   "server.MERGE_REFUSED.attachment-limit":
     "Together, the vault and the copy hold more than 32 MiB of attachments. Delete attachments in the vault or in the copy first. Nothing was changed.",
