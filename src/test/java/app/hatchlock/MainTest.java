@@ -2,6 +2,7 @@ package app.hatchlock;
 
 import app.hatchlock.cli.Arguments;
 import app.hatchlock.vault.VaultDirectory;
+import app.hatchlock.web.BrowserLauncher.Outcome;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -191,6 +192,33 @@ class MainTest {
             assertTrue(Main.exclusiveBindRefusal(os, "false").isEmpty(), String.valueOf(os));
             assertTrue(Main.exclusiveBindRefusal(os, null).isEmpty(), String.valueOf(os));
         }
+    }
+
+    /**
+     * The address holds the session token: it is printed only when the browser may not show the page (or was not
+     * asked for), and then exactly the two lines of a start without a browser.
+     */
+    @Test
+    void theAddressIsPrintedUnlessTheBrowserOpenedIt() {
+        String url = "http://localhost:4711/#token=abc";
+        String address = "Open this address in your browser (it contains your session key, keep it private):\n  " + url + "\n";
+        assertEquals("", opened(true, Outcome.OPENED, url, null));
+        assertEquals("Opened it.\n", opened(true, Outcome.OPENED, url, "Opened it."));
+        for (String message : java.util.Arrays.asList(null, "Opened it.")) {
+            assertEquals(address, opened(true, Outcome.UNKNOWN, url, message), "the opener still runs: no browser may have appeared");
+            assertEquals(address, opened(true, Outcome.FAILED, url, message));
+            assertEquals(address, opened(false, null, url, message), "--no-browser asks no browser");
+        }
+    }
+
+    private static String opened(boolean openBrowser, Outcome outcome, String url, String message) {
+        var out = new java.io.ByteArrayOutputStream();
+        Main.openOrPrintAddress(openBrowser, asked -> {
+            assertTrue(openBrowser, "no browser was asked for");
+            assertEquals(url, asked);
+            return outcome;
+        }, url, message, new java.io.PrintStream(out, true, java.nio.charset.StandardCharsets.UTF_8));
+        return out.toString(java.nio.charset.StandardCharsets.UTF_8).replace("\r\n", "\n");
     }
 
     /** Only the browser app started by the app's own launcher (from the desktop) shows a refusal in the browser. */

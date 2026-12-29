@@ -7,6 +7,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -27,13 +28,33 @@ public final class BrowserLauncher {
     static final long GRACE_MILLIS = 30_000;
     /** How long a start that hands off and then exits waits before deleting the file. */
     static final long HAND_OFF_WAIT_MILLIS = 10_000;
+    /** How long the system's opener may take before the start goes on without its answer. */
+    static final long OPENER_MILLIS = 10_000;
+
+    /** What the system's opener ({@code open}, {@code xdg-open}, {@code rundll32}) told about the page. */
+    public enum Outcome {
+        /** It ended without an error. */
+        OPENED,
+        /**
+         * It is still running: {@code xdg-open} without a desktop environment stays until the browser it started
+         * ends, but it may also hang and no browser has appeared.
+         */
+        UNKNOWN,
+        /** It ended with an error or could not be started. */
+        FAILED
+    }
+
+    /** The times of a launch, shorter in tests. */
+    record Times(long openerMillis, long handOffMillis, long graceMillis) {
+        static final Times DEFAULT = new Times(OPENER_MILLIS, HAND_OFF_WAIT_MILLIS, GRACE_MILLIS);
+    }
 
     /**
      * Opens the page for an app that keeps running: the file is deleted in the background.
      *
-     * @return true if a browser was asked to open the page
+     * @return whether the browser opened it, as far as the system's opener tells
      */
-    public static boolean open(String url) {
+    public static Outcome open(String url) {
         return open(url, false);
     }
 
@@ -43,9 +64,9 @@ public final class BrowserLauncher {
      * (deleteOnExit, and the background cleanup dies with the JVM), so this waits
      * {@link #HAND_OFF_WAIT_MILLIS} before deleting it and returning.
      *
-     * @return true if a browser was asked to open the page
+     * @return whether the browser opened it, as far as the system's opener tells
      */
-    public static boolean openAndWait(String url) {
+    public static Outcome openAndWait(String url) {
         return open(url, true);
     }
 
@@ -53,43 +74,43 @@ public final class BrowserLauncher {
      * Opens a static page of the app (an {@link ExplanationPage}) through the same kind of private
      * file. {@code wait}: as {@link #openAndWait}, for a start that exits right afterwards.
      *
-     * @return true if a browser was asked to open the page
+     * @return false if no browser could be asked to open the page
      */
     static boolean showPage(String html, boolean wait) {
-        return launch(() -> writePage(html), wait);
+        return launch(() -> writePage(html), wait, BrowserLauncher::command, Times.DEFAULT) != Outcome.FAILED;
     }
 
-    private static boolean open(String url, boolean wait) {
-        return launch(() -> writeRedirect(url), wait);
+    private static Outcome open(String url, boolean wait) {
+        return launch(() -> writeRedirect(url), wait, BrowserLauncher::command, Times.DEFAULT);
     }
 
     @FunctionalInterface
-    private interface PageWriter {
+    interface PageWriter {
         Path write() throws IOException;
     }
 
-    private static boolean launch(PageWriter writer, boolean wait) {
+    static Outcome launch(PageWriter writer, boolean wait, Function<Path, List<String>> opener, Times times) {
         Path redirect = null;
         try {
             redirect = writer.write();
             redirect.toFile().deleteOnExit(); // also when the app is quit within the grace period
             // its output is discarded, not read: a browser that inherits it would keep the read open past the time limit
-            Process process = new ProcessBuilder(command(redirect)).redirectErrorStream(true)
+            Process process = new ProcessBuilder(opener.apply(redirect)).redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
-            // still running: xdg-open without a desktop environment stays until the browser it started ends
-            boolean started = !process.waitFor(10, TimeUnit.SECONDS) || process.exitValue() == 0;
-            if (started && wait) {
-                Thread.sleep(HAND_OFF_WAIT_MILLIS); // the browser needs a moment to read it
+            boolean ended = process.waitFor(times.openerMillis(), TimeUnit.MILLISECONDS);
+            Outcome outcome = !ended ? Outcome.UNKNOWN : process.exitValue() == 0 ? Outcome.OPENED : Outcome.FAILED;
+            if (outcome == Outcome.FAILED) {
                 Files.deleteIfExists(redirect);
-            } else if (started) {
-                deleteLater(redirect); // the browser needs a moment to read it
+            } else if (wait) {
+                Thread.sleep(times.handOffMillis()); // the browser needs a moment to read it
+                Files.deleteIfExists(redirect);
             } else {
-                Files.deleteIfExists(redirect);
+                deleteLater(redirect, times.graceMillis()); // the browser needs a moment to read it
             }
-            return started;
+            return outcome;
         } catch (IOException | InterruptedException | UnsupportedOperationException e) {
             deleteQuietly(redirect);
-            return false;
+            return Outcome.FAILED;
         }
     }
 
@@ -132,10 +153,10 @@ public final class BrowserLauncher {
         }
     }
 
-    private static void deleteLater(Path file) {
+    private static void deleteLater(Path file, long graceMillis) {
         Thread cleanup = new Thread(() -> {
             try {
-                Thread.sleep(GRACE_MILLIS);
+                Thread.sleep(graceMillis);
             } catch (InterruptedException ignored) {
                 // delete right away
             }

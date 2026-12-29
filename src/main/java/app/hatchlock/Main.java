@@ -33,12 +33,12 @@ import app.hatchlock.web.WebServer;
 
 import java.io.IOException;
 import java.io.PrintStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.function.Function;
 
 public final class Main {
 
@@ -452,11 +452,7 @@ public final class Main {
             System.out.println("An older Hatchlock is running; quit it to use this version.");
         }
         handOffNote(running.vaultName(), location, vaultChosen).ifPresent(System.out::println);
-        if (openBrowser && BrowserLauncher.openAndWait(running.url())) {
-            System.out.println("Opened it in your browser.");
-        } else {
-            printAddress(running.url());
-        }
+        openOrPrintAddress(openBrowser, BrowserLauncher::openAndWait, running.url(), "Opened it in your browser.", System.out);
         return OptionalInt.of(0);
     }
 
@@ -573,9 +569,7 @@ public final class Main {
                             + " Your other vaults can be opened in the app.");
                 }
                 System.out.println("Running on " + server.origin() + " (only reachable from this computer).");
-                if (!openBrowser || !BrowserLauncher.open(server.launchUrl())) {
-                    printAddress(server.launchUrl());
-                }
+                openOrPrintAddress(openBrowser, BrowserLauncher::open, server.launchUrl(), null, System.out);
                 System.out.println("Quit in the app or press Ctrl+C to stop.");
                 server.awaitStop();
             }
@@ -613,9 +607,21 @@ public final class Main {
                 + "). Starting the app again will not find this one; use this window instead.");
     }
 
-    /** Prints the address with the session token, for the user to open by hand. */
-    private static void printAddress(String url) {
-        System.out.println("Open this address in your browser (it contains your session key, keep it private):");
-        System.out.println("  " + url);
+    /**
+     * Opens the address in the browser, if asked to. Unless the browser is known to have opened it, prints the
+     * address, for the user to open by hand; it holds the session token, so never without need.
+     *
+     * @param opened what to print once the browser opened it, null for nothing
+     */
+    static void openOrPrintAddress(boolean openBrowser, Function<String, BrowserLauncher.Outcome> browser, String url,
+                                   String opened, PrintStream out) {
+        if (openBrowser && browser.apply(url) == BrowserLauncher.Outcome.OPENED) {
+            if (opened != null) {
+                out.println(opened);
+            }
+            return;
+        }
+        out.println("Open this address in your browser (it contains your session key, keep it private):");
+        out.println("  " + url);
     }
 }
