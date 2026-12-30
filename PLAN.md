@@ -1,3 +1,4 @@
+Approved: 2026-12-30 (reviewer)
 # Plan: confirm unlock methods that other devices changed
 
 ## Task
