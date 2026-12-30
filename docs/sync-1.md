@@ -499,8 +499,13 @@ you?" for the rest):
 
 * `add` of a master or a recovery slot removes the live slot of the same kind; `add` of another kind adds;
 * `remove` removes the slot;
+* keeping one's own master or recovery slot instead of a pending `add` of the same kind records the id of that `add`, and
+  changes no slot;
 * every slot that leaves is recorded (10.4); the result must satisfy F7 §4.6, else the confirmation is
   refused (`slot-set`).
+
+The live vault is brought up to date first (10.1), also without any snapshot: the confirmation sets `sync.slots` to the new
+slot ids, which would hide an unrecorded removal from the next merge.
 
 ### 10.4 Recording removals
 

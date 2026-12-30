@@ -10,6 +10,7 @@ import app.hatchlock.vault.JsonValue.Obj;
 
 import java.security.SecureRandom;
 import java.util.HexFormat;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -430,6 +431,50 @@ public final class LocalMerge {
     /** The ids that a state record with a valid {@code sync} records as removed. */
     public static Set<String> removedSlots(Obj state) {
         return Set.copyOf(SyncState.of(state).removedSlots());
+    }
+
+    /**
+     * The same for a vault with these slots, also if a slot was removed without a record of it (docs/sync-1.md 10.1). A
+     * re-key ends what was recorded (13.2).
+     */
+    public static Set<String> removedSlots(Obj state, String epoch, Collection<String> live) {
+        SyncState s = SyncState.of(state);
+        if (!s.chain().getLast().equals(epoch)) {
+            return Set.of();
+        }
+        TreeSet<String> removed = new TreeSet<>(s.removedSlots());
+        if (s.slots() != null) {
+            s.slots().stream().filter(id -> !live.contains(id)).forEach(removed::add);
+        }
+        return removed;
+    }
+
+    /**
+     * The state record of an up-to-date vault after the user confirmed the change of a slot ({@link SlotChanges#confirm}).
+     *
+     * @param live the vault's slots before it
+     * @throws SlotChanges.Refused also if the state record has no room for it ({@code state-too-large})
+     */
+    public static Obj slotConfirmed(Obj state, List<SyncModel.Slot> live, boolean added, SyncModel.Slot slot) {
+        SlotChanges.Confirmed next = SlotChanges.confirm(live, List.copyOf(SyncState.of(state).removedSlots()),
+                added ? "add" : "remove", slot);
+        return withSlots(state, next.slots(), next.removedSlots());
+    }
+
+    /** The state record of an up-to-date vault that does not want this slot of another device. */
+    public static Obj slotRejected(Obj state, String id) {
+        SyncState s = SyncState.of(state);
+        return withSlots(state, s.slots(), SlotChanges.recordRemoval(List.copyOf(s.removedSlots()), id));
+    }
+
+    private static Obj withSlots(Obj state, List<String> slots, List<String> removed) {
+        SyncState s = SyncState.of(state);
+        Obj next = withSyncState(state, s.with(s.chain(), s.since(), s.devices(), slots, new TreeSet<>(removed), s.lww(),
+                s.merge(), s.forgot(), s.pub()));
+        if (!fits(next)) {
+            throw new SlotChanges.Refused("state-too-large");
+        }
+        return next;
     }
 
     /** When the snapshot with this state record was made; null if it does not say. */

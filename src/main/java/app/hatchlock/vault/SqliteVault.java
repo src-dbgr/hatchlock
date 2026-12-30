@@ -1070,7 +1070,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             Slot replacement = newMasterSlot(newKek, salt, parameters, newKeyFile, dataKey, recordKey);
             Change change = new Change();
             change.removeSlot(old);
-            change.addSlot(replacement, new SlotMeta("", Instant.now(), null));
+            change.addSlot(replacement, metaOf(replacement));
             change.commit();
         } finally {
             closeAll(kek, newKek);
@@ -1247,7 +1247,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (old != null) {
             change.removeSlot(old);
         }
-        change.addSlot(slot, new SlotMeta("", Instant.now(), null));
+        change.addSlot(slot, metaOf(slot));
         try {
             change.commit();
         } catch (VaultStorageException e) {
@@ -1330,8 +1330,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             Change change = new Change();
             replaced.forEach(change::removeSlot);
-            change.addSlot(master, new SlotMeta("", Instant.now(), null));
-            change.addSlot(recovery, new SlotMeta("", Instant.now(), null));
+            change.addSlot(master, metaOf(master));
+            change.addSlot(recovery, metaOf(recovery));
             change.commit(); // one transaction; on failure nothing changed and the flow can be retried or abandoned
         }
         recovering = false;
@@ -4659,6 +4659,22 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new Slot(id, kind.code(), params, wrapped, meta);
     }
 
+    /** Test hook: this slot as a snapshot of another device, whose version knows more, would have brought it. */
+    synchronized void holdSlotForTest(String device, Slot slot) {
+        SyncIndexFile file = syncIndex();
+        file.write(file.read(recordKey).with(new java.util.TreeMap<>(Map.of(device,
+                new SyncIndexFile.Held(null, List.of(slot), List.of())))), recordKey, random);
+    }
+
+    /** Test hook: a master slot that this passphrase opens to {@code key} instead of the vault's data key. */
+    synchronized Slot masterSlotForTest(Secret master, Secret key) {
+        requireUnlocked();
+        byte[] salt = randomBytes(Token.SALT_LENGTH);
+        try (Secret kek = kdf.deriveKey(master, salt, metadata.kdf())) {
+            return newMasterSlot(kek, salt, metadata.kdf(), null, key, recordKey);
+        }
+    }
+
     /**
      * Test hook: adds a slot whose meta record is this JSON as a native app (or a buggy writer) could write it, sealed
      * under this vault's record key, through the ordinary write path with the slot policy.
@@ -5261,6 +5277,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         each(arrived, files, SqliteVault::openSnapshot);
         List<Arrived> left;
         RuntimeException why = null;
+        SnapshotsOutcome earlier = unreported;
         try {
             remember(mergeTogether(arrived, files));
             left = arrived.stream().filter(one -> files[one.index].verdict() == SnapshotsOutcome.Verdict.CONTRADICTS
@@ -5277,7 +5294,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         } else if (why != null && !left.isEmpty()) {
             files[left.getFirst().index] = leftOut(left.getFirst(), why);
         }
-        if (unreported == null) { // nothing could be merged: the vault alone
+        if (unreported == earlier) { // nothing could be merged: the vault alone
             remember(mergeTogether(List.of(), files));
         }
         SnapshotsOutcome outcome = unreported.with(files, isRemovedHere(identity.record().folder()));
@@ -5631,6 +5648,233 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     live.get(id), List.of(device))));
         });
         return LocalMerge.heldSlots(live, after, brought);
+    }
+
+    // ------------------------------------------------------------------ sync: unlock methods of the other devices (5.8)
+
+    /** A held change with the row it is about. */
+    private record HeldRow(HeldSlotChange change, Slot slot) {
+    }
+
+    /**
+     * The unlock methods that other devices added or removed and that wait for the user, in the order of
+     * {@link #slotList}. The removal of a master or recovery slot is not listed while one to take its place waits: it is
+     * part of that change. Rows that differ under one id are different changes.
+     * <p>
+     * Not to be polled: every call reads the whole sync index, and its memory is never freed. An index that is damaged or
+     * lost counts as none: what it held comes back with the next snapshot of the device that brought it.
+     *
+     * @throws IllegalStateException if the vault does not sync through a folder
+     * @throws VaultStorageException if the sync index cannot be read: then nobody can tell whether something waits
+     */
+    synchronized List<HeldSlotChange> heldSlotChanges() {
+        requireUnlocked();
+        requireSyncing();
+        return heldRows().stream().map(HeldRow::change).toList();
+    }
+
+    private List<HeldRow> heldRows() {
+        SyncIndexFile.Index index = syncIndex().read(recordKey);
+        java.util.SortedMap<String, SyncIndexFile.Held> held = index == null ? java.util.Collections.emptySortedMap()
+                : index.held();
+        Set<String> live = new HashSet<>();
+        slots.forEach(slot -> live.add(slot.idHex()));
+        Set<String> removed = LocalMerge.removedSlots(state.json(), LocalMerge.epoch(metadata.tokenSalt()), live);
+        Map<String, Slot> added = new java.util.TreeMap<>();
+        Map<String, List<HeldSlotChange.Source>> from = new HashMap<>();
+        held.forEach((device, brought) -> {
+            HeldSlotChange.Source source = new HeldSlotChange.Source(device,
+                    LocalMerge.labelOf(state.json(), List.of(device), null), brought.at());
+            for (Slot slot : brought.added()) {
+                if (!live.contains(slot.idHex()) && !removed.contains(slot.idHex())) {
+                    String token = HeldSlotChange.token(true, slot);
+                    added.put(token, slot);
+                    from.computeIfAbsent(token, t -> new ArrayList<>()).add(source);
+                }
+            }
+            brought.removed().forEach(id -> from.computeIfAbsent(id, i -> new ArrayList<>()).add(source));
+        });
+        List<HeldRow> rows = new ArrayList<>();
+        added.forEach((token, slot) -> rows.add(new HeldRow(addedElsewhere(token, slot, from.get(token), removed), slot)));
+        for (Slot slot : slots) {
+            if (removed.contains(slot.idHex())
+                    && !(isOnlyOne(slot) && added.values().stream().anyMatch(other -> other.kind() == slot.kind()))) {
+                rows.add(new HeldRow(new HeldSlotChange(HeldSlotChange.token(false, slot),
+                        SlotInfo.of(slot, slotMetas.get(slot.idHex())), false, from.getOrDefault(slot.idHex(), List.of()),
+                        false, false, false, slot.kind() != SlotKind.MASTER.code() && isAllowed(slotsAfter(false, slot))),
+                        slot));
+            }
+        }
+        rows.sort(java.util.Comparator.comparing((HeldRow row) -> row.change().slot(), SLOT_ORDER)
+                .thenComparing(row -> row.change().token()));
+        return rows;
+    }
+
+    private HeldSlotChange addedElsewhere(String token, Slot slot, List<HeldSlotChange.Source> from, Set<String> removed) {
+        boolean understood = understood(slot);
+        boolean keyFile = false;
+        boolean drops = false;
+        if (slot.kind() == SlotKind.MASTER.code() && understood) {
+            keyFile = masterParams(slot).hasKeyFile();
+            drops = !keyFile && masterParamsOf(slots).map(SlotParams.Master::hasKeyFile).orElse(false);
+        }
+        return new HeldSlotChange(token, SlotInfo.of(slot, metaOf(slot)), true, from, keyFile, drops,
+                isOnlyOne(slot) && slots.stream().anyMatch(own -> own.kind() == slot.kind() && !removed.contains(own.idHex())),
+                understood && isAllowed(slotsAfter(true, slot)));
+    }
+
+    private static app.hatchlock.sync.SyncModel.Slot modelOf(Slot slot, SlotMeta meta) {
+        return new app.hatchlock.sync.SyncModel.Slot(slot.idHex(), slot.kind(),
+                java.util.HexFormat.of().formatHex(slot.params()),
+                meta == null || meta.created() == null ? null : meta.created().toString());
+    }
+
+    /** As it is stored, its {@code created} included: a merge compares the slots of the vault with those of the others. */
+    private SlotMeta metaOf(Slot slot) {
+        return SlotMeta.parse(openRecord(recordKey, slot.metaAad(), slot.meta(), "The slot meta"));
+    }
+
+    /** Whether a vault has at most one slot of this kind, so that a new one takes the place of the old. */
+    private static boolean isOnlyOne(Slot slot) {
+        return slot.kind() == SlotKind.MASTER.code() || slot.kind() == SlotKind.RECOVERY.code();
+    }
+
+    private List<Slot> slotsAfter(boolean added, Slot slot) {
+        List<Slot> next = new ArrayList<>(slots);
+        next.removeIf(own -> added ? isOnlyOne(slot) && own.kind() == slot.kind() : own.idHex().equals(slot.idHex()));
+        if (added) {
+            next.add(slot);
+        }
+        return next;
+    }
+
+    private static boolean isAllowed(List<Slot> next) {
+        try {
+            SlotPolicy.check(next);
+            return true;
+        } catch (SlotPolicyException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Takes a master passphrase over that another device set. Until then this vault opens with the one it has.
+     *
+     * @param token     {@link HeldSlotChange#token}
+     * @param newMaster the new one, which must open the slot to the key of this vault
+     * @param keyFile   its key file, or null if it needs none
+     * @throws SlotChangeException if that is not possible; as for every failure, nothing was taken over
+     */
+    synchronized void takeOverMaster(String token, Secret newMaster, KeyFile keyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        Slot slot = heldForChange(token, false).slot();
+        if (slot.kind() != SlotKind.MASTER.code()) {
+            throw new IllegalArgumentException("not a master slot");
+        }
+        SlotParams.Master params = masterParams(slot);
+        requireMatchingKeyFile(params, keyFile);
+        try (Secret opened = openMasterSlot(newMaster, keyFile, slot, params)) {
+            if (!MessageDigest.isEqual(opened.bytes(), dataKey.bytes())) {
+                throw new WrongMasterException(); // taken over, it would lock the user out
+            }
+        }
+        takeOver(token);
+    }
+
+    /**
+     * Takes any other change over, after the user said that it was their own.
+     *
+     * @param reEntry the master passphrase of this vault, as for every change of the slots
+     * @throws SlotChangeException if that is not possible; as for every failure, nothing was taken over
+     */
+    synchronized void confirmSlotChange(ReEntry reEntry, String token) throws WrongMasterException, WrongKeyFileException {
+        HeldSlotChange change = heldForChange(token, false).change();
+        if (change.added() && change.slot().kindCode() == SlotKind.MASTER.code()) {
+            throw new IllegalArgumentException("a master slot must be opened");
+        }
+        verifyReEntryOnly(reEntry);
+        takeOver(token);
+    }
+
+    /**
+     * Keeps this vault's own master passphrase or recovery code when two devices changed it apart: the other one is
+     * recorded as removed, which its device then asks its user about.
+     *
+     * @throws SlotChangeException if it is no {@link HeldSlotChange#conflict}, or not any more
+     */
+    synchronized void keepOwnSlot(ReEntry reEntry, String token) throws WrongMasterException, WrongKeyFileException {
+        heldForChange(token, true);
+        verifyReEntryOnly(reEntry);
+        bringUpToDate();
+        Slot slot = heldForChange(token, true).slot();
+        Change change = new Change();
+        commitSlots(change, () -> LocalMerge.slotRejected(state.json(), slot.idHex()));
+    }
+
+    /** The change with this token, if it can be rejected ({@code conflict}) or taken over. */
+    private HeldRow heldForChange(String token, boolean reject) {
+        requireUnlocked();
+        requireWritable();
+        requireNotRemoved(requireSyncing());
+        HeldRow row = heldRows().stream().filter(held -> held.change().token().equals(token)).findFirst()
+                .orElseThrow(() -> new SlotChangeException(SlotChangeException.Problem.GONE,
+                        "This change of an unlock method does not wait any more"));
+        if (!(reject ? row.change().conflict() : row.change().possible())) {
+            throw new SlotChangeException(SlotChangeException.Problem.NOT_POSSIBLE, reject
+                    ? "This vault has no unlock method of its own to keep instead"
+                    : "This change of an unlock method cannot be taken over here");
+        }
+        return row;
+    }
+
+    private void takeOver(String token) {
+        bringUpToDate();
+        HeldRow row = heldForChange(token, false);
+        boolean added = row.change().added();
+        Slot slot = row.slot();
+        List<Slot> next = slotsAfter(added, slot);
+        Change change = new Change();
+        slots.stream().filter(own -> !next.contains(own)).forEach(change::removeSlot);
+        if (added) {
+            change.addSlot(slot, metaOf(slot));
+        }
+        commitSlots(change, () -> LocalMerge.slotConfirmed(state.json(), slots.stream()
+                .map(own -> modelOf(own, slotMetas.get(own.idHex()))).toList(), added, modelOf(slot, metaOf(slot))));
+        if (slot.kind() == SlotKind.RECOVERY.code()) {
+            discardPendingCode(); // it was offered to replace the code before this one
+        }
+    }
+
+    /**
+     * Before a commit that ends the vectors of the sync index: they are used once more, for entries that a version without
+     * sync purged; and slots that were removed without a record of it get one, which the new state record could not tell.
+     */
+    private void bringUpToDate() {
+        try {
+            remember(mergeTogether(List.of(), new SnapshotsOutcome.File[0])); // the next sync cycle reports it
+        } catch (RefusedException e) {
+            if (e.code() == Code.MERGE_REFUSED && List.of("removed-slots-full", "state-too-large").contains(
+                    String.valueOf(e.data().get("problem")))) {
+                throw removedFull(e);
+            }
+            throw e;
+        }
+    }
+
+    private static SlotChangeException removedFull(Throwable cause) {
+        return new SlotChangeException(SlotChangeException.Problem.REMOVED_FULL,
+                "This vault has recorded too many removed unlock methods", cause);
+    }
+
+    /** The slots and their record in one transaction. What is held stays in the index, also if the app is killed now. */
+    private void commitSlots(Change change, java.util.function.Supplier<JsonValue.Obj> next) {
+        try {
+            change.setState(VaultState.parse(next.get().canonical()));
+        } catch (app.hatchlock.sync.SlotChanges.Refused e) {
+            throw removedFull(e);
+        }
+        carryIndex(change, findIndex());
+        change.commit();
     }
 
     private SnapshotsOutcome merge(List<Arrived> arrived, SnapshotsOutcome.File[] files) {
@@ -6189,10 +6433,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 JsonValue.parse(openRecord(recordKey, Tombstone.aad(id), record, "A tombstone"), MODEL_JSON_DEPTH)));
         List<app.hatchlock.sync.SyncModel.Slot> slotModel = new ArrayList<>();
         for (Slot slot : slotList) {
-            SlotMeta slotMeta = metas.get(slot.idHex());
-            slotModel.add(new app.hatchlock.sync.SyncModel.Slot(slot.idHex(), slot.kind(),
-                    java.util.HexFormat.of().formatHex(slot.params()),
-                    slotMeta == null || slotMeta.created() == null ? null : slotMeta.created().toString()));
+            slotModel.add(modelOf(slot, metas.get(slot.idHex())));
         }
         JsonValue.Obj stateJson = JsonValue.parse(openRecord(recordKey, VaultState.AAD, stateRec, "The vault state"),
                 MODEL_JSON_DEPTH);
