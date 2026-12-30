@@ -48,16 +48,16 @@ record SnapshotsOutcome(List<File> files, boolean changed, boolean news, int add
         return new SnapshotsOutcome(next.files, changed || next.changed, news || next.news, added + next.added,
                 updated + next.updated, removed + next.removed, joined(copies, next.copies), joined(settings, next.settings),
                 LocalMerge.joinedSlots(slots, next.slots, live), joined(newDevices, next.newDevices),
-                removedHere || next.removedHere, newId || next.newId);
+                next.removedHere, newId || next.newId);
     }
 
     private static <T> List<T> joined(List<T> a, List<T> b) {
         return Stream.concat(a.stream(), b.stream()).distinct().toList();
     }
 
-    SnapshotsOutcome with(File[] all) {
+    SnapshotsOutcome with(File[] all, boolean isRemovedHere) {
         return new SnapshotsOutcome(List.of(all), changed, news, added, updated, removed, copies, settings, slots, newDevices,
-                removedHere, newId);
+                isRemovedHere, newId);
     }
 
     /** One file. {@code reason}: what is wrong with it, for the log; null if the verdict says it all. */

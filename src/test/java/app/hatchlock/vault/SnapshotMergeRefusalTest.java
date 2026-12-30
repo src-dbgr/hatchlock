@@ -609,13 +609,9 @@ class SnapshotMergeRefusalTest {
         assertEquals(List.of(Verdict.REMOVED_DEVICE), verdicts(mac.mergeSnapshots(List.of(pull(pc)))));
     }
 
-    /** What the first file brought is told by the next call if a later one could not be read. */
-    @Test
-    void whatWasMergedBeforeAFailureIsToldLater() throws Exception {
-        fill();
-        List<Pulled> files = new java.util.ArrayList<>(List.of(pull(pc), pull(tablet)));
-        files.sort(java.util.Comparator.comparing(file -> file.header().devHex()));
-        long room = roomForOne(pull(pc));
+    /** Merges the first file and fails to read the second one. */
+    private void failAfterTheFirst(List<Pulled> files) throws Exception {
+        long room = roomForOne(files.getFirst());
         long generation = mac.generationForTest();
         HeapCheck.setForTest(() -> {
             if (mac.generationForTest() > generation) { // the first one is merged
@@ -632,11 +628,55 @@ class SnapshotMergeRefusalTest {
         } finally {
             HeapCheck.resetForTest();
         }
+    }
+
+    private List<Pulled> bothById() throws Exception {
+        List<Pulled> files = new java.util.ArrayList<>(List.of(pull(pc), pull(tablet)));
+        files.sort(java.util.Comparator.comparing(file -> file.header().devHex()));
+        return files;
+    }
+
+    /** What the first file brought is told by the next call if a later one could not be read. */
+    @Test
+    void whatWasMergedBeforeAFailureIsToldLater() throws Exception {
+        fill();
+        List<Pulled> files = bothById();
+        failAfterTheFirst(files);
         SnapshotsOutcome next = mac.mergeSnapshots(List.of(files.get(0)));
         assertEquals(List.of(Verdict.KNOWN), verdicts(next));
         assertTrue(next.news() && next.changed());
         assertEquals(1, next.updated());
         assertFalse(mac.mergeSnapshots(List.of()).news(), "told once");
+    }
+
+    @Test
+    void aRemovalFromBeforeANewSetUpIsNotToldAfterIt() throws Exception {
+        fill();
+        SqliteVault first = device(pc).compareTo(device(tablet)) < 0 ? pc : tablet;
+        first.rewriteStateForTest(VaultState.parse(LocalMerge.registered(first.stateForTest().json(), device(first), "x",
+                Set.of(device(mac)), "2026-12-30T08:00:00Z").canonical()));
+        devices.publish(first);
+        failAfterTheFirst(bothById());
+        assertThrows(SyncSetupException.class, () -> mac.mergeSnapshots(List.of()));
+        mac.setUpSync(dir.resolve("cloud"), "family", "mac again");
+        assertFalse(mac.mergeSnapshots(List.of()).removedHere());
+    }
+
+    /** Eighteen new passkeys together are too many, nine are not: none of them is taken over without the user. */
+    @Test
+    void whatFindsNoRoomBesideAnotherFileIsMergedAlone() throws Exception {
+        for (SqliteVault vault : List.of(pc, tablet)) {
+            List<Slot> passkeys = new java.util.ArrayList<>();
+            for (int i = 0; i < 9; i++) {
+                passkeys.add(vault.slotForTest(SlotKind.PASSKEY,
+                        new SlotParams.Passkey(new byte[] {(byte) i}, new byte[32]).encode()));
+            }
+            vault.changeSlotsForTest(List.of(), passkeys);
+            devices.publish(vault);
+        }
+        assertEquals(List.of(Verdict.MERGED, Verdict.MERGED), verdicts(mac.mergeSnapshots(List.of(pull(pc), pull(tablet)))));
+        assertEquals("[by the pc]", notes(mac, "a.example"));
+        assertEquals("[by the tablet]", notes(mac, "b.example"));
     }
 
     /** An implausible number is not recorded, but it stands for one content within the call. */

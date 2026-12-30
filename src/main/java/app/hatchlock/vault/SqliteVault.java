@@ -639,6 +639,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         recovering = false; // an unfinished recover flow is abandoned: nothing was written
         repromptOpened = null; // any lock ends the re-prompt window
         deviceResolved = false; // read again at the next write: the file may have been replaced meanwhile
+        unreported = null; // of the file as it was
         deviceId = null;
         identity = null;
         unlockSerial = 0;
@@ -4716,6 +4717,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Path folder = SyncFolderCheck.requireSyncFolder(syncFolder, repository.file(), local);
         // a manual merge gives a vault a sync id as well, another one on each computer, but no registry of another id
         SyncFolderCheck.requireExchange(folder, exchange, repository.file(), local, !before.devices().isEmpty());
+        unreported = null;
         use(identity.syncThrough(device, folder.toString(), exchange, label,
                 LiveState.of(next, before.epoch(), before.generation())));
         Change change = new Change();
@@ -5002,7 +5004,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             left = arrived.stream().filter(one -> files[one.index].verdict() != SnapshotsOutcome.Verdict.DAMAGED).toList();
             why = e;
         }
-        if (left.size() > 1) {
+        if (!left.isEmpty() && arrived.size() > 1) {
             mergeOneByOne(left, arrived, files);
         } else if (why != null && !left.isEmpty()) {
             files[left.getFirst().index] = leftOut(left.getFirst(), why);
@@ -5010,7 +5012,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (unreported == null) { // nothing could be merged: the vault alone
             remember(mergeTogether(List.of(), files));
         }
-        SnapshotsOutcome outcome = unreported.with(files);
+        SnapshotsOutcome outcome = unreported.with(files, isRemovedHere(identity.record().folder()));
         unreported = null;
         newIdUnreported = false;
         return outcome;
@@ -5116,7 +5118,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 files[one.index] = new SnapshotsOutcome.File(one.pulled, verdict, "the file chosen before it");
             }
         });
-        return outcome.with(files);
+        return outcome.with(files, false); // whether it is removed is told at the end
     }
 
     /** What the authenticated header alone says of a file (concept 3.7, 6.2); {@code MERGED}: it is to be merged. */
@@ -5265,7 +5267,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     .map(n -> n.substring("new-device ".length())).toList();
             return new SnapshotsOutcome(List.of(files), done.changed(), merge.news(), done.added(), done.updated(),
                     done.removed(), done.copies(), done.settings(), result.slots(), joined,
-                    isRemovedHere(identity.record().folder()), newIdUnreported);
+                    false, newIdUnreported);
         } finally {
             plaintexts.forEach(SqliteVault::wipe);
         }

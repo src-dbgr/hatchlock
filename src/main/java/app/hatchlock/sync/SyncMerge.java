@@ -850,7 +850,8 @@ public final class SyncMerge {
 
     /**
      * The slot outcome of two merges one after the other, as if they had been one: what the first one's files added is
-     * pending unless a file of the second one removed it (removal always wins).
+     * pending unless a file of the second one removed it (removal always wins). What the vault's slots have become since
+     * is not pending any more.
      *
      * @param live the kinds of the live vault's slots by id
      */
@@ -858,7 +859,8 @@ public final class SyncMerge {
         TreeMap<String, PendingSlot> pending = new TreeMap<>();
         for (SlotOutcome outcome : List.of(first, second)) {
             for (PendingSlot slot : outcome.pending()) {
-                if (slot.change().equals("remove") || !second.removedSlots().contains(slot.id())) {
+                if (slot.change().equals("remove") ? live.containsKey(slot.id())
+                        : !live.containsKey(slot.id()) && !second.removedSlots().contains(slot.id())) {
                     pending.merge(slot.id(), slot, (a, b) -> {
                         TreeSet<String> from = new TreeSet<>(a.from());
                         from.addAll(b.from());

@@ -132,6 +132,8 @@ class SnapshotRulesTest {
         SyncModel.PendingSlot gone = new SyncModel.PendingSlot("remove", "m", 1, List.of(B));
         assertEquals("two-masters", SyncMerge.joined(slots(List.of(), master), slots(List.of()), live).decision());
         assertNull(SyncMerge.joined(slots(List.of("m"), master, gone), slots(List.of("m"), gone), live).decision());
+        assertEquals(List.of(), SyncMerge.joined(slots(List.of(), byB, gone), slots(List.of()),
+                java.util.Map.of("p", 2, "r", 3)).pending(), "both were applied since");
         assertEquals("slot-set", SyncMerge.joined(slots(List.of()), slots(List.of("m"), gone), live).decision());
     }
 }
