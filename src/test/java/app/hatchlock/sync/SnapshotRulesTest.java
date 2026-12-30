@@ -67,7 +67,7 @@ class SnapshotRulesTest {
     @Test
     void anImplausibleFileDoesNotKeepThePlausibleNumberOut() {
         LocalMerge.SnapshotMerge merge = LocalMerge.mergeSnapshots(with(A, 0, "").build(true),
-                List.of(with(B, 7, "").build(false), with(B, FAR, "").build(false)), VAULT, A, NOW);
+                List.of(with(B, 7, "").build(false), with(B, FAR, "").build(false)), VAULT, A, NOW, null);
         assertEquals(List.of("implausible-seq " + B), merge.result().notices());
         assertEquals(7, SyncState.of(merge.result().state()).pub().seen().get(B).seq());
     }
@@ -96,7 +96,7 @@ class SnapshotRulesTest {
 
     private static boolean news(Snap live, Snap... peers) {
         return LocalMerge.mergeSnapshots(live.build(true),
-                java.util.Arrays.stream(peers).map(p -> p.build(false)).toList(), VAULT, A, NOW).news();
+                java.util.Arrays.stream(peers).map(p -> p.build(false)).toList(), VAULT, A, NOW, null).news();
     }
 
     @Test
@@ -113,27 +113,30 @@ class SnapshotRulesTest {
         assertTrue(news(with(A, 0, ""), removed), "a slot removed elsewhere travels on");
     }
 
-    // ------------------------------------------------------------------ slots of two merges
+    // ------------------------------------------------------------------ slots that several merges brought
 
-    private static SyncModel.SlotOutcome slots(List<String> removed, SyncModel.PendingSlot... pending) {
-        return new SyncModel.SlotOutcome(List.of("m", "r"), removed, List.of(pending), null);
+    private static SyncModel.SlotOutcome held(java.util.Map<String, Integer> live, List<String> removed,
+                                              SyncModel.PendingSlot... brought) {
+        return SyncMerge.held(live, removed, List.of(brought));
     }
 
     @Test
-    void aSlotThatTheSecondMergeRemovedIsNotPending() {
+    void aHeldSlotThatIsRemovedOrLiveIsNotPending() {
         java.util.Map<String, Integer> live = java.util.Map.of("m", 1, "r", 3);
         SyncModel.PendingSlot byB = new SyncModel.PendingSlot("add", "p", 2, List.of(B));
         SyncModel.PendingSlot byA = new SyncModel.PendingSlot("add", "p", 2, List.of(A));
-        assertEquals(List.of(), SyncMerge.joined(slots(List.of(), byB), slots(List.of("p")), live).pending());
-        SyncModel.SlotOutcome both = SyncMerge.joined(slots(List.of(), byB), slots(List.of(), byA), live);
+        assertEquals(List.of(), held(live, List.of("p"), byB).pending());
+        SyncModel.SlotOutcome both = held(live, List.of(), byB, byA);
         assertEquals(List.of(new SyncModel.PendingSlot("add", "p", 2, List.of(A, B))), both.pending(), "once");
         assertNull(both.decision());
+        assertEquals(List.of("m", "r"), both.live());
         SyncModel.PendingSlot master = new SyncModel.PendingSlot("add", "m2", 1, List.of(B));
         SyncModel.PendingSlot gone = new SyncModel.PendingSlot("remove", "m", 1, List.of(B));
-        assertEquals("two-masters", SyncMerge.joined(slots(List.of(), master), slots(List.of()), live).decision());
-        assertNull(SyncMerge.joined(slots(List.of("m"), master, gone), slots(List.of("m"), gone), live).decision());
-        assertEquals(List.of(), SyncMerge.joined(slots(List.of(), byB, gone), slots(List.of()),
-                java.util.Map.of("p", 2, "r", 3)).pending(), "both were applied since");
-        assertEquals("slot-set", SyncMerge.joined(slots(List.of()), slots(List.of("m"), gone), live).decision());
+        assertEquals("two-masters", held(live, List.of(), master).decision());
+        assertNull(held(live, List.of("m"), master, gone).decision());
+        assertEquals(List.of(), held(java.util.Map.of("p", 2, "r", 3), List.of("m"), byB, gone).pending(), "both were applied since");
+        assertEquals("slot-set", held(live, List.of("m"), gone).decision());
+        assertEquals(List.of(gone), held(live, List.of("m"), gone).pending());
+        assertEquals(List.of(), held(live, List.of(), gone).pending(), "nothing records it as removed");
     }
 }

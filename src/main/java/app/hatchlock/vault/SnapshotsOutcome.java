@@ -1,12 +1,10 @@
 package app.hatchlock.vault;
 
 import app.hatchlock.sync.ExchangeFolder;
-import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.sync.SyncModel;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -25,7 +23,8 @@ import java.util.stream.Stream;
  * @param removed       entries removed because another device had purged them
  * @param copies        the conflict copies made (5.4)
  * @param settings      settings that another device's value replaced
- * @param slots         unlock methods that were added or removed elsewhere; never taken over without the user (5.8)
+ * @param slots         unlock methods that were added or removed elsewhere, also those that earlier merges brought;
+ *                      never taken over without the user (5.8)
  * @param newDevices    ids that joined the registry
  * @param removedHere   whether another device removed this computer from sync
  * @param newId         whether this computer took a new device id, because another device holds edits counted under its
@@ -43,11 +42,11 @@ record SnapshotsOutcome(List<File> files, boolean changed, boolean news, int add
         newDevices = List.copyOf(newDevices);
     }
 
-    /** This outcome and then {@code next}, a merge after it; {@code live}: the kinds of the vault's slots by id. */
-    SnapshotsOutcome and(SnapshotsOutcome next, Map<String, Integer> live) {
+    /** This outcome and then {@code next}, a merge after it. */
+    SnapshotsOutcome and(SnapshotsOutcome next) {
         return new SnapshotsOutcome(next.files, changed || next.changed, news || next.news, added + next.added,
                 updated + next.updated, removed + next.removed, joined(copies, next.copies), joined(settings, next.settings),
-                LocalMerge.joinedSlots(slots, next.slots, live), joined(newDevices, next.newDevices),
+                next.slots, joined(newDevices, next.newDevices),
                 next.removedHere, newId || next.newId);
     }
 

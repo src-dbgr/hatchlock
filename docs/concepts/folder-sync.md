@@ -217,7 +217,8 @@ never mistakes one for a vault or for a conflict copy of one.
   old vault (exceptions in 10).
 * **The `sync/` files follow the vault.** `<sha256>` is derived from the vault's path (3.1).
   `hatch vaults move`, a rename of the vault and *Restore* under the same name move or re-key the
-  configuration, high-water file and sync index together with the vault in the same operation;
+  configuration, high-water file and sync index together with the vault in the same operation (without the index if it
+  cannot be moved);
   until all is moved, a high-water file that agrees with nothing stands under the new name, so a crash from then on
   costs the id and never brings an old configuration back;
   a vault moved by other means (Finder) finds no high-water file at its new path and takes a new
@@ -731,13 +732,21 @@ have derived ids, every device makes the same copies and the deletion propagates
 * **Tombstones without `ext.sync`** (written by a version without sync, or before sync was on,
   F7 §13.3 `"ext":{}`) are materialised on the device that holds them in its live vault. That
   device knows what the purged entry was: the **sync index**, an application file beside the sync
-  configuration (3.1), sealed under `RK` (aad `sync-index/` and the sync id), holds for every entry
-  of the live vault its id, vector, bases and content hash as of the last merge or publish, and the
-  pending slot changes (5.8). It is rewritten by every merge and every publish of a sync-aware
-  writer and carries the live vault's manifest generation and `sync.pub.seq` of that moment; it
-  applies to the live vault if that `seq` is equal and the vault's generation is not smaller (only
-  writers without sync wrote since). The tombstone gets the indexed vector with this device's
-  component + 1, and those bases. If the index is missing, does not apply (a restore, 3.3), or does
+  configuration (3.1), holds for every entry of the live vault its id, vector, bases and `rev` as of the last merge or
+  publish, and the unlock methods held (5.8). It is sealed in pieces under `RK` (aad `sync-index/`, the sync id, a random
+  id of the file, number and count of the pieces), so that a re-key ends it. Every merge that writes the vault and every publish of a
+  sync-aware writer that syncs through a folder rewrites it, **before** the commit, and that commit always seals the
+  state record anew: the index names the SHA-256 of the sealed state record and this device's id. If the
+  index cannot be written, a merge of snapshots commits nothing; a manual merge and a publish go on, since the old
+  index then names another state record. Nor do these two replace an index that they cannot read, since the unlock
+  methods in it would be lost. A merge that only changes those writes them into the index and leaves the rest as it is.
+  The vectors apply **only to a vault that holds this very state record** under the same device id. Its nonce is random and
+  purges and edits leave it alone, so such a vault comes from that commit: not a restored one, not one after a crash
+  before the commit, not another computer's fork that merged the same snapshots. A changed setting or registry ends
+  them too, until the next merge or publish. Nor do they apply to an entry for which this device has given out a
+  higher counter since (3.3): the purge may have been made on a file without that edit, and the next counter would
+  claim it. The tombstone gets the indexed vector with this device's component + 1 (as it is if it has no room for
+  it), and those bases. If the index is missing, does not apply, or does
   not know the id, the tombstone stays without `ext.sync`, and every device
   applies the **fallback** to it: it dominates every version `v` with `v.rev < t.rev` and
   `v.updated ≤ t.deleted`, and nothing else. The fallback can
@@ -823,10 +832,12 @@ service's history with an old slot secret (12.3, H3).
    * **a new device in the registry** (4.2): "New device <label> joined sync. Not you? Re-key now."
 
    *Yes* applies the change. *No* leaves it pending and offers the re-key (7.2), which ends with
-   every slot new; a rejected change is never applied. Pending changes are bounded: per bringing
-   device at most one pending master, one recovery slot and 16 others; a newer change of the same
-   kind from the same device replaces the older pending one (the user is asked about the latest
-   state, not every step), and the oldest beyond the bound are dropped with a notice.
+   every slot new; a rejected change is never applied. Pending changes are kept per
+   device that brought them, and its next merged snapshot replaces them: a valid vault holds at most one master, one
+   recovery slot, 16 passkeys and 16 device slots, which bounds them, and the user is asked about the latest state, not
+   every step. A change goes when it is applied here, when an added slot is recorded as removed, or with the epoch; not
+   when the device that brought it is removed, since a restored computer marks its old id (3.3), whose last snapshot
+   may hold the only copy of a new recovery slot.
 5. **No automatic winner.** Two masters or two recovery slots in the candidate (two devices changed
    the master, or the recovery code, while apart), or a candidate that breaks the slot set rule
    (F7 §4.6: A removed the master of `{M, R, P}` while B removed its last passkey) are held as in

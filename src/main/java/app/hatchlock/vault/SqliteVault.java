@@ -23,6 +23,7 @@ import app.hatchlock.sync.FolderSetup;
 import app.hatchlock.sync.LiveState;
 import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.sync.SyncHashes;
+import app.hatchlock.sync.SyncMeta;
 import app.hatchlock.sync.SyncSetupException;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
@@ -3652,6 +3653,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         private byte[] newStateRecord;
         /** tests only ({@link #addRawSlotForTest}) */
         private boolean skipPolicy;
+        /** the sync index that this change writes along; null: none */
+        private java.util.SortedMap<String, SyncIndexFile.Held> heldSlots;
+        private SyncIndexFile.Index oldIndex;
+        private boolean indexRequired;
         /** a merge: the file as this change would leave it is verified as an unlock verifies it before the commit */
         private boolean verifyFirst;
 
@@ -4029,6 +4034,41 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             next = flushed().withState(newStateRecord);
         }
 
+        /**
+         * A merge or a publish: the sync index is written with it (concept folder-sync 5.5), and always a new state
+         * record, whose random nonce ties the index to this commit. Called last, only while the vault syncs.
+         *
+         * @param old      the index that is replaced; null if there is none
+         * @param held     the unlock methods it is to hold
+         * @param required whether nothing is committed if it cannot be written. Otherwise the old one stays, which names
+         *                 the state record before this commit, so that its vectors are not used any more
+         */
+        void writeIndex(SyncIndexFile.Index old, java.util.SortedMap<String, SyncIndexFile.Held> held, boolean required) {
+            oldIndex = old;
+            heldSlots = held;
+            indexRequired = required;
+            sealState();
+        }
+
+        /** The state record sealed anew also if the state stays the same: an index written before does not name it. */
+        void sealState() {
+            if (newState == null) {
+                setState(state);
+            }
+        }
+
+        /** The vectors of the vault as this change leaves it. */
+        private SyncIndexFile.Index nextIndex() {
+            SyncIndexFile.Vectors vectors = new SyncIndexFile.Vectors();
+            entries.forEach((id, entry) -> {
+                if (!removedEntries.contains(id) && !putEntries.containsKey(id)) {
+                    vectors.add(id, vectorOf(entry));
+                }
+            });
+            putEntries.forEach((id, entry) -> vectors.add(id, vectorOf(entry)));
+            return SyncIndexFile.Index.of(deviceId, sha256(newStateRecord), vectors.encoded(), heldSlots);
+        }
+
         // ---- a merge (concept folder-sync 8.4): records the merge computed, written as they are
 
         /** An entry row removed (its secrets and attachments are the caller's). */
@@ -4158,11 +4198,26 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 verifyWrite(write);
             }
             DeviceCounters counters = identity == null ? null : identity.reserve(writtenVersions());
+            SyncIndexFile index = heldSlots == null ? null : syncIndex();
+            boolean indexed = false;
             try {
+                if (index != null) {
+                    try {
+                        index.write(nextIndex(), recordKey, random);
+                        indexed = true;
+                    } catch (VaultStorageException e) {
+                        if (indexRequired) {
+                            throw e;
+                        }
+                    }
+                }
                 repository.apply(write);
             } catch (RuntimeException | Error e) {
                 if (identity != null && !write.committing) {
                     identity.restore(counters);
+                }
+                if (indexed && !write.committing) {
+                    index.putBack(oldIndex);
                 }
                 throw e;
             }
@@ -4649,6 +4704,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return liveState();
     }
 
+    /** Test hook: the sync index as it is on disk. */
+    synchronized SyncIndexFile.Index syncIndexForTest() {
+        return syncIndex().read(recordKey);
+    }
+
     /** Test hook: the number of keys in the keyring while unlocked. */
     synchronized int keyringSizeForTest() {
         return keyringIds.size();
@@ -4829,6 +4889,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Path file = payload.resolveSibling(name.substring(0, name.length() - ".tmp".length()) + ".hlsync");
         Change change = new Change();
         change.setState(VaultState.parse(next.canonical()));
+        carryIndex(change, findIndex());
         change.commit();
         boolean done = false;
         byte[] snapshotKey = null;
@@ -4864,10 +4925,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /**
      * What {@link #makeSnapshot} allocates to compare the copy with the manifest: every record is read once and none is
-     * opened, and the hashes and maps of the rows are built twice (the commit's and the copy's).
+     * opened, and the hashes and maps of the rows are built twice (the commit's and the copy's). And to write the sync
+     * index, for which an entry without a vector is parsed once more. Measured without the optimising compiler, which
+     * allocates the most.
      */
     static long snapshotCost(long records, long bytes) {
-        return (4L << 20) + 2L * 1024 * records + 3 * bytes;
+        return (4L << 20) + 4L * 1024 * records + 26 * bytes;
     }
 
     /**
@@ -5019,9 +5082,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     private void remember(SnapshotsOutcome next) {
-        Map<String, Integer> kinds = new HashMap<>();
-        slots.forEach(slot -> kinds.put(slot.idHex(), slot.kind()));
-        unreported = unreported == null ? next : unreported.and(next, kinds);
+        unreported = unreported == null ? next : unreported.and(next);
     }
 
     /** Gives a file the verdict of its header; true if it is to be merged. */
@@ -5228,7 +5289,129 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
+    // ------------------------------------------------------------------ sync: the index (concept 5.5, 5.8 step 4)
+
+    /** The sync index of this vault; null if it does not sync through a folder. */
+    private SyncIndexFile syncIndex() {
+        LiveState live = liveState();
+        return identity == null || !identity.record().syncs(live) ? null : identity.index(live.syncId());
+    }
+
+    private byte[] vectorOf(StoredEntry entry) {
+        return LocalMerge.effectiveVector(entry.v2().ext(), entry.v2().rev(), () -> entryJson(entry.v2()), deviceId);
+    }
+
+    /** The index as it was found; {@code readable} is false if an error kept it from being read. */
+    private record FoundIndex(SyncIndexFile file, SyncIndexFile.Index index, boolean readable) {
+    }
+
+    /** The index for a manual merge or a publish, which go on without one; null if the vault does not sync. */
+    private FoundIndex findIndex() {
+        SyncIndexFile file = syncIndex();
+        if (file == null) {
+            return null;
+        }
+        try {
+            return new FoundIndex(file, file.read(recordKey), true);
+        } catch (VaultStorageException e) {
+            return new FoundIndex(file, null, false);
+        }
+    }
+
+    /**
+     * A change that brings no unlock methods writes the index too, with those it held. One that could not be read stays,
+     * since they would be lost; the new state record ends its vectors.
+     */
+    private void carryIndex(Change change, FoundIndex found) {
+        if (found == null) {
+            return;
+        }
+        if (found.readable()) {
+            change.writeIndex(found.index(), found.index() == null ? java.util.Collections.emptySortedMap()
+                    : found.index().held(), false);
+        } else {
+            change.sealState();
+        }
+    }
+
+    /**
+     * What the index knows of entries that a version without sync purged since it was written; null if nothing. Every
+     * doubt ends there, in the fallback of docs/sync-1.md 7.3:
+     * <ul>
+     *   <li>only for a vault that comes from the commit that the index was written with, which its state record shows;</li>
+     *   <li>not if this device has another id by now, since the counters of the old one may stand for two contents;</li>
+     *   <li>not for an entry that this device edited after that. The purge may have been made on a file without the
+     *       edit, and the next counter would claim it.</li>
+     * </ul>
+     */
+    private app.hatchlock.sync.SyncModel.SyncIndex purgedVectors(SyncIndexFile.Index index,
+                                                                 app.hatchlock.sync.SyncModel.Snapshot live) {
+        if (index == null || !index.device().equals(deviceId) || !Arrays.equals(index.state(), sha256(stateRecord))) {
+            return null;
+        }
+        Set<String> purged = new HashSet<>();
+        live.tombstones().forEach((id, tombstone) -> {
+            if (LocalMerge.lacksVector(tombstone)) {
+                purged.add(id);
+            }
+        });
+        if (purged.isEmpty()) {
+            return null;
+        }
+        Map<String, SyncMeta> vectors = new HashMap<>();
+        index.vectorsOf(purged).forEach((id, json) -> {
+            SyncMeta vector = LocalMerge.vector(json);
+            if (vector != null && identity.record().counters().given(id) <= vector.vv().getOrDefault(deviceId, 0L)) {
+                vectors.put(id, vector);
+            }
+        });
+        return LocalMerge.index(live.state(), live.generation(), vectors);
+    }
+
+    /**
+     * The unlock methods held after a merge of these files. Of each device its latest snapshot counts, which holds all
+     * that it has. What was brought stays, also once its device is removed from sync, until it is in this vault or
+     * recorded as removed: a computer that came back under a new id marks its old one, which may have brought the only
+     * copy.
+     */
+    private java.util.SortedMap<String, SyncIndexFile.Held> heldSlots(SyncIndexFile.Index index,
+                                                                      java.util.Collection<Arrived> merged, JsonValue.Obj after) {
+        java.util.TreeMap<String, SyncIndexFile.Held> held = new java.util.TreeMap<>();
+        if (index != null) {
+            held.putAll(index.held());
+        }
+        merged.stream().sorted(java.util.Comparator.comparingLong(one -> one.header().seq())).forEach(one -> {
+            JsonValue.Obj theirs = one.rows.state().json();
+            held.put(one.header().devHex(), new SyncIndexFile.Held(LocalMerge.publishedAt(theirs), one.rows.slots(),
+                    LocalMerge.removedSlots(theirs).stream().sorted().toList()));
+        });
+        Set<String> live = new HashSet<>();
+        slots.forEach(slot -> live.add(slot.idHex()));
+        Set<String> removed = LocalMerge.removedSlots(after);
+        held.replaceAll((device, brought) -> new SyncIndexFile.Held(brought.at(),
+                brought.added().stream().filter(s -> !live.contains(s.idHex()) && !removed.contains(s.idHex())).toList(),
+                brought.removed().stream().filter(live::contains).toList()));
+        held.values().removeIf(SyncIndexFile.Held::isEmpty);
+        return held;
+    }
+
+    private app.hatchlock.sync.SyncModel.SlotOutcome slotOutcome(java.util.SortedMap<String, SyncIndexFile.Held> held,
+                                                                 JsonValue.Obj after) {
+        Map<String, Integer> live = new HashMap<>();
+        slots.forEach(slot -> live.put(slot.idHex(), slot.kind()));
+        List<app.hatchlock.sync.SyncModel.PendingSlot> brought = new ArrayList<>();
+        held.forEach((device, from) -> {
+            from.added().forEach(slot -> brought.add(new app.hatchlock.sync.SyncModel.PendingSlot("add", slot.idHex(),
+                    slot.kind(), List.of(device))));
+            from.removed().forEach(id -> brought.add(new app.hatchlock.sync.SyncModel.PendingSlot("remove", id,
+                    live.get(id), List.of(device))));
+        });
+        return LocalMerge.heldSlots(live, after, brought);
+    }
+
     private SnapshotsOutcome merge(List<Arrived> arrived, SnapshotsOutcome.File[] files) {
+        SyncIndexFile index = syncIndex();
+        SyncIndexFile.Index old = index.read(recordKey);
         List<byte[]> plaintexts = new ArrayList<>();
         try {
             app.hatchlock.sync.SyncModel.Snapshot live = model(entries, secretRecords, tombstoneRecords,
@@ -5245,7 +5428,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             LocalMerge.SnapshotMerge merge;
             try {
                 merge = LocalMerge.mergeSnapshots(live, sources.values().stream().map(Source::model).toList(),
-                        vaultParams(), deviceId, Instant.now().toString());
+                        vaultParams(), deviceId, Instant.now().toString(), purgedVectors(old, live));
             } catch (RuntimeException e) { // content that no rule foresees: it must not keep the other files out
                 throw mergeRefused("damaged", e);
             }
@@ -5262,11 +5445,17 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     }
                 }
             });
-            MergeOutcome done = applyMerge(result, live, List.copyOf(sources.values()), null);
+            java.util.SortedMap<String, SyncIndexFile.Held> held = heldSlots(old, sources.keySet(), result.state());
+            MergeOutcome done = applyMerge(result, live, List.copyOf(sources.values()), null,
+                    change -> change.writeIndex(old, held, true));
+            if (!done.changed() && !held.equals(old == null ? Map.of() : old.held())) {
+                index.write(old == null ? SyncIndexFile.Index.withoutVectors(deviceId, held) : old.with(held), recordKey,
+                        random);
+            }
             List<String> joined = result.notices().stream().filter(n -> n.startsWith("new-device "))
                     .map(n -> n.substring("new-device ".length())).toList();
             return new SnapshotsOutcome(List.of(files), done.changed(), merge.news(), done.added(), done.updated(),
-                    done.removed(), done.copies(), done.settings(), result.slots(), joined,
+                    done.removed(), done.copies(), done.settings(), slotOutcome(held, result.state()), joined,
                     false, newIdUnreported);
         } finally {
             plaintexts.forEach(SqliteVault::wipe);
@@ -5516,7 +5705,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * lock of the vault and makes one at a time, so a file with the vault's prefix is in use by nobody; the files of other
      * vaults, whose merges may be running, have another prefix. Only regular files, never a link or what it points to.
      */
-    private static void deleteLeftovers(Path folder, String prefix) {
+    static void deleteLeftovers(Path folder, String prefix) {
         java.util.regex.Pattern name = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(prefix)
                 + "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\\.tmp(-journal)?|\\.hlsync)");
         try (java.util.stream.Stream<Path> files = Files.list(folder)) {
@@ -5541,7 +5730,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /** What writing the entries a merge changes or adds costs on top; {@code bytes} is the length of their JSON. */
     static long mergeWriteCost(long entries, long bytes) {
-        return 56L * 1024 * entries + 12 * bytes;
+        return 58L * 1024 * entries + 12 * bytes;
     }
 
     /** Reading an attachment to check it: its records and its content. */
@@ -5655,8 +5844,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     copied.tombstones(), copied.attachments(), copied.slots(), copied.metas(), copied.stateRecord(), 0,
                     copyMeta, plaintexts);
             String ident = java.util.HexFormat.of().formatHex(sha256(copied.manifestRecord()));
+            FoundIndex found = findIndex();
             app.hatchlock.sync.SyncModel.MergeResult result = LocalMerge.mergeCopy(live, other, ident, vaultParams(),
-                    device(), Instant.now().toString(), randomBytes(32));
+                    device(), Instant.now().toString(), randomBytes(32), purgedVectors(found == null ? null : found.index(), live));
             if (result.refused() != null) {
                 throw mergeRefused(result.refused(), null);
             }
@@ -5664,7 +5854,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 String reason = result.excluded().getFirst().reason();
                 throw mergeRefused(reason.equals("damaged-state") ? "damaged" : reason, null);
             }
-            return applyMerge(result, live, List.of(new Source(copy, copied, other)), sha256);
+            return applyMerge(result, live, List.of(new Source(copy, copied, other)), sha256, change -> carryIndex(change, found));
         } finally {
             plaintexts.forEach(SqliteVault::wipe);
         }
@@ -5721,7 +5911,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /** Writes the result of a merge with these files: only what differs from the vault, verified before the commit. */
     private MergeOutcome applyMerge(app.hatchlock.sync.SyncModel.MergeResult result,
-                                    app.hatchlock.sync.SyncModel.Snapshot live, List<Source> sources, String sha256) {
+                                    app.hatchlock.sync.SyncModel.Snapshot live, List<Source> sources, String sha256,
+                                    java.util.function.Consumer<Change> beforeCommit) {
         byte[] kSync = java.util.HexFormat.of().parseHex(LocalMerge.syncId(result.state()));
         Change change = new Change();
         change.verifyFirst = true;
@@ -5845,6 +6036,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (change.writesNothing()) {
             return new MergeOutcome(false, 0, 0, 0, List.of(), held, List.of(), sha256);
         }
+        beforeCommit.accept(change);
         try {
             change.commit();
         } catch (VaultCorruptedException e) {

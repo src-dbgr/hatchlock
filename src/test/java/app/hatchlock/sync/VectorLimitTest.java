@@ -52,7 +52,7 @@ class VectorLimitTest {
 
     private static MergeResult merge(Obj liveEntry, Obj liveTombstone, Obj copy) {
         return LocalMerge.mergeCopy(snapshot(A, liveEntry, liveTombstone), snapshot(B, copy, null),
-                SyncFixtures.hex("limit/ident", 32), VAULT, A, SyncFixtures.NOW, SyncFixtures.bytes("limit/id", 32));
+                SyncFixtures.hex("limit/ident", 32), VAULT, A, SyncFixtures.NOW, SyncFixtures.bytes("limit/id", 32), null);
     }
 
     private static Snapshot snapshot(String device, Obj entry, Obj tombstone) {
@@ -118,6 +118,20 @@ class VectorLimitTest {
         assertEquals(Set.of("edited elsewhere"), notes(merge(null, tombstone, other)));
     }
 
+    /** The same for an entry that a version without sync purged, whose vector is from the sync index. */
+    @Test
+    void aPurgeWithoutSyncByAFurtherDeviceStaysValid() {
+        Obj tombstone = Json.object("deleted", new Str("2027-01-01T00:00:00Z"), "rev", Num.of(41), "ext", Obj.EMPTY);
+        Snapshot live = snapshot(A, null, tombstone);
+        SyncState state = new SyncState(SyncFixtures.hex("limit/id", 32), List.of(EPOCH), null, new TreeMap<>(), null,
+                new java.util.TreeSet<>(), new TreeMap<>(), new TreeMap<>(), null, new SyncState.Pub(A, EPOCH, 0, null, new TreeMap<>()));
+        live = live.withRecords(live.entries(), live.tombstones(), Json.object("sync", state.toJson()));
+        SyncMeta indexed = valid(full("32 devices"));
+        Snapshot after = SyncMerge.materialise(new SyncModel.MergeInput(new byte[32], A, SyncFixtures.NOW, VAULT, live,
+                new SyncModel.SyncIndex(0, 1, Map.of(ID, indexed)), List.of()));
+        assertEquals(indexed.withRev(41), valid(after.tombstones().get(ID)));
+    }
+
     /** Two tombstones whose vectors together pass the bound: refused, not written as one without a vector. */
     @Test
     void tombstonesThatDoNotFitTogetherRefuseTheMerge() {
@@ -126,7 +140,7 @@ class VectorLimitTest {
         Obj two = Json.object("deleted", new Str("2027-01-02T00:00:00Z"), "rev", Num.of(41), "ext",
                 LocalMerge.tombstoneExt(new Ent("site", null).rev(40).obj(), 41, B));
         MergeResult r = LocalMerge.mergeCopy(snapshot(A, null, one), snapshot(B, null, two),
-                SyncFixtures.hex("limit/ident", 32), VAULT, A, SyncFixtures.NOW, SyncFixtures.bytes("limit/id", 32));
+                SyncFixtures.hex("limit/ident", 32), VAULT, A, SyncFixtures.NOW, SyncFixtures.bytes("limit/id", 32), null);
         assertEquals("vector-full", r.refused());
     }
 }

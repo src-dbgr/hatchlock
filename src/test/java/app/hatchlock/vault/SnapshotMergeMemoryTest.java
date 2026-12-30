@@ -34,10 +34,19 @@ class SnapshotMergeMemoryTest {
         measure(3, 150, 3_900, 0, 0, true);
     }
 
+    @Test
+    void neitherDoManyEntriesOrLongVectors() throws Exception {
+        measure(1, 2_000, 40, 0, 0, false);
+        longVectors = true;
+        measure(1, 200, 40, 0, 0, false);
+    }
+
+    private boolean longVectors;
+
     private void measure(int peers, int entries, int notes, int edited, int mebibytes, boolean empty)
             throws Exception {
         SyncedDevices devices = new SyncedDevices(Files.createDirectories(dir.resolve(
-                peers + "-" + entries + "-" + notes + "-" + edited + empty)));
+                peers + "-" + entries + "-" + notes + "-" + edited + empty + longVectors)));
         try (SqliteVault live = devices.first("live")) {
             List<ImportItem> items = new ArrayList<>();
             for (int i = 0; i < entries; i++) {
@@ -45,6 +54,11 @@ class SnapshotMergeMemoryTest {
             }
             if (!empty) {
                 live.importAll(items);
+            }
+            if (longVectors) {
+                for (Entry entry : live.entries()) {
+                    live.rewriteEntryForTest(entry.id(), v2 -> v2.withExt(SnapshotTest.longVector(v2.rev())));
+                }
             }
             List<Path> files = new ArrayList<>(List.of(devices.file("live")));
             List<Pulled> pulled = new ArrayList<>();
@@ -78,7 +92,7 @@ class SnapshotMergeMemoryTest {
                 bytes += records.bytes();
             }
             long written = Math.max(entries, (long) edited * peers); // every entry gets its vector, each edit but one a copy
-            long asked = SqliteVault.mergeRecordCost(count, bytes) + SqliteVault.mergeWriteCost(written, written * (notes + 400L))
+            long asked = SqliteVault.mergeRecordCost(count, bytes) + SqliteVault.mergeWriteCost(written, written * (notes + (longVectors ? 1_000L : 400L)))
                     + ((long) SqliteVault.MERGE_CHECK_COST * peers + SqliteVault.MERGE_WRITE_COST) * mebibytes * (1 << 20);
             long start = HostIndexMemoryTest.allocated();
             live.mergeSnapshots(pulled);

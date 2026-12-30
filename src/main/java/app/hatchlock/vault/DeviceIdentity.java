@@ -46,7 +46,7 @@ final class DeviceIdentity {
     private static final int MAX_FILE = 16 * 1024 * 1024;
     private static final int MAX_HIGH_FILE = 1024;
     /** A high-water file beside which every configuration gives a new id. */
-    private static final String AGREES_WITH_NOTHING = "{}\n";
+    private static final byte[] AGREES_WITH_NOTHING = "{}\n".getBytes(UTF_8);
 
     private final Path config;
     private final Path highFile;
@@ -143,9 +143,9 @@ final class DeviceIdentity {
     private static DeviceIdentity written(Path config, LocalRecord next, LiveState live) throws IOException {
         HighWater high = next.folder() == null ? null : HighWater.of(next, live);
         if (high != null) {
-            write(highFile(config), high.toText(), true);
+            write(highFile(config), text(high), true);
         }
-        write(config, next.toText(), false);
+        write(config, next.toText().getBytes(UTF_8), false);
         if (high == null) {
             Files.deleteIfExists(highFile(config));
         }
@@ -158,6 +158,11 @@ final class DeviceIdentity {
 
     LocalRecord record() {
         return record;
+    }
+
+    /** The sync index of this vault, for its sync id. */
+    SyncIndexFile index(String syncId) {
+        return new SyncIndexFile(indexFile(config), syncId);
     }
 
     /** Whether a file holds counters under this id that this device did not give out. */
@@ -227,7 +232,7 @@ final class DeviceIdentity {
             if (behind) {
                 writeConfig(record);
             }
-            write(highFile, high.toText(), true);
+            write(highFile, text(high), true);
         } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
             invalidate(highFile, e);
         }
@@ -301,7 +306,7 @@ final class DeviceIdentity {
             writeConfig(next);
             record = next;
             high = HighWater.of(next, live);
-            write(highFile, high.toText(), true);
+            write(highFile, text(high), true);
         } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
             outdated = true;
             throw new VaultStorageException("Cannot write " + config.getParent() + ": " + e.getMessage(), e);
@@ -341,6 +346,7 @@ final class DeviceIdentity {
             } else {
                 Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             }
+            indexFollows(indexFile(from), indexFile(to));
             syncFolder(to.getParent());
             beforeMove.run();
             if (Files.notExists(fromHigh)) { // not "!exists": in doubt the invalid file stays
@@ -354,9 +360,37 @@ final class DeviceIdentity {
         }
     }
 
+    /**
+     * The sync index ({@link SyncIndexFile}) goes along if it can. If it stays, or another vault's stays under the new
+     * name, the vault has none: an index names the vault and the state it belongs to.
+     */
+    private static void indexFollows(Path from, Path to) {
+        try {
+            if (Files.exists(from)) {
+                Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } else {
+                Files.deleteIfExists(to);
+            }
+        } catch (IOException | SecurityException e) {
+            // no index
+        }
+    }
+
     private static Path highFile(Path config) {
+        return beside(config, ".hw");
+    }
+
+    static Path indexFile(Path config) {
+        return beside(config, ".idx");
+    }
+
+    private static Path beside(Path config, String suffix) {
         String name = config.getFileName().toString();
-        return config.resolveSibling(name.substring(0, name.length() - ".json".length()) + ".hw");
+        return config.resolveSibling(name.substring(0, name.length() - ".json".length()) + suffix);
+    }
+
+    private static byte[] text(HighWater high) {
+        return high.toText().getBytes(UTF_8);
     }
 
     /**
@@ -377,7 +411,7 @@ final class DeviceIdentity {
     }
 
     private void writeConfig(LocalRecord next) throws IOException {
-        write(config, next.toText(), false);
+        write(config, next.toText().getBytes(UTF_8), false);
         behind = false;
     }
 
@@ -386,7 +420,7 @@ final class DeviceIdentity {
      *
      * @param noBackup whether the file is to stay out of backups
      */
-    private static void write(Path file, String content, boolean noBackup) throws IOException {
+    static void write(Path file, byte[] content, boolean noBackup) throws IOException {
         boolean interrupted = Thread.interrupted();
         try {
             try {
@@ -403,7 +437,7 @@ final class DeviceIdentity {
         }
     }
 
-    private static void writeOnce(Path file, String content, boolean noBackup) throws IOException {
+    private static void writeOnce(Path file, byte[] content, boolean noBackup) throws IOException {
         Path folder = file.getParent();
         createPrivateDirectories(folder);
         Path temporary = folder.resolve("." + file.getFileName() + "-" + java.util.UUID.randomUUID() + ".tmp");
@@ -415,7 +449,7 @@ final class DeviceIdentity {
                 Files.createFile(temporary);
             }
             try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
-                ByteBuffer bytes = ByteBuffer.wrap(content.getBytes(UTF_8));
+                ByteBuffer bytes = ByteBuffer.wrap(content);
                 while (bytes.hasRemaining()) {
                     channel.write(bytes);
                 }

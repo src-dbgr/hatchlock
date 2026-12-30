@@ -2686,8 +2686,9 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   new id. Counters are recorded on disk before the transaction that uses them commits
   (`DeviceCounters`, `DeviceIdentity`; concept 3.3). The comparison comes before the first commit of any
   kind after an unlock. For folder sync the same file can also hold the folder and the last 16 published
-  snapshots, with a high-water file `sync/<sha256>.hw` beside it (`LocalRecord`, `HighWater`); nothing in the
-  app calls the set-up yet. Renaming a vault takes these files along; an error there costs the id.
+  snapshots, with a high-water file `sync/<sha256>.hw` beside it (`LocalRecord`, `HighWater`) and the
+  sync index `sync/<sha256>.idx`, sealed under `RK` (`SyncIndexFile`; concept 5.5); nothing in the
+  app calls the set-up yet. Renaming a vault takes these files along; an error there costs the id or the index.
   An instance without a lock (a vault in `backups/`, a read-only folder)
   has no device id and writes as a version without sync.
 * **Set-up and device registry** (not used yet). `SqliteVault.setUpSync` refuses a folder that holds the vault or the
