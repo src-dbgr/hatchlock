@@ -158,14 +158,15 @@ describe("secret notes (F3)", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const added = mock.callsTo("POST", `/api/entries/${id}/fields`);
     expect(text(parseSecretFrame(added[0]!.body, 2)[1]!)).toBe("Network: guest\nAsk at the desk for the password.");
-    expect(JSON.parse(text(mock.callsTo("PUT", `/api/entries/${id}/content`)[0]!.body)).notes).toBe("");
+    const notes = () => mock.callsTo("PUT", `/api/entries/${id}/content`).map((c) => JSON.parse(text(c.body)).notes);
+    expect(notes()).toEqual(["Network: guest\nAsk at the desk for the password.", ""]);
 
     await user.click(within(card).getByRole("button", { name: /Edit/ }));
     dialog = await screen.findByRole("dialog", { name: "Edit Wi-Fi guest network" });
     await user.click(within(dialog).getByRole("checkbox", { name: "Secret note" }));
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(JSON.parse(text(mock.callsTo("PUT", `/api/entries/${id}/content`)[1]!.body)).notes).toBe("Network: guest\nAsk at the desk for the password.");
+    expect(notes()[2]).toBe("Network: guest\nAsk at the desk for the password.");
     expect(mock.calls.filter((c) => c.method === "DELETE" && c.url.includes(`/api/entries/${id}/fields/`))).toHaveLength(1);
     expect(vault.getDetails(id).fields).toEqual([]);
 

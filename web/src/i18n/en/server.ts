@@ -152,6 +152,7 @@ export const server = {
   "server.ENTRY_TOO_LARGE.username": "The entry is too large to be saved ({bytes} bytes, at most {max}; emoji take 12 bytes). Shorten the username.",
   "server.ENTRY_TOO_LARGE.attachments": "The entry is too large to be saved ({bytes} bytes, at most {max}). It has too many attachments.",
   "server.ENTRY_TOO_LARGE.ext": "The entry is too large to be saved ({bytes} bytes, at most {max}). Most of it are properties of a newer Hatchlock.",
+  "server.ENTRY_CHANGED": "“{title}” was changed elsewhere while you were editing it, for example in another tab. Close this and edit the entry again.",
   "server.ENTRY_CHANGED_TOO_OFTEN": "The entry has been changed too often to be changed again.",
   "server.TEXT_LENGTH.title": "The title must have {min} to {max} characters.",
   "server.TEXT_LENGTH.username": "The username can have at most {max} characters.",

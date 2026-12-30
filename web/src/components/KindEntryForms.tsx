@@ -103,7 +103,7 @@ export function dateProblem(label: string, typed: string): string | null {
  * Edits what an entry of format 7 holds besides its fields and password (PUT /api/entries/{id}/content):
  * kind (among note, card, identity and other), title, username (logins), websites and notes.
  */
-export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; onClose: () => void; onSaved: (d: EntryDetails) => void }) {
+export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere }: { entry: Entry; onClose: () => void; onSaved: (d: EntryDetails) => void; onChangedElsewhere: () => void }) {
   const { t } = useI18n();
   const d = detailsOf(entry);
   const isLogin = d.kind === "login";
@@ -142,11 +142,27 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
   const [secretNote, setSecretNote] = useState(body !== null);
   const marking = secretNote && body === null;
   const unmarking = !secretNote && body !== null;
+  // What the server has, as far as this form knows: also what a save wrote before it failed half way.
+  const known = useRef(d);
+  const began = useRef(d);
+  /** The field that a save of this form added for the secret text, if it failed after that. */
+  const added = useRef<string | null>(null);
+  const write = async (step: () => Promise<EntryDetails>): Promise<EntryDetails> => (known.current = await confirm(step));
   const save = async (): Promise<EntryDetails> => {
     const next = content();
     if (marking) {
-      await confirm(() => api.addField(entry.id, { kind: "hidden", label: t("fields.builtIn.noteBody"), role: NOTE_BODY, value: null }, form.notes));
-      next.notes = "";
+      // A secret text that is not this form's was written elsewhere: it must not be replaced. Then the content first:
+      // it is refused if the entry was changed elsewhere, before anything is written.
+      const other = noteBody(await api.entryDetails(entry.id));
+      if (other !== null && other.id !== added.current) {
+        throw new ApiError(409, t("server.ENTRY_CHANGED", { title: entry.site }), "ENTRY_CHANGED", { title: entry.site });
+      }
+      await write(() => api.editContent(entry.id, next, known.current));
+      const spec: FieldSpec = { kind: "hidden", label: t("fields.builtIn.noteBody"), role: NOTE_BODY, value: null };
+      const mine = added.current;
+      const saved = await write(() => (mine === null ? api.addField(entry.id, spec, form.notes) : api.updateField(entry.id, mine, spec, form.notes)));
+      added.current = noteBody(saved)?.id ?? null;
+      return write(() => api.editContent(entry.id, { ...next, notes: "" }, known.current));
     }
     if (unmarking && body !== null) {
       const text = await confirm(() => api.fieldValue(entry.id, body.id));
@@ -154,12 +170,21 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
         throw new ApiError(400, t("fields.edit.noteTooLong", { length: text.length, max: LIMITS.notes }));
       }
       next.notes = text;
-      await confirm(() => api.editContent(entry.id, next));
-      return api.removeField(entry.id, body.id);
+      await write(() => api.editContent(entry.id, next, known.current));
+      return write(() => api.removeField(entry.id, body.id));
     }
-    return confirm(() => api.editContent(entry.id, next));
+    const saved = await write(() => api.editContent(entry.id, next, known.current));
+    const left = added.current; // marked secret, saved half way, and unmarked again
+    if (left === null) return saved;
+    const removed = await write(() => api.removeField(entry.id, left));
+    added.current = null;
+    return removed;
   };
-  const { busy, error, setError, refused, submit } = useSubmit(save, onSaved);
+  const close = () => {
+    if (known.current !== began.current) onChangedElsewhere(); // a save wrote something before it failed: the list is out of date
+    onClose();
+  };
+  const { busy, error, setError, refused, submit } = useSubmit(save, onSaved, onChangedElsewhere);
   const dirty = JSON.stringify(form) !== JSON.stringify(initial) || secretNote !== (body !== null);
 
   const onSubmit = (e: FormEvent) => {
@@ -183,7 +208,7 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
     ].filter((c) => c.value() !== "");
 
   return (
-    <Dialog title={t("fields.edit.title", { site: entry.site })} onClose={onClose} busy={busy} dirty={dirty} description={isLogin ? t("fields.edit.descriptionLogin") : t("fields.edit.description")}>
+    <Dialog title={t("fields.edit.title", { site: entry.site })} onClose={close} busy={busy} dirty={dirty} description={isLogin ? t("fields.edit.descriptionLogin") : t("fields.edit.description")}>
       <form onSubmit={onSubmit} noValidate className="form">
         {isLogin || !isKnownKind(d.kind) ? null : (
           <div className="field">
@@ -222,7 +247,7 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
         <FavoriteCheckbox checked={form.favorite} onChange={set("favorite")} disabled={busy} />
         <RepromptCheckbox checked={form.reprompt} onChange={set("reprompt")} disabled={busy} clearing={d.reprompt && !form.reprompt} />
         <SubmitProblem error={error} refused={refused} copies={copies} />
-        <FormActions busy={busy} label={t("common.save")} busyLabel={t("common.saving")} onCancel={onClose} />
+        <FormActions busy={busy} label={t("common.save")} busyLabel={t("common.saving")} onCancel={close} />
       </form>
     </Dialog>
   );

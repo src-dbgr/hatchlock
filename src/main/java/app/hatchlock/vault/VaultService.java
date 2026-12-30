@@ -476,6 +476,26 @@ public interface VaultService {
     Entry update(UUID id, EntryDraft draft);
 
     /**
+     * {@link #update(UUID, EntryDraft)}, unless the entry has other fields by now than those the edit began with: it
+     * would undo a change made elsewhere (another tab, the browser extension, a merge) without anyone noticing.
+     *
+     * @throws app.hatchlock.message.RefusedException {@code ENTRY_CHANGED}; nothing was written
+     */
+    default Entry update(UUID id, EntryDraft draft, EntryDraft was) {
+        entries().stream().filter(entry -> entry.id().equals(id) && !entry.draft().equals(was)
+                        && !entry.draft().equals(draft)).findFirst() // what is asked for already: a repeated request
+                .ifPresent(entry -> {
+                    throw entryChanged(entry.draft().site());
+                });
+        return update(id, draft);
+    }
+
+    private static app.hatchlock.message.RefusedException entryChanged(String title) {
+        return new app.hatchlock.message.RefusedException(app.hatchlock.message.Code.ENTRY_CHANGED, "The entry \"" + title
+                + "\" was changed elsewhere while it was edited. Nothing was saved.", java.util.Map.of("title", title));
+    }
+
+    /**
      * Replaces the password by a newly generated token with the given policy; a STORED entry
      * becomes GENERATED. The previous password (token or stored password) is kept in
      * {@link Entry#history()} (newest first, at most {@link Entry#MAX_HISTORY}) so the old
@@ -612,6 +632,21 @@ public interface VaultService {
      */
     default EntryDetails editEntry(UUID id, EntryContent content) {
         throw new UnsupportedOperationException("This vault has no entry kinds");
+    }
+
+    /**
+     * {@link #editEntry(UUID, EntryContent)}, unless what it replaces is not what the edit began with. Fields,
+     * passwords and attachments may have changed: they stay as they are.
+     *
+     * @param unchanged whether the entry as it is now is the one the edit began with, or is already as it is to be
+     * @throws app.hatchlock.message.RefusedException {@code ENTRY_CHANGED}; nothing was written
+     */
+    default EntryDetails editEntry(UUID id, EntryContent content, java.util.function.Predicate<EntryDetails> unchanged) {
+        EntryDetails now = details(id);
+        if (!unchanged.test(now)) {
+            throw entryChanged(now.title());
+        }
+        return editEntry(id, content);
     }
 
     /** Adds a field at the end of the entry's fields. A hidden or TOTP value becomes a new secret record. */

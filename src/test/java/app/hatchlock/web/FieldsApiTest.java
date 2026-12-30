@@ -178,6 +178,47 @@ class FieldsApiTest {
         assertEquals(415, json("POST", "/api/entries/kinds", "{}").statusCode());
     }
 
+    @Test
+    void anEditDoesNotUndoAChangeMadeElsewhereMeanwhile() throws Exception {
+        String id = read(framed("POST", "/api/entries/kinds", "{\"kind\":\"note\",\"title\":\"Plan\",\"notes\":\"one\","
+                + "\"tags\":[\"a\"],\"fields\":[]}")).get("id").asText();
+        String path = "/api/entries/" + id + "/content";
+        String began = "{\"kind\":\"note\",\"title\":\"Plan\",\"username\":\"\",\"urls\":[],\"notes\":\"one\",\"tags\":[\"a\"],"
+                + "\"favorite\":false,\"expires\":null,\"reprompt\":false";
+        String elsewhere = began.replace("one", "elsewhere");
+        // a field added since is no reason: an edit of the content keeps it
+        assertEquals(201, framed("POST", "/api/entries/" + id + "/fields", "{\"kind\":\"text\",\"label\":\"x\",\"value\":"
+                + "\"y\"}", "").statusCode());
+        assertEquals(200, json("PUT", path, elsewhere + ",\"was\":" + began + "}}").statusCode());
+
+        for (String stale : java.util.List.of(began, elsewhere.replace("Plan", "Other"), elsewhere.replace("[\"a\"]", "[]"),
+                elsewhere.replace("\"favorite\":false", "\"favorite\":true"), elsewhere.replace("\"expires\":null",
+                        "\"expires\":\"2027-01-01\""), elsewhere.replace("\"reprompt\":false", "\"reprompt\":null"))) {
+            HttpResponse<String> refused = json("PUT", path, began.replace("one", "mine") + ",\"was\":" + stale + "}}");
+            assertEquals(409, refused.statusCode(), stale);
+            assertEquals("ENTRY_CHANGED", read(refused).get("reason").asText());
+            assertEquals("Plan", read(refused).get("title").asText());
+        }
+        JsonNode now = read(get("/api/entries/" + id));
+        assertEquals("elsewhere", now.get("notes").asText());
+        assertEquals(3, now.get("rev").asLong(), "nothing was written");
+        assertEquals(1, now.get("fields").size());
+
+        // the same request again, whose first answer was lost: nothing is undone
+        assertEquals(200, json("PUT", path, elsewhere + ",\"was\":" + began + "}}").statusCode());
+
+        // the same for the four fields of a login
+        String login = read(json("POST", "/api/entries", "{\"site\":\"a.example\",\"url\":\"\",\"username\":\"u\",\"notes\":\"\","
+                + "\"policy\":{\"length\":20,\"classes\":\"luds\"}}")).get("id").asText();
+        String fields = "\"site\":\"a.example\",\"url\":\"\",\"username\":\"%s\",\"notes\":\"\"";
+        String first = "{" + fields.formatted("v") + ",\"was\":{" + fields.formatted("u") + "}}";
+        assertEquals(200, json("PUT", "/api/entries/" + login, first).statusCode());
+        assertEquals(200, json("PUT", "/api/entries/" + login, first).statusCode(), "the same again");
+        HttpResponse<String> second = json("PUT", "/api/entries/" + login, first.replace("\"v\"", "\"w\""));
+        assertEquals(409, second.statusCode());
+        assertEquals("ENTRY_CHANGED", read(second).get("reason").asText());
+    }
+
     private static final String LOGIN_FIELDS = "\"fields\":[{\"kind\":\"text\",\"label\":\"Customer\",\"role\":\"\","
             + "\"value\":\"4711\"},{\"kind\":\"hidden\",\"label\":\"PIN\",\"role\":\"\"},"
             + "{\"kind\":\"totp\",\"label\":\"Code\",\"role\":\"\"},{\"kind\":\"date\",\"label\":\"Since\","

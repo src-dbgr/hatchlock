@@ -188,7 +188,7 @@ describe("api client", () => {
 
   it("maps 409 VAULT_READ_ONLY to a read-only refusal with the server's message", async () => {
     mockFetch(jsonResponse(409, { error: "The vault folder cannot be written.", reason: "VAULT_READ_ONLY" }));
-    const err = await api.updateEntry("1", { site: "s", url: "", username: "", notes: "" }).catch((e: unknown) => e);
+    const err = await api.updateEntry("1", { site: "s", url: "", username: "", notes: "" }, { site: "r", url: "", username: "", notes: "" }).catch((e: unknown) => e);
     expect(isReadOnlyRefusal(err)).toBe(true);
     expect((err as ApiError).message).toBe("The vault folder cannot be written.");
     expect(isReadOnlyRefusal(new ApiError(409, "x", "VAULT_EXISTS"))).toBe(false);

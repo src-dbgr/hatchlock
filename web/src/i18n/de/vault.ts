@@ -101,6 +101,7 @@ export const vault: Translation<typeof source> = {
   "vault.toast.created": "Eintrag erstellt.",
   "vault.toast.tokenImported": "Token importiert.",
   "vault.toast.passwordChanged": "Gespeichertes Passwort geändert. Das alte ist jetzt «Früheres Passwort 1».",
+  "vault.toast.changedElsewhere": "«{title}» wurde anderswo geändert, zum Beispiel in einem anderen Tab. Die Liste wurde neu geladen.",
   "vault.toast.saved": "Eintrag gespeichert.",
   "vault.toast.rotatedStored": "Der Eintrag hat jetzt ein generiertes Passwort. Das gespeicherte ist jetzt «Früheres Passwort 1».",
   "vault.toast.rotated": "Neues Passwort erstellt. Das alte ist jetzt «Früheres Passwort 1».",

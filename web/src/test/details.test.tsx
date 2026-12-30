@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { parseSecretFrame } from "../lib/secretFrame";
+import { HttpError } from "../../mock/errors";
 import { REVEAL_MS } from "../lib/useReveal";
 import { installMock, renderApp, text, toasts, waitForVault } from "./harness";
 
@@ -88,7 +89,9 @@ describe("editing an entry of format 7", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     const [call] = mock.callsTo("PUT", `/api/entries/${mock.server.dir.current.idOf("Locker 117")}/content`);
-    expect(JSON.parse(text(call!.body))).toEqual({
+    const { was, ...sent } = JSON.parse(text(call!.body));
+    expect(was).toMatchObject({ kind: "other", title: "Gym locker", favorite: false, reprompt: false });
+    expect(sent).toEqual({
       kind: "note",
       title: "Locker 117",
       username: "",
@@ -101,6 +104,130 @@ describe("editing an entry of format 7", () => {
     });
     expect(within(card.closest("li")!).getByText("Secure note")).toBeTruthy();
     expect(within(card).getByText("117")).toBeTruthy();
+  });
+});
+
+describe("an entry that was changed elsewhere", () => {
+  it("is not overwritten: the form keeps what was typed, and the next edit begins with the entry as it is now", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const { user, card } = await openEntry("Gym locker");
+    const id = vault.idOf("Gym locker");
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Gym locker" });
+    await user.type(within(dialog).getByLabelText(/^Notes/), "typed here");
+    vault.editContent(id, { ...vault.getDetails(id), notes: "from another tab" });
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("“Gym locker” was changed elsewhere");
+    expect(within(dialog).getByRole("button", { name: "Copy Notes" })).toBeTruthy();
+    expect((within(dialog).getByLabelText(/^Notes/) as HTMLTextAreaElement).value).toContain("typed here");
+    expect(vault.getDetails(id).notes).toBe("from another tab");
+
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const again = await screen.findByRole("dialog", { name: "Edit Gym locker" });
+    expect((within(again).getByLabelText(/^Notes/) as HTMLTextAreaElement).value).toBe("from another tab");
+    await user.type(within(again).getByLabelText(/^Notes/), ", and here");
+    await user.click(within(again).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(vault.getDetails(id).notes).toBe("from another tab, and here"));
+  });
+
+  it("writes nothing when such a note is marked secret", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const { user, card } = await openEntry("Wi-Fi guest network");
+    const id = vault.idOf("Wi-Fi guest network");
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Wi-Fi guest network" });
+    await user.click(within(dialog).getByRole("checkbox", { name: "Secret note" }));
+    vault.editContent(id, { ...vault.getDetails(id), notes: "from another tab" });
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await within(dialog).findByRole("alert");
+    expect(vault.getDetails(id).notes).toBe("from another tab");
+    expect(vault.getDetails(id).fields).toEqual([]);
+  });
+
+  it("keeps a secret text that another tab wrote when this one marks the note secret too", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const { user, card } = await openEntry("Wi-Fi guest network");
+    const id = vault.idOf("Wi-Fi guest network");
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Wi-Fi guest network" });
+    await user.click(within(dialog).getByRole("checkbox", { name: "Secret note" }));
+    const theirs = vault.addField(id, { kind: "hidden", label: "Note", role: "note.body", value: null }, "theirs").fields[0]!.id;
+    const { rev } = vault.getDetails(id);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("was changed elsewhere");
+    expect(vault.fieldValue(id, theirs)).toBe("theirs");
+    expect(vault.getDetails(id).rev).toBe(rev);
+  });
+
+  it("leaves no secret text behind if the note is unmarked again after a save that failed half way", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const { user, card } = await openEntry("Wi-Fi guest network");
+    const id = vault.idOf("Wi-Fi guest network");
+    const text = vault.getDetails(id).notes;
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Wi-Fi guest network" });
+    const secret = within(dialog).getByRole("checkbox", { name: "Secret note" });
+    await user.click(secret);
+    const editContent = vault.editContent.bind(vault);
+    let calls = 0;
+    vault.editContent = (entry, body) => {
+      if (++calls === 2) throw new HttpError(409, "not this time");
+      return editContent(entry, body);
+    };
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await within(dialog).findByRole("alert");
+    expect(vault.getDetails(id).fields).toHaveLength(1);
+    await user.click(secret);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vault.getDetails(id)).toMatchObject({ notes: text, fields: [] });
+  });
+
+  it("does not hinder this page's own saves: a second try after one that failed half way", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const { user, card } = await openEntry("Wi-Fi guest network");
+    const id = vault.idOf("Wi-Fi guest network");
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Wi-Fi guest network" });
+    await user.click(within(dialog).getByRole("checkbox", { name: "Secret note" }));
+    const editContent = vault.editContent.bind(vault);
+    let calls = 0;
+    vault.editContent = (entry, body) => {
+      if (++calls === 2) throw new HttpError(409, "not this time");
+      return editContent(entry, body);
+    };
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await within(dialog).findByRole("alert");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vault.getDetails(id).notes).toBe("");
+    expect(vault.getDetails(id).fields).toHaveLength(1);
+  });
+
+  it("is not overwritten by the star of an old list, which is loaded again; the same star twice is no conflict", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const { user } = await openEntry("Gym locker");
+    const id = vault.idOf("Gym locker");
+    const star = () => screen.getByRole("button", { name: "Favourite: Gym locker" });
+    vault.editContent(id, { ...vault.getDetails(id), notes: "from another tab" });
+    await user.click(star());
+    await screen.findByText(/“Gym locker” was changed elsewhere.*loaded again/);
+    expect(vault.getDetails(id)).toMatchObject({ notes: "from another tab", favorite: false });
+    await waitFor(async () => {
+      await user.click(star());
+      expect(vault.getDetails(id).favorite).toBe(true);
+    });
+    const { was, ...sent } = JSON.parse(text(mock.callsTo("PUT", `/api/entries/${id}/content`).at(-1)!.body));
+    expect(was.favorite).toBe(false);
+    expect(() => vault.editContent(id, { ...sent, was })).not.toThrow();
   });
 });
 

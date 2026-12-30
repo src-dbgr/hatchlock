@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { api, ApiError, isReadOnlyRefusal, needsMasterForImport, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
+import { api, ApiError, isEntryChanged, isReadOnlyRefusal, needsMasterForImport, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import type { Entry, EntryFields, ImportEntry, KindName, NewLogin, Policy } from "../api/types";
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
@@ -28,7 +28,7 @@ const samePolicy = (a: Policy, b: Policy): boolean => a.length === b.length && a
  * refused with 409 VAULT_READ_ONLY sets `refused` (the form keeps its content and offers Copy
  * buttons) and re-reads the state, so that the app shows the vault as read-only.
  */
-export function useSubmit<T>(run: () => Promise<T>, onDone: (value: T) => void) {
+export function useSubmit<T>(run: () => Promise<T>, onDone: (value: T) => void, onChangedElsewhere?: () => void) {
   const { handleError, refreshInfo } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setErrorState] = useState<string | null>(null);
@@ -50,6 +50,9 @@ export function useSubmit<T>(run: () => Promise<T>, onDone: (value: T) => void) 
       if (isReadOnlyRefusal(err)) {
         setRefused(err.message);
         void refreshInfo();
+      } else if (isEntryChanged(err)) {
+        setRefused(err.message); // what was typed can be copied; the list gets the entry as it is now
+        onChangedElsewhere?.();
       } else if (err instanceof ApiError && err.kind === "invalid") setError(err.message);
       else handleError(err);
     }
@@ -479,11 +482,11 @@ function LoginForm({
   );
 }
 
-export function EditEntryDialog({ entry, onClose, onSaved }: { entry: Entry; onClose: () => void; onSaved: (e: Entry) => void }) {
+export function EditEntryDialog({ entry, onClose, onSaved, onChangedElsewhere }: { entry: Entry; onClose: () => void; onSaved: (e: Entry) => void; onChangedElsewhere: () => void }) {
   const { t } = useI18n();
   const initial: EntryFields = { site: entry.site, url: entry.url, username: entry.username, notes: entry.notes };
   const [fields, setFields] = useState<EntryFields>(initial);
-  const { busy, error, setError, refused, submit } = useSubmit(() => api.updateEntry(entry.id, trimmedFields(fields)), onSaved);
+  const { busy, error, setError, refused, submit } = useSubmit(() => api.updateEntry(entry.id, trimmedFields(fields), initial), onSaved, onChangedElsewhere);
   const siteMissing = fields.site.trim() === "";
 
   const onSubmit = (e: FormEvent) => {

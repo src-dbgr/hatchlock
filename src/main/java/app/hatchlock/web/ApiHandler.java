@@ -215,6 +215,13 @@ final class ApiHandler implements HttpHandler {
     }
 
     record UpdateEntryRequest(String site, String url, String username, String notes) {
+        EntryDraft toDraft() {
+            return new EntryDraft(site, url, username, notes);
+        }
+    }
+
+    /** An edit, and (optional) the fields it began with: if the entry has others by now, it is refused. */
+    record EditEntryRequest(String site, String url, String username, String notes, UpdateEntryRequest was) {
     }
 
     record RotateRequest(PolicyDto policy) {
@@ -437,6 +444,31 @@ final class ApiHandler implements HttpHandler {
             }
             return new EntryContent(kind, title, username, urls, notes, tags, Boolean.TRUE.equals(favorite), expires,
                     reprompt);
+        }
+
+        /**
+         * Whether an entry has exactly these values, as {@link EntryDetailsDto} answered them. The username as the
+         * list has it: without white space around it, which only another program writes.
+         */
+        boolean matches(EntryDetails d) {
+            return d.kind().equals(kind) && d.title().equals(title) && d.username().strip().equals(username == null ? null
+                    : username.strip()) && d.urls().equals(urls)
+                    && d.notes().equals(notes) && d.tags().equals(tags) && Boolean.valueOf(d.favorite()).equals(favorite)
+                    && java.util.Objects.equals(d.expires(), expires) && Boolean.valueOf(d.reprompt()).equals(reprompt);
+        }
+    }
+
+    /** An edit, and (optional) the values it began with: if the entry has others by now, it is refused. */
+    record EditContentRequest(String kind, String title, String username, List<String> urls, String notes,
+                              List<String> tags, Boolean favorite, String expires, Boolean reprompt, ContentRequest was) {
+        EntryContent toContent() {
+            return new ContentRequest(kind, title, username, urls, notes, tags, favorite, expires, reprompt).toContent();
+        }
+
+        /** Whether the edit undoes nothing: the entry is as it was, or already as it is to be (a repeated request). */
+        boolean undoesNothing(EntryDetails now) {
+            return was.matches(now) || new ContentRequest(kind, title, username, urls, notes, tags,
+                    Boolean.TRUE.equals(favorite), expires, reprompt == null ? now.reprompt() : reprompt).matches(now);
         }
     }
 
@@ -2131,8 +2163,9 @@ final class ApiHandler implements HttpHandler {
 
     private void updateEntry(HttpExchange exchange, UUID id) throws IOException {
         requireUnlocked();
-        UpdateEntryRequest request = Http.readJson(exchange, UpdateEntryRequest.class);
-        Entry entry = vault.update(id, new EntryDraft(request.site(), request.url(), request.username(), request.notes()));
+        EditEntryRequest request = Http.readJson(exchange, EditEntryRequest.class);
+        EntryDraft draft = new EntryDraft(request.site(), request.url(), request.username(), request.notes());
+        Entry entry = request.was() == null ? vault.update(id, draft) : vault.update(id, draft, request.was().toDraft());
         Http.sendJson(exchange, 200, dto(entry));
     }
 
@@ -2369,8 +2402,10 @@ final class ApiHandler implements HttpHandler {
 
     private void editContent(HttpExchange exchange, UUID id) throws IOException {
         requireUnlocked();
-        ContentRequest request = Http.readJson(exchange, ContentRequest.class);
-        Http.sendJson(exchange, 200, EntryDetailsDto.of(vault.editEntry(id, request.toContent())));
+        EditContentRequest request = Http.readJson(exchange, EditContentRequest.class);
+        EntryDetails saved = request.was() == null ? vault.editEntry(id, request.toContent())
+                : vault.editEntry(id, request.toContent(), request::undoesNothing);
+        Http.sendJson(exchange, 200, EntryDetailsDto.of(saved));
     }
 
     /** Frame: (1) JSON {@link FieldRequest}, (2) the hidden or TOTP value as UTF-8 (empty for text and date). */

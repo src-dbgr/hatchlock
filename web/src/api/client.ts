@@ -117,6 +117,11 @@ export function isReadOnlyRefusal(err: unknown): err is ApiError {
   return err instanceof ApiError && err.reason === "VAULT_READ_ONLY";
 }
 
+/** 409 ENTRY_CHANGED: the entry is not the one the edit began with; nothing was saved, and the list is out of date. */
+export function isEntryChanged(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.reason === "ENTRY_CHANGED";
+}
+
 /** POST /api/entries/import answers 400 MASTER_REQUIRED for a token made outside this vault. */
 export function needsMasterForImport(err: unknown): boolean {
   return err instanceof ApiError && err.status === 400 && err.reason === "MASTER_REQUIRED";
@@ -811,8 +816,9 @@ export const api = {
   backupVault: async (name: string): Promise<string> =>
     (await json<{ file: string }>(await request("POST", "/api/vaults/backup", { kind: "json", value: { name } }))).file,
 
-  updateEntry: async (id: string, fields: EntryFields): Promise<Entry> =>
-    json<Entry>(await request("PUT", entryPath(id), { kind: "json", value: fields })),
+  /** `was`: the fields the edit began with (see isEntryChanged). */
+  updateEntry: async (id: string, fields: EntryFields, was: EntryFields): Promise<Entry> =>
+    json<Entry>(await request("PUT", entryPath(id), { kind: "json", value: { ...fields, was } })),
 
   rotateEntry: async (id: string, policy: Policy): Promise<Entry> =>
     json<Entry>(await request("POST", `${entryPath(id)}/rotate`, { kind: "json", value: { policy } })),
@@ -870,9 +876,15 @@ export const api = {
     return json<Entry>(await sendSecret("POST", "/api/entries/login", buildSecretFrame([jsonBytes(body), password, ...fieldSecrets(fields)])));
   },
 
-  /** Kind, title, username (logins), websites, notes, tags, favourite, expiry and re-prompt; fields and passwords stay. */
-  editContent: async (id: string, content: EntryContent): Promise<EntryDetails> =>
-    json<EntryDetails>(await request("PUT", `${entryPath(id)}/content`, { kind: "json", value: content })),
+  /**
+   * Kind, title, username (logins), websites, notes, tags, favourite, expiry and re-prompt; fields and passwords stay.
+   * `was`: the entry the edit began with (see isEntryChanged).
+   */
+  editContent: async (id: string, content: EntryContent, was: EntryDetails): Promise<EntryDetails> => {
+    const { kind, title, username, urls, notes, tags, favorite, expires, reprompt } = was;
+    const value = { ...content, was: { kind, title, username, urls, notes, tags, favorite, expires, reprompt } };
+    return json<EntryDetails>(await request("PUT", `${entryPath(id)}/content`, { kind: "json", value }));
+  },
 
   /** Weak and reused passwords, computed on the server in memory; no password or hash comes back. */
   passwordHealth: async (breachFile?: string): Promise<PasswordHealth> => {
