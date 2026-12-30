@@ -883,7 +883,15 @@ In the same transaction, after the records are merged:
   attachments close to the limit. The message names the limit and what to remove, on which device.
 * **The rotation list** (7.2) gets the ids the merge put on it.
 
-Every refusal leaves the live vault as it was and pauses sync for this vault with the reason; the
+If a merge of several snapshots is refused, each is merged alone, in a transaction of its own (of one device the
+smaller number first): one file that breaks a limit or contradicts the vault never keeps the others out. This can leave
+a conflict copy more. The same goes for files that a merge of several excluded (docs/sync-1.md 5.2: a contradiction,
+capacity), so that of two files that contradict each other one still gets in. Files of devices that another file marks as
+removed come first, as a merge of all would still take them (if two
+devices removed each other, one of the two files is too late). A file refused alone is reported and read again in later
+cycles, with a back-off: every attempt costs memory that is not freed.
+
+A refusal of the live vault itself, without any snapshot, leaves it as it was and pauses sync for this vault with the reason; the
 local vault stays fully usable. The next cycle tries again; most reasons need an action of the
 user.
 
@@ -915,7 +923,8 @@ these rules apply (3.6 step 4). A peer's snapshot
   service may have restored an old version." (It would change nothing anyway; not merging it keeps
   the report honest.)
 * with the **same number and another `ident`**: the device has two identities (3.3), or the file was
-  replaced by one with a reused number. Not merged, reported.
+  replaced by one with a reused number. Not merged, reported. Of two such files in one cycle, the one with the
+  smaller `ident` is merged, whatever their order (docs/sync-1.md 11.1).
 * with a number **more than 2^20 above** the recorded one: implausible (a device publishes a few
   thousand times a year). It is merged like any snapshot, but the number is **not recorded** and
   the user is told ("iMac's copy carries an implausible sequence number"), so that one file cannot

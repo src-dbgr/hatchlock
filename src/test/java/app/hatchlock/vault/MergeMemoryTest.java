@@ -2,6 +2,7 @@ package app.hatchlock.vault;
 
 import app.hatchlock.FastTestKdf;
 import app.hatchlock.crypto.Secret;
+import app.hatchlock.password.PasswordPolicy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -16,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What the merge of a conflict copy allocates (Epsilon never frees it), against what it asks {@link HeapCheck} for: a
- * merge that was let through must not run out of memory half-way. Small and large entries, one and every entry changed on
+ * merge that was let through must not run out of memory half-way. Small and large entries, stored and generated passwords, one and every entry changed on
  * both sides (each becomes a pair), and a copy that brings attachments.
  */
 class MergeMemoryTest {
@@ -31,22 +32,30 @@ class MergeMemoryTest {
         long[][] sizes = {{50, 0, 40, 50}, {500, 0, 40, 500}, {500, 0, 3_900, 500}, {2_000, 0, 200, 1}, {2_000, 0, 200, 2_000}, {500, 0, 3_900, 1},
                 {40, 30, 40, 30}, {500, 16, 200, 16}};
         for (long[] size : sizes) {
-            measure((int) size[0], (int) size[1], (int) size[2], (int) size[3]);
+            measure((int) size[0], (int) size[1], (int) size[2], (int) size[3], false);
         }
+        measure(300, 0, 40, 300, true);
+        measure(300, 0, 40, 1, true);
     }
 
     private static Secret master() {
         return Secret.fromPassphrase("a long master passphrase".toCharArray());
     }
 
-    private void measure(int entries, int mebibytes, int notes, int edited) throws Exception {
-        Path folder = Files.createDirectories(dir.resolve(entries + "-" + mebibytes + "-" + notes + "-" + edited));
+    private void measure(int entries, int mebibytes, int notes, int edited, boolean generated) throws Exception {
+        Path folder = Files.createDirectories(dir.resolve(entries + "-" + mebibytes + "-" + notes + "-" + edited + generated));
         Path live = folder.resolve("vault.db");
         Path copy = folder.resolve("copy.db");
         SecureRandom random = new SecureRandom();
         try (SqliteVault vault = SqliteVault.open(live, new FastTestKdf(), random)) {
             TestVaults.create(vault, master());
-            vault.importAll(items(entries, "x".repeat(notes)));
+            if (generated) { // one record instead of two, but with a token to read
+                for (ImportItem item : items(entries, "x".repeat(notes))) {
+                    vault.add(item.draft(), PasswordPolicy.DEFAULT);
+                }
+            } else {
+                vault.importAll(items(entries, "x".repeat(notes)));
+            }
         }
         Files.copy(live, copy);
         try (SqliteVault other = SqliteVault.open(copy, new FastTestKdf(), random)) {
@@ -63,8 +72,9 @@ class MergeMemoryTest {
             edit(vault, edited, "here" + "z".repeat(notes));
             VaultRepository.Records here = new VaultRepository(live, true).records();
             VaultRepository.Records there = new VaultRepository(copy, true).records();
+            long written = Math.max(entries, 2L * edited); // each its vector, or the entry and its pair
             long asked = SqliteVault.mergeRecordCost(here.count() + there.count(), here.bytes() + there.bytes())
-                    + SqliteVault.mergeWriteCost(2L * edited, 2L * edited * (notes + 400)) // the entry and its pair
+                    + SqliteVault.mergeWriteCost(written, written * (notes + 400))
                     + (long) (SqliteVault.MERGE_CHECK_COST + SqliteVault.MERGE_WRITE_COST) * mebibytes * MIB;
             long start = HostIndexMemoryTest.allocated();
             MergeOutcome outcome = vault.mergeCopy(copy);

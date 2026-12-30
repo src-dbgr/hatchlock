@@ -1,0 +1,92 @@
+package app.hatchlock.vault;
+
+import app.hatchlock.password.PasswordPolicy;
+import app.hatchlock.sync.ExchangeFolder.Pulled;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import static app.hatchlock.vault.SyncedDevices.device;
+import static app.hatchlock.vault.SyncedDevices.draft;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** What a merge of several snapshots allocates (Epsilon never frees it), against what it asks {@link HeapCheck} for. */
+class SnapshotMergeMemoryTest {
+
+    @TempDir
+    Path dir;
+
+    @Test
+    void aMergeOfSnapshotsAllocatesNoMoreThanItAsksFor() throws Exception {
+        // devices, entries, bytes of notes, entries edited on each of them, MiB of attachments that they all hold
+        int[][] sizes = {{1, 50, 40, 50, 0}, {1, 500, 40, 0, 0}, {3, 100, 40, 100, 0}, {3, 300, 40, 0, 0},
+                {3, 60, 3_900, 60, 0}, {3, 200, 3_900, 0, 0}, {5, 100, 1_000, 30, 0}, {2, 40, 40, 10, 4}};
+        for (int[] size : sizes) {
+            measure(size[0], size[1], size[2], size[3], size[4], false);
+        }
+        measure(2, 300, 40, 20, 0, true);
+        measure(2, 300, 1_500, 0, 0, true);
+        measure(2, 300, 1_500, 100, 0, true);
+        measure(3, 150, 3_900, 0, 0, true);
+    }
+
+    private void measure(int peers, int entries, int notes, int edited, int mebibytes, boolean empty)
+            throws Exception {
+        SyncedDevices devices = new SyncedDevices(Files.createDirectories(dir.resolve(
+                peers + "-" + entries + "-" + notes + "-" + edited + empty)));
+        try (SqliteVault live = devices.first("live")) {
+            List<ImportItem> items = new ArrayList<>();
+            for (int i = 0; i < entries; i++) {
+                items.add(new ImportItem(draft("site-" + i + ".example", "x".repeat(notes)), ("stored " + i).toCharArray()));
+            }
+            if (!empty) {
+                live.importAll(items);
+            }
+            List<Path> files = new ArrayList<>(List.of(devices.file("live")));
+            List<Pulled> pulled = new ArrayList<>();
+            String before = null;
+            for (int p = 0; p < peers; p++) {
+                try (SqliteVault peer = devices.join("peer " + p, before == null ? "live" : before)) {
+                    if (p == 0) {
+                        if (empty) { // every entry is new to the vault
+                            for (int i = 0; i < entries; i++) { // generated: a token to read in every entry
+                                peer.add(items.get(i).draft(), PasswordPolicy.DEFAULT);
+                            }
+                        }
+                        for (int i = 0; i < mebibytes; i++) {
+                            peer.attach(peer.entries().get(entries - 1 - i).id(), "file.bin", new byte[1 << 20]);
+                        }
+                    }
+                    for (Entry entry : peer.entries().subList(0, edited)) {
+                        peer.update(entry.id(), draft(entry.draft().site(), ("by " + p).repeat(notes / 4)));
+                    }
+                    devices.publish(peer);
+                    pulled.add(devices.pull(live, device(peer) + ".hlsync"));
+                    files.add(pulled.getLast().payload());
+                }
+                before = empty || mebibytes > 0 ? "peer 0" : null;
+            }
+            long count = 0;
+            long bytes = 0;
+            for (Path file : files) {
+                VaultRepository.Records records = new VaultRepository(file, true).records();
+                count += records.count();
+                bytes += records.bytes();
+            }
+            long written = Math.max(entries, (long) edited * peers); // every entry gets its vector, each edit but one a copy
+            long asked = SqliteVault.mergeRecordCost(count, bytes) + SqliteVault.mergeWriteCost(written, written * (notes + 400L))
+                    + ((long) SqliteVault.MERGE_CHECK_COST * peers + SqliteVault.MERGE_WRITE_COST) * mebibytes * (1 << 20);
+            long start = HostIndexMemoryTest.allocated();
+            live.mergeSnapshots(pulled);
+            long used = HostIndexMemoryTest.allocated() - start;
+            System.out.printf("merge of %d snapshots of %d entries (%d bytes of notes, %d edited), %d MiB of attachments%s:"
+                    + " %d KiB allocated, %d KiB asked for%n", peers, entries, notes, edited, mebibytes,
+                    empty ? ", all new" : "", used >> 10, asked >> 10);
+            assertTrue(used <= asked, used + " of " + asked);
+        }
+    }
+}

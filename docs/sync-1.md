@@ -164,7 +164,8 @@ or a slot whose id the live vault also holds with other content (secrets: other 
 canonical bytes; slots: another kind, `params` or `created`), or an id that the live vault does not hold
 and that another of these peers holds with other content (then every peer that holds that id is
 excluded). Secrets and attachments are immutable (F7 §10, §14.2): one id with two contents is damage
-(FS 5.6).
+(FS 5.6). An engine may merge excluded peers afterwards, one by one: a merge with fewer peers is a valid merge
+(FS 5.11).
 
 Then **capacity**, peer by peer in the order of step 2, starting from the live vault's slots, its
 `removedSlots` and the ids of its registry; a peer that passes adds its slots, its `removedSlots` and its
@@ -426,7 +427,8 @@ writer without sync, FS 5.9).
 
 Merge: with `forgot` the merged value (8.3), the result has `rotation` if some input has one whose `since`
 is later than `forgot` (or `forgot` is `null`): `since` the latest such, `entries` the sorted union of
-the `entries` of the inputs' rotations with that `since`. Otherwise the result has none.
+the `entries` of the inputs' rotations with that `since`. Otherwise the result has none. A `rotation` without
+`since` counts as none.
 
 ### 9.5 Settings re-applied
 
@@ -523,6 +525,11 @@ With `s` the peer's recorded `seen` (number and 16-hex ident; none: number 0) an
 | `OLDER` | `seq < s.seq` |
 | `KNOWN` (`already-merged`) | `seq = s.seq` and the first 16 hex digits of `ident` equal `s.ident` |
 | `REUSED` (`reused-seq`) | `seq = s.seq` and another ident |
+
+**One number, two idents in one merge.** If files that pass every check of FS 3.6 name one device with one `seq` and
+different idents, only the one with the smallest ident (as bytes) takes part; the others count as `REUSED`. The choice
+does not depend on the order of the files, so that every device that sees both takes the same one. Files of one device
+with different numbers all take part, each compared with the recorded number.
 
 ### 11.2 A file with this device's id
 

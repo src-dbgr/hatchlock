@@ -1018,9 +1018,15 @@ final class VaultRepository {
      * Opens the file for reading only and creates nothing.
      */
     static Optional<Header> header(Path file) {
-        if (!Files.isRegularFile(file)) {
+        try {
+            return Files.isRegularFile(file) ? readHeader(file) : Optional.empty();
+        } catch (IOException e) {
             return Optional.empty();
         }
+    }
+
+    /** {@link #header}, telling a file that cannot be read from one that is no database. */
+    static Optional<Header> readHeader(Path file) throws IOException {
         byte[] header = new byte[HEADER_LENGTH];
         try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(file,
                 java.nio.file.StandardOpenOption.READ)) {
@@ -1030,8 +1036,6 @@ final class VaultRepository {
                     return Optional.empty();
                 }
             }
-        } catch (IOException e) {
-            return Optional.empty();
         }
         if (!java.util.Arrays.equals(header, 0, MAGIC.length, MAGIC, 0, MAGIC.length)) {
             return Optional.empty();

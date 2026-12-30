@@ -25,6 +25,13 @@ public record PasswordPolicy(int length, Set<CharacterClass> classes) {
     /** Above this, a password withstands even Grover search (half the bits) with a large margin. */
     public static final double RECOMMENDED_ENTROPY_BITS = 128;
 
+    /**
+     * Policies already found strong enough, by class bits and length. Every token of a vault is read with its policy, again
+     * and again, and the exact count allocates about 15 KiB of large integers, which the app's JVM never frees. A race
+     * between threads only computes it once more.
+     */
+    private static final boolean[][] STRONG_ENOUGH = new boolean[1 << CharacterClass.values().length][MAX_LENGTH + 1];
+
     /** 32 characters from all classes: ~208 bits. */
     public static final PasswordPolicy DEFAULT = new PasswordPolicy(32, EnumSet.allOf(CharacterClass.class));
 
@@ -37,10 +44,12 @@ public record PasswordPolicy(int length, Set<CharacterClass> classes) {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.POLICY_LENGTH, "Length must be between " + MIN_LENGTH + " and "
                     + MAX_LENGTH + ", was " + length, java.util.Map.of("min", MIN_LENGTH, "max", MAX_LENGTH, "length", length));
         }
-        if (entropyBits(length, classes) < MIN_ENTROPY_BITS) {
+        int bits = classes.stream().mapToInt(CharacterClass::bit).reduce(0, (x, y) -> x | y);
+        if (!STRONG_ENOUGH[bits][length] && entropyBits(length, classes) < MIN_ENTROPY_BITS) {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.POLICY_TOO_WEAK, "Policy is too weak (< " + (int) MIN_ENTROPY_BITS
                     + " bits), use more characters or classes", java.util.Map.of("bits", (int) MIN_ENTROPY_BITS));
         }
+        STRONG_ENOUGH[bits][length] = true;
     }
 
     /**

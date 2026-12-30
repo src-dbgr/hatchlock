@@ -835,18 +835,49 @@ public final class SyncMerge {
         pending.sort(Comparator.comparing(PendingSlot::id));
         String decision = null;
         if (!pending.isEmpty()) {
-            long masters = candidate.stream().filter(id -> all.get(id).kind() == 1).count();
-            long recovery = candidate.stream().filter(id -> all.get(id).kind() == 3).count();
-            long passkeys = candidate.stream().filter(id -> all.get(id).kind() == 2).count();
-            if (masters > 1) {
-                decision = "two-masters";
-            } else if (recovery > 1) {
-                decision = "two-recovery";
-            } else if (recovery != 1 || masters + passkeys == 0) {
-                decision = "slot-set";
-            }
+            decision = decision(candidate.stream().map(id -> all.get(id).kind()).toList());
         }
         return new SlotOutcome(List.copyOf(liveIds), List.copyOf(removed), pending, decision);
+    }
+
+    private static String decision(List<Integer> kinds) {
+        long masters = kinds.stream().filter(kind -> kind == 1).count();
+        long recovery = kinds.stream().filter(kind -> kind == 3).count();
+        long passkeys = kinds.stream().filter(kind -> kind == 2).count();
+        return masters > 1 ? "two-masters" : recovery > 1 ? "two-recovery"
+                : recovery != 1 || masters + passkeys == 0 ? "slot-set" : null;
+    }
+
+    /**
+     * The slot outcome of two merges one after the other, as if they had been one: what the first one's files added is
+     * pending unless a file of the second one removed it (removal always wins). What the vault's slots have become since
+     * is not pending any more.
+     *
+     * @param live the kinds of the live vault's slots by id
+     */
+    static SlotOutcome joined(SlotOutcome first, SlotOutcome second, Map<String, Integer> live) {
+        TreeMap<String, PendingSlot> pending = new TreeMap<>();
+        for (SlotOutcome outcome : List.of(first, second)) {
+            for (PendingSlot slot : outcome.pending()) {
+                if (slot.change().equals("remove") ? live.containsKey(slot.id())
+                        : !live.containsKey(slot.id()) && !second.removedSlots().contains(slot.id())) {
+                    pending.merge(slot.id(), slot, (a, b) -> {
+                        TreeSet<String> from = new TreeSet<>(a.from());
+                        from.addAll(b.from());
+                        return new PendingSlot(b.change(), b.id(), b.kind(), List.copyOf(from));
+                    });
+                }
+            }
+        }
+        List<Integer> kinds = new ArrayList<>();
+        live.forEach((id, kind) -> {
+            if (!pending.containsKey(id)) { // else it is a pending removal
+                kinds.add(kind);
+            }
+        });
+        pending.values().stream().filter(slot -> slot.change().equals("add")).forEach(slot -> kinds.add(slot.kind()));
+        return new SlotOutcome(second.live(), second.removedSlots(), List.copyOf(pending.values()),
+                pending.isEmpty() ? null : decision(kinds));
     }
 
     // ------------------------------------------------------------------ the state record (section 9)
@@ -921,7 +952,9 @@ public final class SyncMerge {
         TreeMap<String, SyncState.Seen> seen = new TreeMap<>(liveSync.pub().seen());
         for (Snapshot s : accepted) {
             SyncState.Seen had = seen.get(s.device());
-            boolean implausible = notices.contains("implausible-seq " + s.device());
+            SyncState.Seen recorded = liveSync.pub().seen().get(s.device());
+            boolean implausible = Sequences.classifyPeer(recorded == null ? 0 : recorded.seq(),
+                    recorded == null ? null : recorded.ident(), s.seq(), s.ident()) == Sequences.PeerVerdict.IMPLAUSIBLE;
             if (!implausible && (had == null || had.seq() < s.seq())) {
                 seen.put(s.device(), new SyncState.Seen(s.seq(), s.ident().substring(0, 16)));
             }
@@ -1004,7 +1037,7 @@ public final class SyncMerge {
             Obj r = Json.obj(s.get("rotation"));
             if (r != null) {
                 String rs = Json.str(r.get("since"));
-                if (forgot == null || Json.compareInstants(forgot, rs) < 0) {
+                if (rs != null && (forgot == null || Json.compareInstants(forgot, rs) < 0)) { // none: not an open list
                     since = later(since, rs);
                 }
             }
