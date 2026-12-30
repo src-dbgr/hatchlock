@@ -883,7 +883,11 @@ In the same transaction, after the records are merged:
   attachments close to the limit. The message names the limit and what to remove, on which device.
 * **The rotation list** (7.2) gets the ids the merge put on it.
 
-Every refusal leaves the live vault as it was and pauses sync for this vault with the reason; the
+If a merge of several snapshots is refused, each is merged alone, in a transaction of its own (of one device the
+smaller number first): one file that breaks a limit or contradicts the vault never keeps the others out. This can leave
+a conflict copy more, never an edit less. A file refused alone is reported and read again in later cycles.
+
+A refusal of the live vault itself, without any snapshot, leaves it as it was and pauses sync for this vault with the reason; the
 local vault stays fully usable. The next cycle tries again; most reasons need an action of the
 user.
 

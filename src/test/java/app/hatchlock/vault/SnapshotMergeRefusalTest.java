@@ -1,13 +1,16 @@
 package app.hatchlock.vault;
 
 import app.hatchlock.FastTestKdf;
-import app.hatchlock.message.RefusedException;
+import app.hatchlock.PasswordManager;
+import app.hatchlock.crypto.KdfParameters;
+import app.hatchlock.crypto.Secret;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.sync.Envelope;
 import app.hatchlock.sync.ExchangeFolder.Pulled;
 import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.sync.SyncSetupException;
+import app.hatchlock.token.Token;
 import app.hatchlock.vault.JsonValue.Obj;
 import app.hatchlock.vault.SnapshotsOutcome.Verdict;
 import org.junit.jupiter.api.AfterEach;
@@ -225,7 +228,7 @@ class SnapshotMergeRefusalTest {
         Pulled other = crafted((payload, header) -> asAVault(payload, header, vault ->
                 vault.replaceSecretForTest(vault.secretIdsForTest(id(vault, "s.example")).getFirst(), "another".getBytes(UTF_8))));
         SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(other, pull(tablet)));
-        assertEquals(List.of(Verdict.DAMAGED, Verdict.MERGED), verdicts(outcome));
+        assertEquals(List.of(Verdict.CONTRADICTS, Verdict.MERGED), verdicts(outcome));
         assertEquals("damaged", outcome.files().getFirst().reason());
         assertEquals("[one]", notes(mac, "a.example"));
         try (Password password = mac.password(id(mac, "s.example"))) {
@@ -413,10 +416,87 @@ class SnapshotMergeRefusalTest {
         assertEquals(mac.logicalEntriesForTest(), tablet.logicalEntriesForTest());
     }
 
-    // ------------------------------------------------------------------ refusals of the whole merge
+    // ------------------------------------------------------------------ files that cannot be merged together
+
+    /** The file alone and beside the tablet's: it is left out each time, and the tablet's edit arrives. */
+    private void assertKeepsNobodyOut(Verdict verdict, String reason, Pulled file) throws Exception {
+        assertLeftOut(verdict, reason, file);
+        SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(file, pull(tablet)));
+        assertEquals(List.of(verdict, Verdict.MERGED), verdicts(outcome));
+        assertEquals("[by the tablet]", notes(mac, "b.example"));
+        assertEquals("[one]", notes(mac, "a.example"));
+        assertTrue(outcome.changed() && outcome.news());
+        assertEquals(1, outcome.updated());
+    }
+
+    /** One secret under two entries: valid in each vault, impossible in the merged one. */
+    @Test
+    void aFileThatOnlyContradictsTheResultKeepsNobodyOut() throws Exception {
+        mac.addStored(draft("s.example", ""), "the stored password".toCharArray());
+        mac.mergeSnapshots(List.of());
+        pc.mergeSnapshots(List.of(devices.pull(pc, devices.publish(mac))));
+        devices.publish(pc);
+        assertKeepsNobodyOut(Verdict.CONTRADICTS, "damaged", crafted((payload, header) -> asAVault(payload, header,
+                vault -> vault.moveEntryForTest(id(vault, "s.example")))));
+    }
+
+    /** The master was changed on one device only, then one token was imported on both: two keys for one token. */
+    @Test
+    void anImportWithAnotherMasterKeepsNobodyOut() throws Exception {
+        try (Secret old = SyncedDevices.master(); Secret next = Secret.fromPassphrase("another long master phrase".toCharArray())) {
+            Token token = new PasswordManager(new FastTestKdf(), SyncedDevices.RANDOM).generate(old, PasswordPolicy.DEFAULT,
+                    KdfParameters.MINIMUM, 1).getFirst().token();
+            pc.importToken(draft("cli.example", ""), token, new ReEntry.Master(old, null));
+            mac.setMaster(new ReEntry.Master(old, null), next, null);
+            mac.importToken(draft("cli.example", ""), token, new ReEntry.Master(next, null));
+        }
+        mac.mergeSnapshots(List.of());
+        devices.publish(pc);
+        assertKeepsNobodyOut(Verdict.CONTRADICTS, "keyring-conflict", pull(pc));
+    }
+
+    /** The reader allows a rotation without {@code since}: it is no open list, and no reason to fail. */
+    @Test
+    void aRotationWithoutATimeIsNone() throws Exception {
+        Pulled file = crafted(state(json -> json.replaceFirst("\"forgot\":null", "\"forgot\":\"2026-01-01T00:00:00Z\"")
+                .replaceFirst("\\{", "{\"rotation\":{\"entries\":[]},")));
+        assertEquals(List.of(Verdict.MERGED, Verdict.MERGED), verdicts(mac.mergeSnapshots(List.of(file, pull(tablet)))));
+        assertFalse(mac.stateForTest().json().has("rotation"));
+    }
 
     @Test
-    void aMergeThatIsRefusedWritesNothing() throws Exception {
+    void tooManyAttachmentsKeepNobodyOut() throws Exception {
+        byte[] big = new byte[1 << 20];
+        for (int i = 0; i < 17; i++) {
+            mac.attach(mac.add(draft("mac " + i, ""), PasswordPolicy.DEFAULT).id(), "a", big);
+            pc.attach(pc.add(draft("pc " + i, ""), PasswordPolicy.DEFAULT).id(), "a", big);
+        }
+        mac.mergeSnapshots(List.of());
+        devices.publish(pc);
+        assertKeepsNobodyOut(Verdict.NO_ROOM, "attachment-limit", pull(pc));
+    }
+
+    /** Too little memory for all at once is not too little for each; each merge is asked for before anything is read. */
+    @Test
+    void whatDoesNotFitTogetherIsMergedOneByOne() throws Exception {
+        List<Pulled> files = List.of(pull(pc), pull(tablet));
+        VaultRepository.Records own = new VaultRepository(devices.file("mac"), true).records();
+        VaultRepository.Records first = new VaultRepository(files.get(0).payload(), true).records();
+        long one = SqliteVault.mergeRecordCost(own.count() + first.count(), own.bytes() + first.bytes());
+        // the vault after the first merge is a little larger: room for one file with that, not for two
+        HeapCheck.setForTest(() -> 0, () -> (one + 200_000) * 5 / 4);
+        try {
+            SnapshotsOutcome outcome = mac.mergeSnapshots(files);
+            assertEquals(List.of(Verdict.MERGED, Verdict.MERGED), verdicts(outcome));
+            assertEquals(2, outcome.updated());
+            assertEquals(2, outcome.newDevices().size());
+        } finally {
+            HeapCheck.resetForTest();
+        }
+    }
+
+    @Test
+    void withoutMemoryForAnyFileNothingIsWritten() throws Exception {
         List<Pulled> files = List.of(pull(pc), pull(tablet));
         String before = NewerFormats.sha256(devices.file("mac"));
         HeapCheck.setForTest(() -> 90, () -> 100);
@@ -425,18 +505,69 @@ class SnapshotMergeRefusalTest {
         } finally {
             HeapCheck.resetForTest();
         }
-        assertEquals(before, NewerFormats.sha256(devices.file("mac")));
-        byte[] big = new byte[1 << 20];
-        for (int i = 0; i < 17; i++) {
-            mac.attach(mac.add(draft("mac " + i, ""), PasswordPolicy.DEFAULT).id(), "a", big);
-            pc.attach(pc.add(draft("pc " + i, ""), PasswordPolicy.DEFAULT).id(), "a", big);
+        VaultRepository.Records own = new VaultRepository(devices.file("mac"), true).records();
+        HeapCheck.setForTest(() -> 0, () -> SqliteVault.mergeRecordCost(own.count(), own.bytes()) * 5 / 4 + 50_000);
+        try {
+            assertEquals(List.of(Verdict.NO_MEMORY, Verdict.NO_MEMORY), verdicts(mac.mergeSnapshots(files)));
+        } finally {
+            HeapCheck.resetForTest();
         }
-        devices.publish(pc);
-        Pulled over = pull(pc);
-        String full = NewerFormats.sha256(devices.file("mac"));
-        RefusedException refused = assertThrows(RefusedException.class, () -> mac.mergeSnapshots(List.of(over)));
-        assertEquals("attachment-limit", refused.data().get("problem"));
-        assertEquals(full, NewerFormats.sha256(devices.file("mac")));
+        assertEquals(before, NewerFormats.sha256(devices.file("mac")));
+    }
+
+    // ------------------------------------------------------------------ a new id
+
+    /** The pc's snapshot with an edit counted under the mac's id that the mac does not know. */
+    private Craft countedByTheMac(java.util.function.Consumer<SqliteVault> more) {
+        String old = device(mac);
+        return (payload, header) -> asAVault(payload, header, vault -> {
+            vault.rewriteEntryForTest(id(vault, "b.example"), v2 -> v2.withExt(JsonValue.parse(("{\"sync\":{\"vv\":{\"" + old
+                    + "\":5},\"base\":[\"0000000000000001\"],\"rev\":" + v2.rev() + "}}").getBytes(UTF_8), 32)));
+            more.accept(vault);
+        });
+    }
+
+    @Test
+    void aNewIdIsToldAlsoIfTheMergeAfterItFails() throws Exception {
+        Pulled file = crafted(countedByTheMac(vault -> {
+        }));
+        Path high = highWater();
+        String old = device(mac);
+        byte[] before = Files.readAllBytes(high);
+        Files.delete(high);
+        Files.createDirectories(high.resolve("in the way")); // the new id cannot be recorded
+        assertThrows(VaultStorageException.class, () -> mac.mergeSnapshots(List.of(file)));
+        assertEquals("[one]", notes(mac, "a.example"), "nothing under an id that is not on the disk");
+        Files.delete(high.resolve("in the way"));
+        Files.delete(high);
+        Files.write(high, before);
+        mac.close();
+        mac = SyncedDevices.open(devices.file("mac"));
+        SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(file));
+        assertTrue(outcome.newId());
+        assertNotEquals(old, device(mac));
+        assertFalse(mac.mergeSnapshots(List.of()).newId(), "told once");
+    }
+
+    private Path highWater() throws Exception {
+        Path config;
+        mac.close();
+        try (VaultLock lock = VaultLock.acquire(devices.file("mac"))) {
+            config = lock.syncConfig();
+        }
+        mac = SyncedDevices.open(devices.file("mac"));
+        device(mac);
+        return config.resolveSibling(config.getFileName().toString().replace(".json", ".hw"));
+    }
+
+    @Test
+    void aRemovalOfTheFormerIdIsToldTogetherWithTheNewOne() throws Exception {
+        String old = device(mac);
+        SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(crafted(countedByTheMac(vault -> vault.rewriteStateForTest(
+                VaultState.parse(LocalMerge.registered(vault.stateForTest().json(), device(pc), "x", Set.of(old),
+                        "2026-12-30T08:00:00Z").canonical()))))));
+        assertTrue(outcome.newId() && outcome.removedHere());
+        assertThrows(SyncSetupException.class, () -> mac.mergeSnapshots(List.of()));
     }
 
     @Test

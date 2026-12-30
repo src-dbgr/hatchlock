@@ -3,8 +3,10 @@ package app.hatchlock.vault;
 import app.hatchlock.sync.ExchangeFolder;
 import app.hatchlock.sync.SyncModel;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * What became of the snapshots of the other devices (concept folder-sync 3.4 step 3, 3.6 steps 4 to 7).
@@ -38,10 +40,35 @@ record SnapshotsOutcome(List<File> files, boolean changed, boolean news, int add
         newDevices = List.copyOf(newDevices);
     }
 
-    /** One file. {@code reason}: for {@code DAMAGED} and {@code NO_ROOM} what is wrong, for the log; else null. */
+    /** This outcome and then {@code next}, a merge after it; the files are those of {@link #with}. */
+    SnapshotsOutcome and(SnapshotsOutcome next) {
+        List<SyncModel.PendingSlot> pending = new ArrayList<>(slots.pending());
+        next.slots.pending().stream().filter(slot -> !pending.contains(slot)).forEach(pending::add);
+        return new SnapshotsOutcome(files, changed || next.changed, news || next.news, added + next.added,
+                updated + next.updated, removed + next.removed, joined(copies, next.copies), joined(settings, next.settings),
+                new SyncModel.SlotOutcome(next.slots.live(), next.slots.removedSlots(), pending,
+                        slots.decision() != null ? slots.decision() : next.slots.decision()),
+                joined(newDevices, next.newDevices), removedHere || next.removedHere, newId || next.newId);
+    }
+
+    private static <T> List<T> joined(List<T> a, List<T> b) {
+        return Stream.concat(a.stream(), b.stream()).distinct().toList();
+    }
+
+    SnapshotsOutcome with(File[] all) {
+        return new SnapshotsOutcome(List.of(all), changed, news, added, updated, removed, copies, settings, slots, newDevices,
+                removedHere, newId);
+    }
+
+    /** One file. {@code reason}: what is wrong with it, for the log; null if the verdict says it all. */
     record File(ExchangeFolder.Pulled file, Verdict verdict, String reason) {
     }
 
+    /**
+     * {@code CONTRADICTS}, {@code NO_ROOM} and {@code NO_MEMORY} depend on the vault and on the other files of the call:
+     * such a file is to be read again later. The other verdicts stay as long as the file, this device's id and the key
+     * epoch do.
+     */
     enum Verdict {
         /** Everything in it is in the vault now. */
         MERGED,
@@ -51,10 +78,7 @@ record SnapshotsOutcome(List<File> files, boolean changed, boolean news, int add
         KNOWN,
         /** Older than the one merged last from its device: ignored. */
         OLDER,
-        /**
-         * The number of another snapshot of its device: ignored. Not for good if that one was chosen in the same call and
-         * then left out itself ({@code DAMAGED}, {@code NO_ROOM}): this file is then to be read again.
-         */
+        /** The number of another snapshot of its device, which was merged: ignored. */
         REUSED_NUMBER,
         /** Of a device that was removed from sync: ignored. */
         REMOVED_DEVICE,
@@ -72,7 +96,11 @@ record SnapshotsOutcome(List<File> files, boolean changed, boolean news, int add
         NEWER_FORMAT,
         /** The tag is right, but the content is not what its header says or not a valid vault. */
         DAMAGED,
-        /** With it the vault would have more devices or unlock methods than it can hold. */
-        NO_ROOM
+        /** Valid in itself, but it holds something under an id that means something else in the vault or in another file. */
+        CONTRADICTS,
+        /** With it the vault would break a limit of the format: devices, unlock methods, attachments, keys. */
+        NO_ROOM,
+        /** The app has too little free memory for it until it is started again. */
+        NO_MEMORY
     }
 }

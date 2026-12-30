@@ -2703,10 +2703,11 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   only a file to merge is opened. Its payload is then read like a vault at the unlock and compared with its header, this
   vault's key epoch and sync id, and every attachment that the vault lacks is checked against its digest. A file that
   fails is left out with its reason (`SnapshotsOutcome`), the others are merged in **one** n-way merge and one
-  transaction as below. An error in reading a local copy ends the call instead: it says nothing about the file. If
+  transaction as below. If that is refused (a limit, a contradiction, too little memory for all), each is merged alone,
+  so that no file keeps another one out; the refused ones are to be read again. An error in reading a local copy ends the call instead: it says nothing about the file. If
   another device holds edits counted under this device's id that the vault lacks, this device takes a new id first.
   Slots are never taken over, only listed. The heap check counts all files together, about 36 KiB per record and 60
-  bytes per byte (`SnapshotMergeMemoryTest`): with the app's heap of 3 GiB that is some eight devices with 2 000 entries.
+  bytes per byte (`SnapshotMergeMemoryTest`): in the app's heap of 3 GiB some eight devices with 2 000 entries fit at once.
 * **`ext.sync` on every edit.** Every write that changes an entry's content (a new `rev`) sets
   the entry's `ext.sync` (F7 §12.3): its version vector with one more edit of this device, its
   bases, and `rev`. Edits of a version without sync since (a `rev` above `ext.sync.rev`) are

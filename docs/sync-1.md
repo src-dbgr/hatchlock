@@ -426,7 +426,8 @@ writer without sync, FS 5.9).
 
 Merge: with `forgot` the merged value (8.3), the result has `rotation` if some input has one whose `since`
 is later than `forgot` (or `forgot` is `null`): `since` the latest such, `entries` the sorted union of
-the `entries` of the inputs' rotations with that `since`. Otherwise the result has none.
+the `entries` of the inputs' rotations with that `since`. Otherwise the result has none. A `rotation` without
+`since` counts as none.
 
 ### 9.5 Settings re-applied
 

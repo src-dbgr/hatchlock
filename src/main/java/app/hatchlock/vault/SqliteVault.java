@@ -4391,6 +4391,38 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         change.commit();
     }
 
+    /** REV: moves an entry's secrets to a new entry id, no tombstone. */
+    synchronized void moveSecretToNewEntryForTest(UUID id) {
+        StoredEntry entry = entries.get(id);
+        UUID fresh = UUID.randomUUID();
+        Change change = new Change();
+        change.removeEntryRow(id);
+        change.putMergedEntry(fresh, EntryV2Codec.encode(entry.v2()), false);
+        for (UUID s : entry.allSecrets()) {
+            byte[] plain = openRecord(recordKey, secretAad(id, s), secretRecords.get(s), "x");
+            change.deleteSecret(s);
+            change.putMergedSecret(fresh, s, plain);
+            change.removedSecrets.remove(s);
+        }
+        change.commit();
+    }
+
+    /** Test hook: an entry with its secrets under another id and without a tombstone (a crafted copy). */
+    synchronized void moveEntryForTest(UUID id) {
+        StoredEntry entry = existing(id);
+        UUID fresh = UUID.randomUUID();
+        Change change = new Change();
+        change.removeEntryRow(id);
+        change.putMergedEntry(fresh, EntryV2Codec.encode(entry.v2()), false);
+        for (UUID secret : entry.allSecrets()) {
+            byte[] plaintext = openRecord(recordKey, secretAad(id, secret), secretRecords.get(secret), "A secret");
+            change.deleteSecret(secret);
+            change.putMergedSecret(fresh, secret, plaintext);
+            change.removedSecrets.remove(secret);
+        }
+        change.commit();
+    }
+
     /** Test hook: the secret ids an entry refers to. */
     synchronized List<UUID> secretIdsForTest(UUID id) {
         requireUnlocked();
@@ -4718,9 +4750,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /** A computer that another device removed stops syncing, also under a new id, until the user sets it up again. */
+    private boolean isRemovedHere(FolderSetup setup) {
+        return LocalMerge.isRemoved(state.json(), deviceId) || !liveState().devices().contains(deviceId)
+                && !setup.retire().isEmpty() && LocalMerge.isRemoved(state.json(), setup.retire().getLast());
+    }
+
     private void requireNotRemoved(FolderSetup setup) {
-        if (LocalMerge.isRemoved(state.json(), deviceId) || !liveState().devices().contains(deviceId)
-                && !setup.retire().isEmpty() && LocalMerge.isRemoved(state.json(), setup.retire().getLast())) {
+        if (isRemovedHere(setup)) {
             throw new SyncSetupException(SyncSetupException.Problem.REMOVED, "This computer was removed from sync");
         }
     }
@@ -4871,14 +4907,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private static final class Arrived {
         private final int index;
         private final ExchangeFolder.Pulled pulled;
-        private final SnapshotsOutcome.Verdict merged;
         private VaultRepository file;
+        private VaultRepository.Records records;
         private Loaded rows;
 
-        Arrived(int index, ExchangeFolder.Pulled pulled, SnapshotsOutcome.Verdict merged) {
+        Arrived(int index, ExchangeFolder.Pulled pulled) {
             this.index = index;
             this.pulled = pulled;
-            this.merged = merged;
         }
 
         Envelope.Header header() {
@@ -4912,20 +4947,27 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
+    /** This device took a new id and no outcome has told the caller yet: a merge may fail after it. */
+    private boolean newIdUnreported;
+
     /**
      * Merges snapshots of the other devices into this vault (concept folder-sync 3.4 step 3, 3.6 steps 4 to 7): decides
      * by the authenticated header what each file is, verifies the payload of those to merge exactly as an unlock verifies
      * the vault and against its header, checks every attachment that this vault lacks, and merges all of them at once in
-     * one transaction, which is verified before it commits. A file that fails is left out, never the others. The slots
-     * stay as they are. With no file to merge it still brings the vault's own vectors and state up to date (5.2).
+     * one transaction, which is verified before it commits. The slots stay as they are. With no file to merge it still
+     * brings the vault's own vectors and state up to date (5.2).
+     * <p>
+     * A file that fails is left out, never the others: if they cannot be merged together (a limit, two files that
+     * contradict each other or the vault, too little memory for all), each is merged alone, in a transaction of its own.
+     * That may leave a conflict copy more, never an edit less.
      *
      * @param pulled files that {@link ExchangeFolder#read} verified, in any order. The payloads stay the caller's
      * @throws SyncSetupException       if this computer was removed on another device; nothing was written
      * @throws IllegalStateException    if the vault does not sync through a folder
-     * @throws RefusedException         {@link Code#MERGE_REFUSED} if the merged vault would break a limit
+     * @throws RefusedException         {@link Code#MERGE_REFUSED} if this vault alone breaks a limit or is damaged
      *                                  (docs/sync-1.md 5.4); nothing was written
-     * @throws HeapCheck.Refused        if the app has too little memory for it right now; nothing was written
-     * @throws VaultStorageException    if a file on this computer cannot be read or written
+     * @throws HeapCheck.Refused        if the app has too little memory even without any of the files
+     * @throws VaultStorageException    if a file on this computer cannot be read or written; some may be merged by then
      */
     synchronized SnapshotsOutcome mergeSnapshots(List<ExchangeFolder.Pulled> pulled) {
         requireUnlocked();
@@ -4938,20 +4980,75 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             if (file.status() != ExchangeFolder.Status.VERIFIED) {
                 throw new IllegalArgumentException("not a verified file");
             }
-            SnapshotsOutcome.Verdict verdict = verdict(file.header());
-            files[i] = new SnapshotsOutcome.File(file, verdict, null);
-            if (verdict == SnapshotsOutcome.Verdict.MERGED || verdict == SnapshotsOutcome.Verdict.MERGED_IMPLAUSIBLE) {
-                arrived.add(new Arrived(i, file, verdict));
+            Arrived one = new Arrived(i, file);
+            if (toMerge(one, files)) {
+                arrived.add(one);
             }
         }
+        each(arrived, files, SqliteVault::openSnapshot);
+        SnapshotsOutcome outcome;
+        try {
+            outcome = mergeTogether(arrived, files);
+        } catch (RefusedException | HeapCheck.Refused e) {
+            if (arrived.isEmpty()) {
+                throw e;
+            }
+            outcome = mergeOneByOne(arrived, files, e);
+        }
+        newIdUnreported = false;
+        return outcome;
+    }
+
+    /** Gives a file the verdict of its header; true if it is to be merged. */
+    private boolean toMerge(Arrived one, SnapshotsOutcome.File[] files) {
+        SnapshotsOutcome.Verdict verdict = verdict(one.header());
+        files[one.index] = new SnapshotsOutcome.File(one.pulled, verdict, null);
+        return verdict == SnapshotsOutcome.Verdict.MERGED || verdict == SnapshotsOutcome.Verdict.MERGED_IMPLAUSIBLE;
+    }
+
+    /**
+     * The files that cannot be merged together, each alone: of one device the smaller number first, of one number the
+     * smaller ident, as if they were merged together.
+     */
+    private SnapshotsOutcome mergeOneByOne(List<Arrived> arrived, SnapshotsOutcome.File[] files, RuntimeException why) {
+        List<Arrived> order = new ArrayList<>(arrived);
+        order.sort(java.util.Comparator.comparing((Arrived one) -> one.header().devHex())
+                .thenComparingLong(one -> one.header().seq()).thenComparing(Arrived::ident));
+        SnapshotsOutcome sum = null;
+        for (Arrived one : order) {
+            SnapshotsOutcome.File before = files[one.index];
+            if (before.verdict() == SnapshotsOutcome.Verdict.DAMAGED || !toMerge(one, files)) {
+                continue; // damaged in itself, or its number was merged with another file by now
+            }
+            RuntimeException refused = why;
+            if (order.size() > 1) {
+                try {
+                    SnapshotsOutcome next = mergeTogether(List.of(one), files);
+                    sum = sum == null ? next : sum.and(next);
+                    continue;
+                } catch (RefusedException | HeapCheck.Refused e) {
+                    refused = e;
+                }
+            }
+            files[one.index] = leftOut(one, refused);
+        }
+        return sum == null ? mergeTogether(List.of(), files) : sum.with(files);
+    }
+
+    private static SnapshotsOutcome.File leftOut(Arrived one, RuntimeException refused) {
+        if (refused instanceof RefusedException e && e.data().get("problem") instanceof String problem) {
+            return new SnapshotsOutcome.File(one.pulled, problem.equals("damaged") || problem.equals("keyring-conflict")
+                    ? SnapshotsOutcome.Verdict.CONTRADICTS : SnapshotsOutcome.Verdict.NO_ROOM, problem);
+        }
+        return new SnapshotsOutcome.File(one.pulled, SnapshotsOutcome.Verdict.NO_MEMORY, null);
+    }
+
+    /** One merge, one transaction. The verdicts are final only if it returns. */
+    private SnapshotsOutcome mergeTogether(List<Arrived> opened, SnapshotsOutcome.File[] files) {
+        List<Arrived> arrived = new ArrayList<>(opened);
         VaultRepository.Records own = repository.records();
-        long[] size = {own.count(), own.bytes()};
-        each(arrived, files, one -> {
-            VaultRepository.Records records = openSnapshot(one);
-            size[0] += records.count();
-            size[1] += records.bytes();
-        });
-        requireHeap(mergeRecordCost(size[0], size[1]));
+        requireHeap(mergeRecordCost(own.count() + arrived.stream().mapToLong(one -> one.records.count()).sum(),
+                own.bytes() + arrived.stream().mapToLong(one -> one.records.bytes()).sum()));
         each(arrived, files, this::verifySnapshot);
         requireHeap(MERGE_CHECK_COST * arrived.stream().mapToLong(one -> newAttachmentBytes(one.rows)).sum());
         Map<String, Arrived> chosen = new HashMap<>(); // docs/sync-1.md 11.1: one content per number, in whatever order
@@ -4965,20 +5062,29 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
             chosen.merge(one.number(), one, (a, b) -> b.ident().compareTo(a.ident()) < 0 ? b : a);
         });
+        Map<Arrived, Arrived> passedOver = new HashMap<>();
         each(arrived, files, one -> {
             Arrived kept = chosen.get(one.number());
             if (kept != one) {
+                passedOver.put(one, kept);
                 throw new LeftOut(kept.ident().equals(one.ident()) ? SnapshotsOutcome.Verdict.KNOWN
                         : SnapshotsOutcome.Verdict.REUSED_NUMBER, null, null);
             }
         });
-        boolean newId = arrived.stream().anyMatch(one -> identity.usedElsewhere(heldVersions(one.rows.entries().values(),
-                one.rows.tombstones())));
-        if (newId) {
+        if (arrived.stream().anyMatch(one -> identity.usedElsewhere(heldVersions(one.rows.entries().values(),
+                one.rows.tombstones())))) {
+            newIdUnreported = true;
             use(identity.renewed(heldVersions(entries.values(), tombstoneRecords), liveState(), random));
             requireSyncing(); // no id for this session only, as in the manual merge: the others would see its counters
         }
-        return merge(arrived, files, newId);
+        SnapshotsOutcome outcome = merge(arrived, files);
+        passedOver.forEach((one, kept) -> {
+            SnapshotsOutcome.Verdict verdict = files[kept.index].verdict();
+            if (verdict == SnapshotsOutcome.Verdict.CONTRADICTS || verdict == SnapshotsOutcome.Verdict.NO_ROOM) {
+                files[one.index] = new SnapshotsOutcome.File(one.pulled, verdict, "the file chosen before it");
+            }
+        });
+        return outcome.with(files);
     }
 
     /** What the authenticated header alone says of a file (concept 3.7, 6.2); {@code MERGED}: it is to be merged. */
@@ -5027,7 +5133,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /** The format from the file's first bytes, without SQLite; then the file and its schema (3.6 steps 5 and 6). */
-    private static VaultRepository.Records openSnapshot(Arrived one) throws LeftOut {
+    private static void openSnapshot(Arrived one) throws LeftOut {
         VaultRepository.Header start;
         try {
             start = VaultRepository.readHeader(one.pulled.payload()).orElseThrow(() -> LeftOut.damaged("database", null));
@@ -5043,7 +5149,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         one.file = new VaultRepository(one.pulled.payload(), true);
         try {
             one.file.requireIntact();
-            return one.file.records();
+            one.records = one.file.records();
         } catch (VaultStorageException e) { // VaultCorruptedException included
             throw damagedUnlessStorage("database", e);
         }
@@ -5058,6 +5164,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /** The payload as an unlock verifies a vault, then against its header and this vault (3.6 step 6). */
     private void verifySnapshot(Arrived one) throws LeftOut {
+        if (one.rows != null) {
+            return; // in the merge with all files, which was refused
+        }
         Snapshot rows;
         try {
             rows = one.file.loadSnapshot7(record -> Manifest.counts7(openRecord(recordKey, Manifest.AAD, record,
@@ -5085,7 +5194,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
-    private SnapshotsOutcome merge(List<Arrived> arrived, SnapshotsOutcome.File[] files, boolean newId) {
+    private SnapshotsOutcome merge(List<Arrived> arrived, SnapshotsOutcome.File[] files) {
         List<byte[]> plaintexts = new ArrayList<>();
         try {
             app.hatchlock.sync.SyncModel.Snapshot live = model(entries, secretRecords, tombstoneRecords,
@@ -5099,8 +5208,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                         one.header().devHex(), rows.epoch(), one.header().seq(), one.ident(), 0, rows.entries(),
                         rows.tombstones(), rows.secrets(), rows.attachments(), rows.slots(), rows.keyring(), rows.state())));
             }
-            LocalMerge.SnapshotMerge merge = LocalMerge.mergeSnapshots(live,
-                    sources.values().stream().map(Source::model).toList(), vaultParams(), deviceId, Instant.now().toString());
+            LocalMerge.SnapshotMerge merge;
+            try {
+                merge = LocalMerge.mergeSnapshots(live, sources.values().stream().map(Source::model).toList(),
+                        vaultParams(), deviceId, Instant.now().toString());
+            } catch (RuntimeException e) { // content that no rule foresees: it must not keep the other files out
+                throw mergeRefused("damaged", e);
+            }
             app.hatchlock.sync.SyncModel.MergeResult result = merge.result();
             if (result.refused() != null) {
                 throw mergeRefused(result.refused(), null);
@@ -5109,8 +5223,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 for (app.hatchlock.sync.SyncModel.Exclusion out : result.excluded()) {
                     if (out.device().equals(one.header().devHex()) && out.seq() == one.header().seq()) {
                         sources.remove(one);
-                        throw new LeftOut(out.reason().startsWith("damaged") ? SnapshotsOutcome.Verdict.DAMAGED
-                                : SnapshotsOutcome.Verdict.NO_ROOM, out.reason(), null);
+                        throw new LeftOut(out.reason().equals("damaged")
+                                ? SnapshotsOutcome.Verdict.CONTRADICTS : SnapshotsOutcome.Verdict.NO_ROOM, out.reason(), null);
                     }
                 }
             });
@@ -5119,7 +5233,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     .map(n -> n.substring("new-device ".length())).toList();
             return new SnapshotsOutcome(List.of(files), done.changed(), merge.news(), done.added(), done.updated(),
                     done.removed(), done.copies(), done.settings(), result.slots(), joined,
-                    result.notices().contains("this-device-removed"), newId);
+                    isRemovedHere(identity.record().folder()), newIdUnreported);
         } finally {
             plaintexts.forEach(SqliteVault::wipe);
         }

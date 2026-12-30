@@ -1006,7 +1006,7 @@ public final class SyncMerge {
             Obj r = Json.obj(s.get("rotation"));
             if (r != null) {
                 String rs = Json.str(r.get("since"));
-                if (forgot == null || Json.compareInstants(forgot, rs) < 0) {
+                if (rs != null && (forgot == null || Json.compareInstants(forgot, rs) < 0)) { // none: not an open list
                     since = later(since, rs);
                 }
             }
