@@ -396,7 +396,10 @@ final class SyncCycle {
                              Exception e, Instant now) {
         for (Pulled file : pulled) {
             delete(file.payload());
-            names.remove(file.name());
+            Name name = names.get(file.name()); // not read, but known to have been too much here
+            name.file = null;
+            name.status = null;
+            name.localErrors++;
         }
         pulled.clear();
         pulling.failed(now);
@@ -514,7 +517,6 @@ final class SyncCycle {
                         return verdicts.containsKey(header[0]) && !inFull || taken.contains(header[0])
                                 || retry != null && retry.waits(now);
                     });
-                    name.localErrors = 0;
                 } catch (IOException e) { // too large for the disk, maybe: from now on the others come first
                     name.localErrors++;
                     throw e;
@@ -558,6 +560,9 @@ final class SyncCycle {
             if (key != null) {
                 Arrays.fill(key, (byte) 0);
             }
+        }
+        if (scan.first() == ExchangeFolder.Presence.FILE && !scan.files().getFirst().equals(names.get(own).file)) {
+            claimOwn(folder, view, scan, now); // it was passed over, after an error here or for the budget
         }
     }
 
@@ -682,6 +687,7 @@ final class SyncCycle {
                 verdicts.put(key, verdict);
                 name.settled = key;
                 name.failures.reset();
+                name.localErrors = 0;
             }
         }
         split |= verdict == Verdict.OWN_SPLIT;

@@ -432,6 +432,28 @@ class SyncCycleTest {
         }
 
         @Test
+        void aFileThatCanNeverBeMergedHereKeepsTheOthersNotOut() throws Exception {
+            try (SqliteVault tablet = devices.join("tablet", "pc")) {
+                SyncCycle tablets = cycle(tablet);
+                ok(tablets.run());
+                ok(macs.run());
+                boolean pcFirst = device(pc).compareTo(device(tablet)) < 0;
+                edit(tablet, "a.example", "small");
+                ok(tablets.run());
+                edit(pc, "b.example", "small");
+                ok(pcs.run());
+                String large = own(pcFirst ? pc : tablet).getFileName().toString();
+                macs.beforeMergeForTest(files -> files.stream().filter(file -> file.name().equals(large))
+                        .forEach(file -> file.payload().toFile().delete()));
+                for (int i = 0; i < 4; i++) {
+                    macs.run();
+                    later = later.plusMinutes(5);
+                }
+                assertEquals("[small]", notes(mac, pcFirst ? "a.example" : "b.example"));
+            }
+        }
+
+        @Test
         void aCopyIsMergedOnce() throws Exception {
             edit(pc, "b.example", "by pc");
             ok(pcs.run());
@@ -821,6 +843,40 @@ class SyncCycleTest {
             assertEquals(List.of(Status.NOT_A_SNAPSHOT), why(ok(macs.run())));
             Files.write(own(mac), good); // an old one: verified though the name failed a moment ago
             assertEquals(List.of(Verdict.OWN_OLDER), why(ok(macs.run())));
+        }
+
+        /** The own file failed here once and is read last since: a clone's in its place is seen all the same. */
+        @Test
+        void theFileOfACloneIsSeenThoughTheOthersComeFirst() throws Exception {
+            byte[] newer = withNextNumber(Files.readAllBytes(own(mac)));
+            List<byte[]> old = new ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                edit(pc, "b.example", "by pc " + i);
+                ok(pcs.run());
+                old.add(Files.readAllBytes(own(pc)));
+            }
+            ok(macs.run());
+            macs = cycle(mac);
+            String name = own(mac).getFileName().toString();
+            macs.beforeReadForTest(file -> {
+                if (file.equals(name)) {
+                    throw new java.io.IOException("No space left on device");
+                }
+            });
+            assertEquals(Problem.LOCAL_FILES, macs.run().problem());
+            macs.beforeReadForTest(file -> {
+            });
+            for (int i = 0; i < old.size(); i++) {
+                Files.write(devices.exchange().resolve("copy " + i + ".hlsync"), old.get(i));
+            }
+            Files.write(own(mac), newer);
+            edit(mac, "a.example", "by mac");
+            later = later.plusSeconds(61);
+            for (int i = 0; i < 6; i++) { // well beyond 2 minutes, while the old copies are taken one by one
+                assertFalse(macs.run().published());
+                assertArrayEquals(newer, Files.readAllBytes(own(mac)));
+                later = later.plusSeconds(30);
+            }
         }
 
         private byte[] withNextNumber(byte[] file) {
