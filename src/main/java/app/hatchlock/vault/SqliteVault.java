@@ -5739,12 +5739,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * verified; {@code bytes} is the length of the {@code records} of both.
      */
     static long mergeRecordCost(long records, long bytes) {
-        return (4L << 20) + 42L * 1024 * records + 60 * bytes;
+        return (4L << 20) + 36L * 1024 * records + 60 * bytes;
     }
 
     /** What writing the entries a merge changes or adds costs on top; {@code bytes} is the length of their JSON. */
     static long mergeWriteCost(long entries, long bytes) {
-        return 56L * 1024 * entries + 12 * bytes;
+        return 58L * 1024 * entries + 12 * bytes;
     }
 
     /** Reading an attachment to check it: its records and its content. */
