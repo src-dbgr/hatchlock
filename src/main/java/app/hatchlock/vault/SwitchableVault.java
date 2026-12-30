@@ -33,7 +33,15 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     private final KeyDerivationFunction kdf;
     private final SecureRandom random;
 
-    private SqliteVault current;
+    /** How long the user's own lock waits for the last edits to reach the sync folder. */
+    static final java.time.Duration BEFORE_LOCK = java.time.Duration.ofSeconds(2);
+    private static final java.time.Duration BEFORE_CLOSE = java.time.Duration.ofSeconds(1);
+    private static final java.time.Duration BEFORE_RENAME = java.time.Duration.ofSeconds(5);
+
+    /** This and the next are written under this object's monitor. */
+    private volatile SqliteVault current;
+    private volatile SyncSchedule schedule;
+    private final java.util.function.Function<SqliteVault, SyncSchedule> schedules;
     /** Written under this object's monitor, read without it (see {@link #currentName()}). */
     private volatile String currentName;
 
@@ -41,11 +49,32 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
      * @throws VaultInUseException if the initial vault is open in another instance
      */
     public SwitchableVault(VaultDirectory directory, String initialName, KeyDerivationFunction kdf, SecureRandom random) {
+        this(directory, initialName, kdf, random, SyncSchedule::new);
+    }
+
+    /** For tests: with schedules of their own. */
+    SwitchableVault(VaultDirectory directory, String initialName, KeyDerivationFunction kdf, SecureRandom random,
+                    java.util.function.Function<SqliteVault, SyncSchedule> schedules) {
+        this.schedules = schedules;
         this.directory = directory;
         this.kdf = kdf;
         this.random = random;
-        this.current = SqliteVault.open(directory.fileOf(initialName), kdf, random);
+        use(SqliteVault.open(directory.fileOf(initialName), kdf, random));
         this.currentName = initialName;
+    }
+
+    /** Makes a vault the current one, which syncs by itself from its next unlock on. */
+    private void use(SqliteVault vault) {
+        SyncSchedule next = schedules.apply(vault);
+        vault.syncEvents(next);
+        vault.deleteTemporaryFiles();
+        current = vault;
+        schedule = next;
+    }
+
+    /** How far the folder sync is; never waits for a running operation. */
+    SyncStatus syncStatus() {
+        return schedule.status();
     }
 
     /** Never waits for a running operation: the app names its vault to a second start during a long one too. */
@@ -100,20 +129,36 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
      * Renames a vault. If it is the current one, it stays the current vault under the new
      * name: everything that can fail (the new name exists or is in use) is checked first,
      * with the new name's lock taken; only then is the vault locked (its keys are wiped). Its
-     * file lock is held throughout, so no other instance can open it in between.
+     * file lock is held throughout, so no other instance can open it in between. A sync cycle of
+     * the current vault ends first; the vault counts as in use if that takes long.
      *
      * @throws VaultNotFoundException   if {@code from} does not exist (or is the current, not yet created vault)
      * @throws VaultExistsException     if {@code to} exists already or is the current vault
      * @throws VaultInUseException      if {@code from} or {@code to} is open in another instance
      * @throws IllegalArgumentException if a name is invalid or both are the same
      */
-    public synchronized void rename(String from, String to) {
+    public void rename(String from, String to) {
         VaultDirectory.requireValidName(from);
         VaultDirectory.requireNewName(to);
         if (from.equals(to)) {
             throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.SAME_NAME,
                     "The new name is the old name");
         }
+        SyncSchedule paused = from.equals(currentName) ? schedule : null;
+        // without the monitor: a lock must get through meanwhile
+        if (paused != null && !paused.suspend(BEFORE_RENAME)) {
+            throw new VaultInUseException();
+        }
+        try {
+            renameNow(from, to, paused);
+        } finally {
+            if (paused != null) {
+                paused.resume();
+            }
+        }
+    }
+
+    private synchronized void renameNow(String from, String to, SyncSchedule paused) {
         if (to.equals(currentName)) {
             throw new VaultExistsException(to);
         }
@@ -122,18 +167,29 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
             return;
         }
         directory.requireExists(from);
+        if (schedule != paused) { // it became the current vault just now
+            throw new VaultInUseException();
+        }
         VaultLock toLock = directory.lockNewName(to); // may fail: nothing has changed yet
         VaultLock fromLock = current.detachFileLock(); // locks the vault; the file stays locked
         try {
             directory.renameLocked(from, to, fromLock, toLock);
         } catch (RuntimeException | Error e) {
             toLock.close();
-            current = SqliteVault.adopt(directory.fileOf(from), kdf, random, fromLock, true);
+            use(SqliteVault.adopt(directory.fileOf(from), kdf, random, fromLock, true));
+            endOf(paused);
             throw e;
         }
-        current = SqliteVault.adopt(directory.fileOf(to), kdf, random, toLock, true); // the vault owns the new lock
+        use(SqliteVault.adopt(directory.fileOf(to), kdf, random, toLock, true)); // the vault owns the new lock
+        endOf(paused);
         currentName = to;
         fromLock.close();
+    }
+
+    /** Of an instance without a file lock, whose cycle has ended. */
+    private static void endOf(SyncSchedule schedule) {
+        schedule.close(java.time.Duration.ZERO, () -> {
+        });
     }
 
     /**
@@ -188,14 +244,21 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     private void switchTo(String name) {
         SqliteVault next = SqliteVault.open(directory.fileOf(name), kdf, random); // may throw: nothing changed yet
         SqliteVault previous = current;
-        current = next;
+        SyncSchedule its = schedule;
+        use(next);
         currentName = name;
-        previous.close(); // locks (wipes keys) and releases the file lock
+        close(previous, its);
+    }
+
+    /** Wipes the keys at once; the file lock is released when no sync cycle runs any more, if need be later. */
+    private static void close(SqliteVault vault, SyncSchedule schedule) {
+        vault.lockVault();
+        schedule.close(BEFORE_CLOSE, vault::close);
     }
 
     @Override
     public synchronized void close() {
-        current.close();
+        close(current, schedule);
     }
 
     // ---- VaultService: delegates to the current vault ----
@@ -346,8 +409,23 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void lockVault() {
+    public void lockVault() {
+        announceLock();
+        lockNow();
+    }
+
+    private synchronized void lockNow() {
         current.lockVault();
+    }
+
+    @Override
+    public void announceLock() {
+        current.announceLock();
+    }
+
+    @Override
+    public void syncBeforeLock() {
+        schedule.finish(BEFORE_LOCK);
     }
 
     @Override

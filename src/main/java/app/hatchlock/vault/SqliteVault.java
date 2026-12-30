@@ -217,6 +217,26 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private DeviceIdentity identity;
     private boolean deviceResolved;
 
+    /** What {@link SyncSchedule} learns; called under this vault's monitor, so it must not wait or call back. */
+    interface SyncEvents {
+        void unlocked();
+
+        void committed();
+
+        void locked();
+    }
+
+    /** Whether this computer syncs the vault through a folder. */
+    enum SyncMode {
+        OFF, READ_ONLY, ON
+    }
+
+    private volatile SyncEvents syncEvents;
+    /** Whether there are keys that a lock would wipe; read without the monitor. */
+    private volatile boolean open;
+    /** A lock waits for the monitor, or is about to: a merge or a snapshot of a sync cycle gives way. */
+    private volatile boolean lockAnnounced;
+
     /** What an offered recovery code is for. */
     private enum Purpose {
         /** a new vault ({@link #create}) */
@@ -341,11 +361,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /** Locks the vault (wiping all keys) and releases the file lock. */
     @Override
-    public synchronized void close() {
-        lockVault();
-        if (fileLock != null) {
-            fileLock.close();
-            fileLock = null;
+    public void close() {
+        announceLock();
+        synchronized (this) {
+            lockNow();
+            if (fileLock != null) {
+                fileLock.close();
+                fileLock = null;
+            }
         }
     }
 
@@ -560,11 +583,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             install(dk, rk, loaded);
             done = true;
             unlockReadOnly = slots.stream().allMatch(SqliteVault::understood) ? null : newerSlot();
-            if (readOnly().isEmpty()) {
-                repository.settleJournal(); // no unfinished transaction is left behind (rename, delete)
-                if (interactive) {
-                    purgeTrash(Instant.now()); // never on a non-interactive unlock (docs/vault-format-7.md, section 5)
+            try {
+                if (readOnly().isEmpty()) {
+                    repository.settleJournal(); // no unfinished transaction is left behind (rename, delete)
+                    if (interactive) {
+                        purgeTrash(Instant.now()); // never on a non-interactive unlock (docs/vault-format-7.md, section 5)
+                    }
                 }
+            } finally {
+                tellUnlocked(); // also if that failed: the vault is open
             }
         } finally {
             if (!done) {
@@ -631,8 +658,47 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
-    public synchronized void lockVault() {
+    public void announceLock() {
+        if (open) {
+            lockAnnounced = true;
+        }
+    }
+
+    /** Ends a merge or a snapshot of a sync cycle before a step that a waiting lock would have to wait for. */
+    private void giveWayToLock() {
+        if (lockAnnounced) {
+            lockAnnounced = false; // if no lock follows, the next cycle does not end as well
+            throw new RefusedException(Code.VAULT_STATE, "The vault is about to be locked",
+                    Map.of("state", State.LOCKED.name()));
+        }
+    }
+
+    /** Who runs the sync cycles of this vault; null for nobody. */
+    void syncEvents(SyncEvents events) {
+        syncEvents = events;
+    }
+
+    /** Whether the vault may sync at all: vaults without a device registry never cost a thread. */
+    private boolean hasDevices() {
+        return state() == State.UNLOCKED && !liveState().devices().isEmpty();
+    }
+
+    private void tellUnlocked() {
+        if (syncEvents != null && hasDevices()) {
+            syncEvents.unlocked();
+        }
+    }
+
+    @Override
+    public void lockVault() {
+        announceLock();
+        lockNow();
+    }
+
+    private synchronized void lockNow() {
         closeAll(dataKey, recordKey);
+        open = false;
+        lockAnnounced = false;
         dataKey = null;
         recordKey = null;
         clearLoaded();
@@ -645,6 +711,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         identity = null;
         unlockSerial = 0;
         discardPendingCode();
+        if (syncEvents != null) {
+            syncEvents.locked();
+        }
     }
 
     /** Everything that {@link #install} sets, back to the locked state (the keys are the caller's). */
@@ -683,6 +752,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private void install(Secret dk, Secret rk, Loaded loaded) {
         this.dataKey = dk;
         this.recordKey = rk;
+        this.lockAnnounced = false; // of a lock that came before this unlock
+        this.open = true;
         this.unlockSerial = UNLOCKS.incrementAndGet();
         this.manifest = loaded.manifest();
         this.entries.putAll(loaded.entries());
@@ -1265,6 +1336,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
         recovering = false;
         discardPendingCode();
+        tellUnlocked();
     }
 
     @Override
@@ -4861,6 +4933,24 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /**
+     * Whether sync cycles are to run while the vault is open. Resolves this computer's id, as the first write would.
+     *
+     * @throws VaultStorageException if the local files cannot be read or written
+     */
+    synchronized SyncMode syncMode() {
+        if (fileLock == null || !hasDevices()) {
+            return SyncMode.OFF;
+        }
+        if (readOnly().isPresent()) {
+            return SyncMode.READ_ONLY;
+        }
+        if (device() == null || identity == null) {
+            throw new VaultStorageException("Cannot write the local sync configuration");
+        }
+        return identity.record().syncs(liveState()) ? SyncMode.ON : SyncMode.OFF;
+    }
+
+    /**
      * What a sync cycle has to know of this vault. A moment later it may be different.
      *
      * @param unlocked     which unlock this is: while it was locked, the vault file may have been replaced
@@ -4991,6 +5081,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireWritable();
         requireSyncing();
         LiveState before = liveState();
+        giveWayToLock();
         long sequence = identity.nextSequence(before);
         JsonValue.Obj next = LocalMerge.published(state.json(), before.epoch(), deviceId, sequence, Instant.now().toString());
         VaultRepository.Records records = repository.records();
@@ -5007,6 +5098,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         try {
             steps.beforeCopy(payload);
             repository.backupTo(payload);
+            giveWayToLock(); // costs the sequence number
             if (Files.size(payload) > maxPayload) {
                 throw new ExchangeFolder.TooLargeException();
             }
@@ -5014,6 +5106,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             byte[] ident = sha256(rows.manifest());
             snapshotKey = SyncHashes.snapshotKey(recordKey.bytes());
             steps.beforeEnvelope(file);
+            giveWayToLock();
             Envelope.write(snapshotKey, java.util.HexFormat.of().parseHex(deviceId), sequence, ident, unlockBlock(rows),
                     payload, file);
             identity.publishing(liveState(), java.util.HexFormat.of().formatHex(ident));
@@ -5173,7 +5266,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             left = arrived.stream().filter(one -> files[one.index].verdict() == SnapshotsOutcome.Verdict.CONTRADICTS
                     || files[one.index].verdict() == SnapshotsOutcome.Verdict.NO_ROOM).toList();
         } catch (RefusedException | HeapCheck.Refused e) {
-            if (arrived.isEmpty()) {
+            if (arrived.isEmpty() || isLock(e)) {
                 throw e;
             }
             left = arrived.stream().filter(one -> files[one.index].verdict() != SnapshotsOutcome.Verdict.DAMAGED).toList();
@@ -5236,9 +5329,17 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     merged.put(one.number(), one.ident());
                 }
             } catch (RefusedException | HeapCheck.Refused e) {
+                if (isLock(e)) {
+                    throw e;
+                }
                 files[one.index] = leftOut(one, e);
             }
         }
+    }
+
+    /** {@link #giveWayToLock}: that says nothing about a file. */
+    private static boolean isLock(RuntimeException refused) {
+        return refused instanceof RefusedException e && e.code() == Code.VAULT_STATE;
     }
 
     static boolean isMerged(SnapshotsOutcome.Verdict verdict) {
@@ -5337,8 +5438,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /** Runs a step for every file; one that fails gets its verdict and goes no further. */
-    private static void each(List<Arrived> arrived, SnapshotsOutcome.File[] files, Step step) {
+    private void each(List<Arrived> arrived, SnapshotsOutcome.File[] files, Step step) {
         arrived.removeIf(one -> {
+            giveWayToLock();
             try {
                 step.run(one);
                 return false;
@@ -5569,7 +5671,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             });
             java.util.SortedMap<String, SyncIndexFile.Held> held = heldSlots(old, sources.keySet(), result.state());
             MergeOutcome done = applyMerge(result, live, List.copyOf(sources.values()), null,
-                    change -> change.writeIndex(old, held, true));
+                    change -> {
+                        giveWayToLock();
+                        change.writeIndex(old, held, true);
+                    });
             if (!done.changed() && !held.equals(old == null ? Map.of() : old.held())) {
                 index.write(old == null ? SyncIndexFile.Index.withoutVectors(deviceId, held) : old.with(held), recordKey,
                         random);
@@ -5588,6 +5693,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private void rememberCommit() {
         if (identity != null && identity.record().folder() != null) {
             identity.committed(liveState());
+        }
+        if (syncEvents != null && hasDevices()) {
+            syncEvents.committed();
         }
     }
 
@@ -5844,6 +5952,58 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     && Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)).forEach(SqliteVault::deleteQuietly);
         } catch (java.io.IOException | java.io.UncheckedIOException | SecurityException ignored) {
             // the next merge tries again
+        }
+    }
+
+    /**
+     * When the app opens the vault: removes the temporary copies that a killed run left. Of this vault, whose lock this
+     * instance holds, all; of others, whose merge may be running in another process, those older than a day. Nothing is
+     * created, and an error leaves them for later.
+     */
+    void deleteTemporaryFiles() {
+        if (fileLock == null) {
+            return;
+        }
+        Path config = fileLock.syncConfig();
+        String own = config.getFileName().toString().replaceFirst("\\.json$", "");
+        Path folder = config.resolveSibling("tmp");
+        if (!Files.isDirectory(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        Instant old = Instant.now().minus(java.time.Duration.ofDays(1));
+        try (java.util.stream.Stream<Path> files = Files.list(folder)) {
+            files.forEach(file -> {
+                java.util.regex.Matcher copy = TEMPORARY_COPY.matcher(file.getFileName().toString());
+                java.util.regex.Matcher pull = PULL_FOLDER.matcher(file.getFileName().toString());
+                if (copy.matches()) {
+                    deleteTemporary(file, own.equals(copy.group(1)) ? null : old);
+                } else if (pull.matches() && Files.isDirectory(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    try (java.util.stream.Stream<Path> pulled = Files.list(file)) {
+                        pulled.forEach(one -> deleteTemporary(one, own.equals(pull.group(1)) ? null : old));
+                    } catch (java.io.IOException e) {
+                        // the next cycle of that vault empties it
+                    }
+                }
+            });
+        } catch (java.io.IOException | java.io.UncheckedIOException | SecurityException e) {
+            // the next start tries again
+        }
+    }
+
+    private static final java.util.regex.Pattern TEMPORARY_COPY = java.util.regex.Pattern.compile(
+            "\\.(?:snapshot|merge)-([0-9a-f]{64})-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\\.tmp(?:-journal)?|\\.hlsync)");
+    private static final java.util.regex.Pattern PULL_FOLDER = java.util.regex.Pattern.compile("pull-([0-9a-f]{64})");
+
+    /** @param old only if it was last changed before; null for whenever */
+    private static void deleteTemporary(Path file, Instant old) {
+        try {
+            java.nio.file.attribute.BasicFileAttributes found = Files.readAttributes(file,
+                    java.nio.file.attribute.BasicFileAttributes.class, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            if (found.isRegularFile() && (old == null || found.lastModifiedTime().toInstant().isBefore(old))) {
+                Files.deleteIfExists(file);
+            }
+        } catch (java.io.IOException | SecurityException e) {
+            // a copy of encrypted data; the next start tries again
         }
     }
 

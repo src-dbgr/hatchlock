@@ -55,6 +55,12 @@ public final class HeapCheck {
         return maximum <= 0 || after < 0 || after > maximum / 5 * 4 + maximum % 5 * 4 / 5; // 80 %, in integers
     }
 
+    /** How much of the maximum heap is used, in percent. */
+    static int usedPercent() {
+        long maximum = max.getAsLong();
+        return maximum <= 0 ? 100 : (int) Math.min(100, used.getAsLong() / Math.max(1, maximum / 100));
+    }
+
     /** Tests only: replaces the probes of used and maximum heap until {@link #resetForTest()}. */
     public static void setForTest(LongSupplier usedBytes, LongSupplier maxBytes) {
         used = usedBytes;

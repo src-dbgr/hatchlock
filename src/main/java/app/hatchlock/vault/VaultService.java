@@ -390,6 +390,20 @@ public interface VaultService {
     /** Wipes all keys and decrypted data from memory. Idempotent. */
     void lockVault();
 
+    /**
+     * Says that {@link #lockVault} follows, without waiting for a running operation: work in the background that holds
+     * the vault gives way.
+     */
+    default void announceLock() {
+    }
+
+    /**
+     * Before the user locks the vault or quits: lets edits that have not reached the sync folder yet go out, for a
+     * moment at most. Never before a lock that the user did not ask for.
+     */
+    default void syncBeforeLock() {
+    }
+
     /** All entries but those in the trash, sorted by site (case-insensitive), then username. */
     List<Entry> entries();
 

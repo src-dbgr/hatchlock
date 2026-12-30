@@ -857,11 +857,11 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/unlock" -> unlock(exchange);
             case "POST /api/ping" -> Http.sendNoContent(exchange); // activity, see WebServer
             case "POST /api/lock" -> {
-                vault.lockVault();
+                lockForUser();
                 Http.sendNoContent(exchange);
             }
             case "POST /api/quit" -> {
-                vault.lockVault();
+                lockForUser();
                 Http.sendNoContent(exchange);
                 onQuit.run();
             }
@@ -1218,6 +1218,15 @@ final class ApiHandler implements HttpHandler {
             vault.finishRecovery(next, newKeyFile, groups.confirmation());
         }
         Http.sendNoContent(exchange);
+    }
+
+    /** The user's own lock: the last edits reach the sync folder first, if that is a matter of a moment. */
+    private void lockForUser() {
+        try {
+            vault.syncBeforeLock();
+        } finally {
+            vault.lockVault();
+        }
     }
 
     private void unlock(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {

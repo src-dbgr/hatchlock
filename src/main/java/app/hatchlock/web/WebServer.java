@@ -600,8 +600,11 @@ public final class WebServer implements AutoCloseable {
     void lockIfIdle() {
         // state() waits while another thread uses the vault (a long unlock): the idle time is
         // checked again afterwards, since that unlock was a request, i.e. activity
-        if (isIdle() && holdsSomething(vault.state()) && isIdle()) {
-            vault.lockVault();
+        if (isIdle()) {
+            vault.announceLock(); // state() would wait for a sync cycle as well
+            if (holdsSomething(vault.state()) && isIdle()) {
+                vault.lockVault();
+            }
         }
     }
 
@@ -666,6 +669,7 @@ public final class WebServer implements AutoCloseable {
         synchronized (jumpLock) {
             long seen = jumpsSeen.get();
             if (jumpsHandled < seen) {
+                vault.announceLock();
                 if (holdsSomething(vault.state())) {
                     vault.lockVault();
                 }
