@@ -443,9 +443,11 @@ After 9.2, with the merged `cardNumberHint` (absent means `true`):
 
 An entry changed so gets `rev + 1`, `updated` = the later of its `updated` and the `at` of the merged
 `lww.cardNumberHint` item (its `updated` if there is no item), and `ext.sync` with this device's member
-+ 1 and `rev` the new `rev`. An entry whose `rev` is `MAX` is skipped. `now` is not used: every device
-that re-applies the setting to the same version writes the same content, so that their versions combine
-(6.4 step 2) instead of becoming conflict copies (vectors T8, T9).
++ 1 and `rev` the new `rev`. An entry whose `rev` is `MAX` is skipped, and with `true` also one
+whose vector has no room for this device (T12): a missing hint refuses no merge. The byte limit of F7 §9.9 does not
+apply to the fill. `now` is not used: devices that re-apply the setting with the same merged `lww` item to the same
+version write the same content, so that their versions combine (6.4 step 2) instead of becoming conflict copies
+(vectors T8, T9). With different items `updated` can differ, which costs a copy, never an edit.
 
 ### 9.6 Keyring
 
@@ -709,7 +711,7 @@ Declared merge classes (`merge`) are not bounded by this text; each costs its ke
 | Group | Cases (FS 13.1) |
 |---|---|
 | `derivedIds`, `contentHashes`, `valueHashes` | D1; `H` with and without `ext.sync`, number literals; `V` |
-| `merge` | M1–M24 (M13 in the tombstone group; M23 invalid instants, M24 saturation), M21a–d (index, fallback, index of a later generation); MAT1–4 (materialisation); X1–X5 (exclusions, malformed `sync` in a snapshot and in the live vault); Q1; L2 (attachment limit); L3a, L3b (the fallback after a join); S1–S6, S8, S9a, S9b, S10; T1–T11 (T8, T9: a setting re-applied on two devices, and their results merged without a copy; T10: local keys); K1, K2 |
+| `merge` | M1–M24 (M13 in the tombstone group; M23 invalid instants, M24 saturation), M21a–d (index, fallback, index of a later generation); MAT1–4 (materialisation); X1–X5 (exclusions, malformed `sync` in a snapshot and in the live vault); Q1; L2 (attachment limit); L3a, L3b (the fallback after a join); S1–S6, S8, S9a, S9b, S10; T1–T12 (T8, T9: a setting re-applied on two devices, and their results merged without a copy; T10: local keys); K1, K2 |
 | `catchUp` | E4, E5, E8, E9 and a carried entry |
 | `epochs`, `epochAppend` | E1, E2, E3, E6, E7, same and former epochs |
 | `sequences` | Q1 and every verdict of 11.1 and 11.2 |
@@ -741,8 +743,8 @@ than a lost edit or an applied one):
 8. **Several maximal versions next to a tombstone** each become a `purge` copy (7.2).
 9. **The catch-up treats the authority's tombstone as its version** (13.4): a former version it
    dominates is not carried; a former tombstone of an id the authority does not hold changes nothing.
-10. **Settings re-applied** clear hints when the result is `false` and fill them only when the live vault
-    changes from `false` to `true` (9.5); FS 5.11 names only the first.
+10. **Settings re-applied** clear hints when the result is `false` and fill the missing ones whenever it is
+    `true`, whatever the live vault had before (9.5).
 11. **Identity split by the last 16 publishes**: a number equal to one of them with another `ident` is a
     split even when smaller than the last; a copy of an earlier publish is a rollback, deleted (11.2).
 12. **Unknown `local` keys the live vault lacks** take the value with the smallest canonical form; the

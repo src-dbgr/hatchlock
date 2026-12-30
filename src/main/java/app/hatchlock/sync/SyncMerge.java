@@ -728,6 +728,9 @@ public final class SyncMerge {
                 Obj next = Json.with(Json.with(Json.with(entry, "fields", new Arr(fields)), "rev", Num.of(rev)),
                         "updated", new Str(updated));
                 SyncMeta meta = SyncMeta.read(ext(entry).get("sync")).plus(in.localDevice(), 1).withRev(rev);
+                if (on && meta.vv().size() > SyncMeta.MAX_MEMBERS) {
+                    continue; // a missing hint is no reason to refuse the merge
+                }
                 requireRoom(new TreeMap<>(meta.vv()));
                 entries.put(e.getKey(), withMeta(next, meta));
             }

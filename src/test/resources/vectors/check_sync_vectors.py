@@ -874,6 +874,8 @@ def apply_settings(inp, state, entries, secrets):
             vv = dict(m["vv"])
             vv[inp["localDevice"]] = min(MAX, vv.get(inp["localDevice"], 0) + 1)
             if len(vv) > 32:
+                if on:
+                    continue
                 raise Refused("vector-full")
             entries[k] = with_meta(n, dict(m, vv=vv, rev=rev))
 

@@ -734,6 +734,16 @@ class SyncMergeVectorsTest {
         assertTrue(Json.text(r.entries().get(card)).contains("\"hint\":\"4242\""));
         assertEquals(vv(A, 2), meta(r.entries().get(card)).vv());
 
+        TreeMap<String, Long> full = new TreeMap<>();
+        for (int i = 0; i < 32; i++) {
+            full.put("%08x".formatted(i), 1L);
+        }
+        peer = snap(B, 2).entry(card, new Ent("Visa", null).set("kind", "\"card\"").set("username", "\"\"")
+                .set("fields", cardEntry.raw.get("fields")).sync(full, List.of(X), 1)).secret(number, "4111 1111 1111 4242");
+        r = merge("T12 no room in the vector of an entry for the edit that fills its hint: it stays empty", live, peer);
+        assertNull(r.refused());
+        assertTrue(Json.text(r.entries().get(card)).contains("\"hint\":\"\""));
+
         live = snap(A, 0);
         live.state.other.put("cardNumberHint", "true");
         peer = snap(B, 1);
