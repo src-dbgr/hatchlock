@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The Argon2id vectors of {@code crypto-vectors.json} with more memory than {@link CryptoVectorsTest} checks in the
  * shared test JVM: the default parameters of new vaults (1 GiB, t 2, p 4). Surefire runs this class in a JVM of its
- * own (pom.xml, execution {@code argon2id-default}), so its 1 GiB never counts against the heap checks of other tests.
+ * own (pom.xml, execution {@code own-jvm}), so its 1 GiB never counts against the heap checks of other tests.
  */
 class Argon2idDefaultVectorTest {
 
