@@ -287,6 +287,21 @@ class WaitingMasterTest extends HeldSlots {
         assertRefused(NEW, 2);
     }
 
+    /** Someone puts the local files back as they were before the other device changed its master once more. */
+    @Test
+    void anOldIndexBringsNoSupersededMasterBack() throws Exception {
+        newMasterOnThePc();
+        WaitingMaster copy = waiting();
+        Path index = DeviceIdentity.indexFile(mac.syncConfigForTest());
+        byte[] old = Files.readAllBytes(index);
+        pc.setMaster(new ReEntry.Master(secret(NEW), null), secret("a newer one"), null);
+        everywhere();
+        plant(copy);
+        Files.write(index, old);
+        assertRefused(NEW, 2);
+        mac.unlockVault(SyncedDevices.master());
+    }
+
     @Test
     void aCopyLeftAfterTheTakeOverChangesNothing() throws Exception {
         newMasterOnThePc();
