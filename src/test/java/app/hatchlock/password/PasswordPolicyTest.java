@@ -11,6 +11,17 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PasswordPolicyTest {
 
+    /** Policies that were found strong enough are remembered: a weak one stays refused, whatever was made before it. */
+    @Test
+    void aWeakPolicyIsRefusedAlsoAfterAStrongOne() {
+        for (int i = 0; i < 2; i++) {
+            new PasswordPolicy(20, java.util.EnumSet.of(CharacterClass.DIGITS));
+            new PasswordPolicy(19, java.util.EnumSet.of(CharacterClass.LOWERCASE));
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> new PasswordPolicy(19, java.util.EnumSet.of(CharacterClass.DIGITS)));
+        }
+    }
+
     @Test
     void inclusionExclusionMatchesHandCalculation() {
         // 36^2 strings, minus those without digits (26^2), minus those without letters (10^2)
