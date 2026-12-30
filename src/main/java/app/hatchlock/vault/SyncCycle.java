@@ -330,7 +330,7 @@ final class SyncCycle {
             return run(folder, view, progress, now);
         } catch (RefusedException | VaultReadOnlyException e) { // locked meanwhile
             throw e;
-        } catch (RuntimeException e) { // every attempt costs memory
+        } catch (RuntimeException | Error e) { // every attempt costs memory, also one that ran out of it
             cycles.failed(now);
             lastProblem = Problem.UNEXPECTED;
             lastDetail = e.toString();

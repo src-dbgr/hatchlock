@@ -495,6 +495,32 @@ class SyncCycleTest {
             assertEquals("[again]", notes(mac, "b.example"));
         }
 
+        /** Each attempt may cost as much memory as the first one, which is never freed. */
+        @Test
+        void afterWhatNobodyForesawTheNextCycleWaits() throws Exception {
+            for (Throwable thrown : List.of(new IllegalStateException("unforeseen"), new OutOfMemoryError("unforeseen"))) {
+                edit(pc, "b.example", thrown.toString());
+                ok(pcs.run());
+                int[] attempts = {0};
+                macs.beforeMergeForTest(files -> {
+                    if (attempts[0]++ == 0) {
+                        if (thrown instanceof Error error) {
+                            throw error;
+                        }
+                        throw (RuntimeException) thrown;
+                    }
+                });
+                assertThrows(thrown.getClass(), macs::run);
+                Report waits = macs.run();
+                assertEquals(Problem.UNEXPECTED, waits.problem());
+                assertEquals(thrown.toString(), waits.detail());
+                assertEquals(1, attempts[0]);
+                later = later.plusSeconds(61);
+                ok(macs.run());
+                assertEquals("[" + thrown + "]", notes(mac, "b.example"));
+            }
+        }
+
         @Test
         void aMissingFolderIsAProblemAndNothingElse() throws Exception {
             Path away = dir.resolve("away");
