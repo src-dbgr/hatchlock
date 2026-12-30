@@ -561,8 +561,8 @@ final class SyncCycle {
                 Arrays.fill(key, (byte) 0);
             }
         }
-        if (scan.first() == ExchangeFolder.Presence.FILE && !scan.files().getFirst().equals(names.get(own).file)) {
-            claimOwn(folder, view, scan, now); // it was passed over, after an error here or for the budget
+        if (oneAtATime && scan.first() == ExchangeFolder.Presence.FILE && !scan.files().getFirst().equals(names.get(own).file)) {
+            claimOwn(folder, view, scan, now); // passed over since an error here; for a budget, the 2 minutes of an unread file count
         }
     }
 

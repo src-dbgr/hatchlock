@@ -879,6 +879,24 @@ class SyncCycleTest {
             }
         }
 
+        /** Anyone can write a header: with the hour's budget used up it must not hold an edit for that hour. */
+        @Test
+        void aForgedNumberHoldsAnEditForTwoMinutesAtMost() throws Exception {
+            macs.budgetsForTest(Long.MAX_VALUE, 1);
+            byte[] forged = withNextNumber(Files.readAllBytes(own(mac)));
+            Files.write(own(mac), forged);
+            assertTrue(ok(macs.run()).published(), "junk, which used up the budget");
+            Files.write(own(mac), forged);
+            Files.setLastModifiedTime(own(mac), FileTime.fromMillis(1_000_000L));
+            macs.run();
+            Files.write(own(mac), withNextNumber(forged));
+            Files.setLastModifiedTime(own(mac), FileTime.fromMillis(2_000_000L));
+            edit(mac, "a.example", "by mac");
+            boolean published = macs.run().published();
+            later = later.plusSeconds(121);
+            assertTrue(published | macs.run().published());
+        }
+
         private byte[] withNextNumber(byte[] file) {
             byte[] next = file.clone();
             long number = mac.syncView().last().seq();
