@@ -454,7 +454,7 @@ export function NewKindEntryForm({
     if (secretNote && utf8Length(bodyRef.current?.value ?? "") > NOTE_BODY_BYTES) {
       return setError(t("fields.secretNote.tooLong", { max: NOTE_BODY_BYTES }));
     }
-    if (notes.length > LIMITS.notes) return setError(t("entries.problem.tooLong", { field: t("fields.label.notes"), max: LIMITS.notes }));
+    if (notes.length > LIMITS.notes) return setError(t(kind === "note" ? "fields.edit.newNoteTooLong" : "server.TEXT_TOO_LONG.notes", { max: LIMITS.notes }));
     const tagProblem = parseTags(tags).problem;
     if (tagProblem) return setError(tagProblem);
     const expiresProblem = dateProblem(t("fields.expires.label"), expires);

@@ -73,6 +73,7 @@ export const fields: Translation<typeof source> = {
   "fields.edit.enterSite": "Geben Sie den Namen der Website ein.",
   "fields.edit.enterTitle": "Geben Sie einen Titel ein.",
   "fields.edit.writeNoteFirst": "Schreiben Sie die Notiz, bevor Sie sie als geheim markieren.",
+  "fields.edit.newNoteTooLong": "Notizen können höchstens {max} Zeichen haben. Kürzen Sie den Text oder markieren Sie die Notiz als geheim.",
   "fields.edit.noteTooLong": "Diese geheime Notiz hat {length} Zeichen; Notizen können höchstens {max} haben. Sie bleibt deshalb geheim.",
   "fields.edit.secretNoteInFields": "Der Text dieser geheimen Notiz wird unter «Felder» (Geheime Notiz) geändert.",
   "fields.edit.secretNoteBecomesNotes": "Der Text der geheimen Notiz wird beim Speichern zu den Notizen.",
