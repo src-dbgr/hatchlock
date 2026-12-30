@@ -99,6 +99,12 @@ export function dateProblem(label: string, typed: string): string | null {
   return parseDateInput(typed) === null ? t("fields.date.problem", { label }) : null;
 }
 
+/** The text of a secret note before the notes the entry has; as they are if an unmarking that failed half way put it there. */
+function joinNotes(secret: string, notes: string): string {
+  if (notes === "") return secret;
+  return notes === secret || notes.startsWith(`${secret}\n\n`) ? notes : `${secret}\n\n${notes}`;
+}
+
 /**
  * Edits what an entry of format 7 holds besides its fields and password (PUT /api/entries/{id}/content):
  * kind (among note, card, identity and other), title, username (logins), websites and notes.
@@ -166,10 +172,11 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
     }
     if (unmarking && body !== null) {
       const text = await confirm(() => api.fieldValue(entry.id, body.id));
-      if (text.length > LIMITS.notes) {
-        throw new ApiError(400, t("fields.edit.noteTooLong", { length: text.length, max: LIMITS.notes }));
+      next.notes = joinNotes(text, known.current.notes);
+      if (next.notes.length > LIMITS.notes) {
+        const why = next.notes === text ? "fields.edit.noteTooLong" : "fields.edit.notesTooLongTogether";
+        throw new ApiError(400, t(why, { length: next.notes.length, max: LIMITS.notes }));
       }
-      next.notes = text;
       await write(() => api.editContent(entry.id, next, known.current));
       return write(() => api.removeField(entry.id, body.id));
     }
@@ -236,7 +243,7 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
         <WebsitesInput value={form.urls} onChange={set("urls")} disabled={busy} />
         {body !== null ? (
           <p className="field-hint">
-            {secretNote ? t("fields.edit.secretNoteInFields") : t("fields.edit.secretNoteBecomesNotes")}
+            {t(secretNote ? "fields.edit.secretNoteInFields" : d.notes === "" ? "fields.edit.secretNoteBecomesNotes" : "fields.edit.secretNoteBeforeNotes")}
           </p>
         ) : (
           <TextField label={t("fields.label.notes")} value={form.notes} onChange={set("notes")} maxLength={LIMITS.notes} multiline counter />

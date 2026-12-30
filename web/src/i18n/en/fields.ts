@@ -81,8 +81,10 @@ export const fields = {
   "fields.edit.enterTitle": "Enter a title.",
   "fields.edit.writeNoteFirst": "Write the note before you mark it secret.",
   "fields.edit.noteTooLong": "This secret note has {length} characters; notes can have at most {max}, so it stays secret.",
+  "fields.edit.notesTooLongTogether": "The secret note and the notes this entry already has are {length} characters together; notes can have at most {max}, so it stays secret.",
   "fields.edit.secretNoteInFields": "The text of this secret note is changed in Fields (Secret note).",
   "fields.edit.secretNoteBecomesNotes": "The text of the secret note becomes the notes when you save.",
+  "fields.edit.secretNoteBeforeNotes": "The text of the secret note is put before the notes this entry already has when you save.",
 
   // secret note
   "fields.secretNote.label": "Secret note",
