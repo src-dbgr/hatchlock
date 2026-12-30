@@ -701,7 +701,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * Tries the passphrase on the master slot that waits, after the vault's own did not open.
      *
      * @return false if the vault stays locked; the caller then reports why its own slot did not open. That is also so if
-     *         the right one was typed and the sync index cannot be read now: the one that the vault has still opens it
+     *         the right one was typed and the sync index cannot be read now: the one that the vault has still opens it. The
+     *         copy is then not tried again, and {@link #waitingMaster} says so, until the vault was open and locked again
      */
     private boolean unlockWaiting(Secret master, KeyFile keyFile) {
         WaitingMaster waiting = recordedMaster();

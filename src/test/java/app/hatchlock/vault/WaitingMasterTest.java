@@ -339,6 +339,7 @@ class WaitingMasterTest extends HeldSlots {
         Files.delete(index);
         locked(true);
         assertRefused(NEW, 2);
+        assertRefused(NEW, 1); // the whole vault was read for it, which costs memory that is never freed
         mac.unlockVault(SyncedDevices.master());
         SyncedDevices.edit(pc, "a.example", "an edit");
         everywhere();
