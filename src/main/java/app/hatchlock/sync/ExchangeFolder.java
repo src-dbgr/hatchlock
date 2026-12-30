@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -68,6 +69,11 @@ public final class ExchangeFolder implements Closeable {
         this.clock = clock;
     }
 
+    /** The canonical name of a device's snapshot. */
+    public static String nameOf(String device) {
+        return device + SUFFIX;
+    }
+
     /** Opens the folder; fails if it is missing, no folder, or itself a link. */
     public static ExchangeFolder open(Path folder) throws IOException {
         return new ExchangeFolder(FolderAccess.open(folder), Envelope.MAX_PAYLOAD, InstantSource.system());
@@ -90,8 +96,23 @@ public final class ExchangeFolder implements Closeable {
      * @param more          whether the listing was ended early, so that there are more names than were counted
      * @param notDownloaded names of files that a sync client shows but has not downloaded yet
      * @param unusable      how many names stand for something else: a link, a folder, a FIFO, or are no valid text
+     * @param first         what has the name that was looked up first; null if none was asked for
      */
-    public record Scan(List<Entry> files, int excess, boolean more, List<String> notDownloaded, int unusable) {
+    public record Scan(List<Entry> files, int excess, boolean more, List<String> notDownloaded, int unusable,
+                       Presence first) {
+    }
+
+    /** What has a name in the folder. */
+    public enum Presence {
+        ABSENT,
+        /** A regular file. */
+        FILE,
+        /** A placeholder. */
+        NOT_DOWNLOADED,
+        /** A link, a folder, a FIFO, a socket or a device. */
+        SOMETHING_ELSE,
+        /** The system did not say. */
+        UNKNOWN
     }
 
     /**
@@ -102,29 +123,45 @@ public final class ExchangeFolder implements Closeable {
      * @param devices the ids of the devices in the vault's registry
      */
     public Scan scan(Set<String> devices) throws IOException {
+        return scan(null, devices, true);
+    }
+
+    /**
+     * {@link #scan(Set)} with the file of {@code own} first, and on demand without the listing: then only the canonical
+     * names are looked up. A folder that somebody filled with thousands of names costs memory at every listing, which
+     * this JVM never gets back.
+     *
+     * @param own this device's id, whether it is registered or not; may be null
+     */
+    public Scan scan(String own, Set<String> devices, boolean others) throws IOException {
         List<String> names = new ArrayList<>();
+        if (own != null) {
+            names.add(own + SUFFIX);
+        }
         for (String device : new TreeSet<>(devices)) {
-            if (DEVICE.matcher(device).matches()) {
+            if (!device.equals(own) && DEVICE.matcher(device).matches()) {
                 names.add(device + SUFFIX);
             }
         }
-        TreeSet<String> others = new TreeSet<>(ExchangeFolder::compareAsBytes);
+        TreeSet<String> listed = new TreeSet<>(ExchangeFolder::compareAsBytes);
         TreeSet<String> placeholders = new TreeSet<>(ExchangeFolder::compareAsBytes);
         int[] noNames = {0};
-        boolean more = list(name -> {
+        boolean more = others && list(name -> {
             if (name == null) {
                 noNames[0]++;
             } else if (name.startsWith(".") && name.endsWith(PLACEHOLDER) && name.length() > 1 + PLACEHOLDER.length()) {
                 add(placeholders, name.substring(1, name.length() - PLACEHOLDER.length()));
             } else if (!isTransient(name) && !names.contains(name)) {
-                others.add(name);
+                listed.add(name);
             }
         });
-        names.addAll(others);
+        names.addAll(listed);
         int unusable = noNames[0];
         int excess = 0;
         List<Entry> files = new ArrayList<>();
+        Presence first = own == null ? null : Presence.ABSENT;
         for (String name : names) {
+            boolean isFirst = own != null && name.equals(names.getFirst());
             if (files.size() == MAX_FILES) {
                 excess++;
                 continue;
@@ -134,6 +171,7 @@ public final class ExchangeFolder implements Closeable {
                 stat = access.stat(name);
             } catch (Failure | IllegalArgumentException e) { // or a name that the system lists but nobody can open
                 unusable++;
+                first = isFirst ? Presence.UNKNOWN : first;
                 continue;
             }
             if (stat == null || stat.hidden()) {
@@ -141,14 +179,27 @@ public final class ExchangeFolder implements Closeable {
             }
             if (!stat.regular()) {
                 unusable++;
+                first = isFirst ? Presence.SOMETHING_ELSE : first;
             } else if (!stat.local()) {
                 add(placeholders, name);
             } else {
+                first = isFirst ? Presence.FILE : first;
                 Stamp stamp = stat.stamp();
                 files.add(new Entry(name, stamp.size(), stamp.seconds(), stamp.nanos()));
             }
         }
-        return new Scan(List.copyOf(files), excess, more, List.copyOf(placeholders), unusable);
+        if (first == Presence.ABSENT && (placeholders.contains(own + SUFFIX) || exists("." + own + SUFFIX + PLACEHOLDER))) {
+            first = Presence.NOT_DOWNLOADED; // looked up as well: a listing may be left out or end before it
+        }
+        return new Scan(List.copyOf(files), excess, more, List.copyOf(placeholders), unusable, first);
+    }
+
+    private boolean exists(String name) throws IOException {
+        try {
+            return access.stat(name) != null;
+        } catch (Failure e) {
+            return false;
+        }
     }
 
     /**
@@ -447,6 +498,16 @@ public final class ExchangeFolder implements Closeable {
      * @throws TooLargeException if the others would refuse it for its size
      */
     public void publish(String device, Path snapshot) throws IOException {
+        publish(device, snapshot, () -> true);
+    }
+
+    /**
+     * {@link #publish(String, Path)}, unless the answer is no when all is written: copying to a slow folder takes long,
+     * and by then another process may have published a later snapshot of this device.
+     *
+     * @return whether it was published
+     */
+    public boolean publish(String device, Path snapshot, BooleanSupplier stillWanted) throws IOException {
         if (!DEVICE.matcher(device).matches()) {
             throw new IllegalArgumentException("not a device id");
         }
@@ -472,6 +533,9 @@ public final class ExchangeFolder implements Closeable {
             boolean published = false;
             try {
                 write(in, size, file);
+                if (!stillWanted.getAsBoolean()) {
+                    return false;
+                }
                 access.rename(name, device + SUFFIX);
                 published = true;
             } finally {
@@ -486,6 +550,7 @@ public final class ExchangeFolder implements Closeable {
         } catch (IOException e) {
             // the snapshot is published: a failure here must not say otherwise
         }
+        return true;
     }
 
     /** Nothing but this device's own envelope goes into the folder: no bare vault file, nothing the others refuse. */

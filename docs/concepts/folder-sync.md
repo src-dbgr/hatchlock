@@ -8,9 +8,9 @@ section 14) are built; of folder sync (phase 2) only listing, reading and writin
 folder is (3.4 step 1, 3.5 steps 3 to 5, 3.6 steps 0 to 3), making this device's snapshot (3.4 step 4, 3.5 steps 1
 and 2), and what a device remembers of it (3.3: the
 configuration, the high-water file, the sequence numbers, the new device id) with the set-up and the device
-registry (8.1, 4.2, the checks of 3.1 but for the warning about a vault folder that looks synced), none of it yet
-used by the app; of 3.4 step 2 the byte budgets, the cache of verdicts and the back-off are still
-missing, of 3.3 the messages. Section numbers of the form "DESIGN 9.4" refer to
+registry (8.1, 4.2, the checks of 3.1 but for the warning about a vault folder that looks synced), and one cycle
+(3.4), none of it yet used by the app: when a cycle runs (3.4 "When") is still
+missing, of 3.3 the messages and the mark on an id that was given up, of 3.7 every deletion of a file. Section numbers of the form "DESIGN 9.4" refer to
 [DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
 [docs/vault-format-7.md](../vault-format-7.md), "EM2 9.1" to the concept
 [entry-model-2.md](entry-model-2.md) and "UR 15.5" to the concept
@@ -323,10 +323,40 @@ vault is unlocked and writable, because it needs `RK` and writes the live vault.
    heartbeats never cause publishes elsewhere (no ping-pong). Each heartbeat costs every peer one
    pull of the whole file per day; that is part of the budget of question 8 (15).
 
+**What the cycle adds to these steps** (`SyncCycle`):
+
+* **The own file first.** This device's file is read before the others' and before the budget. Nothing is published
+  before it was judged as it is listed now, since a snapshot of a cloned computer under the same id must be seen, not
+  replaced (3.3). If it stays unread (not downloaded, changing, unreadable), an edit waits 2 minutes and goes out all the
+  same, or an evicted file would hold every edit; a clone's file can then be replaced unseen. On a computer that cannot
+  take files in (a full disk) the header decides, though anyone may have written it: a number that this device did not
+  give out holds the publish. A file under this id of another epoch is replaced: whether a clone re-keyed is for 7.2.
+  After a publish, or if its size or time changed, the own file is checked in full, at most every 10 minutes.
+* **What is unpublished.** The vault's manifest record is compared with that of the last snapshot made, which is on
+  record on this computer; a merge that brought nothing leaves nothing to publish. A snapshot that was made but did not
+  get into the folder is made anew: the own file is compared with the last one made in every cycle. (If it is not
+  downloaded, after a crash at that moment, the edit goes out with the next one or the heartbeat.)
+* **The own file is missing or was replaced by an older one:** published again, after 1 minute, then twice as long each
+  time, at most an hour. Someone who deletes it again and again would otherwise use up this device's memory.
+* **Verdicts** are in memory, for one unlock: the vault file may be replaced while it is locked. A file whose size and
+  time are unchanged is not opened for an hour; then its header is read again, since the time comes from elsewhere. A
+  file with a right tag that could not be merged waits by its number and ident, whatever its name.
+* **Old snapshots** with a right tag end with the verdict of their header: the vault is not gone through for them.
+* **Limits beyond step 2.** Once 1 GiB of files that failed was read in an hour, a file under a registered device's name is
+  still read if it has not failed yet. Under any other name at most 256 files are opened in an hour. A folder with more
+  names than a cycle takes is listed once an hour; the registered devices' names are looked up every time.
+* **Trouble with the others' files** (a full disk) does not hold this device's edits: the vault is brought up to date
+  alone and published. It then takes one file per cycle until all are in, those last that
+  failed here before. Pulling and publishing wait on their own; only trouble with the vault itself, and too little
+  memory, pause the whole cycle.
+* **An id that this computer gave up** is not marked as removed by a cycle (3.3), though its file may be merged: that a
+  later one is still on its way cannot be ruled out here, and the others would ignore it for ever.
+
 **When.** At every unlock (after the purge of F7 §13.2), after every local write (debounced:
 5 s without a further write, and at once when the vault locks), and while the vault is unlocked
 when the exchange folder changes (a file-system watch where available, otherwise a scan every
-30 s; a scan reads only names and attributes). A cycle never runs on a vault that is read-only
+30 s; a scan reads only names and attributes). A watch must not start cycles more often than that: whoever touches
+the files before every cycle makes each cost some 150 KB that are not freed. A cycle never runs on a vault that is read-only
 for this version (F7 §19 rule 2): such a device shows "sync paused: this vault uses a feature
 of a newer Hatchlock".
 
@@ -335,8 +365,9 @@ of a newer Hatchlock".
 interactive session. `hatch sync now` runs one cycle in a terminal.
 
 **Local temporary files** live in the owner-only folder `sync/tmp/` beside the configuration. The
-engine deletes everything in it at the start of every cycle and when the app starts (a crash
-leaves at most the files of one cycle, all of them copies of encrypted data).
+engine deletes its copies at the end of every cycle, and before it reads the next file whatever an earlier run
+left there (a crash leaves at most the files of one cycle, all of them copies of encrypted data). Doing so when the app
+starts is still missing.
 
 ### 3.5 Writing to the exchange folder
 

@@ -667,6 +667,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         keyringIds.clear();
         manifest = null;
         manifestRecord = null;
+        nothingNew = null;
         tombstoneRecords.clear();
         attachmentRecords.clear();
         attachmentHeaders.clear();
@@ -4849,6 +4850,91 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /**
+     * What a sync cycle has to know of this vault. A moment later it may be different.
+     *
+     * @param unlocked     which unlock this is: while it was locked, the vault file may have been replaced
+     * @param device       this device's id
+     * @param epoch        the current epoch, 16 hex digits
+     * @param devices      the ids in the registry, removed ones included
+     * @param exchange     the exchange folder
+     * @param publishes    this device's last snapshots in this epoch, the latest last. That one may never have reached the
+     *                     folder
+     * @param publishedAt  when it was made; null if the vault does not say
+     * @param unpublished  whether the vault may hold anything that the last snapshot lacks and the others want
+     */
+    record SyncView(long unlocked, String device, String epoch, Set<String> devices, Path exchange,
+                    List<app.hatchlock.sync.Sequences.Publish> publishes, String publishedAt, boolean unpublished) {
+
+        /** The latest of them; null if there is none. */
+        app.hatchlock.sync.Sequences.Publish last() {
+            return publishes.isEmpty() ? null : publishes.getLast();
+        }
+    }
+
+    /**
+     * @throws SyncSetupException    if this computer was removed on another device
+     * @throws IllegalStateException if the vault does not sync through a folder
+     */
+    synchronized SyncView syncView() {
+        requireUnlocked();
+        requireWritable();
+        FolderSetup setup = requireSyncing();
+        requireNotRemoved(setup);
+        LiveState live = liveState();
+        return new SyncView(unlockSerial, deviceId, live.epoch(), live.devices(),
+                Path.of(setup.folder()).resolve(setup.exchange()),
+                setup.epoch().equals(live.epoch()) ? setup.publishes() : List.of(),
+                deviceId.equals(live.publisher()) ? LocalMerge.publishedAt(state.json()) : null, isUnpublished());
+    }
+
+    /**
+     * The manifest record after a merge that took nothing over from the others but which snapshots were seen, in a vault
+     * whose content was published: no reason to publish again (concept folder-sync 3.4 step 4). Null if there is none.
+     */
+    private byte[] nothingNew;
+
+    /**
+     * Whether the vault differs from this device's last snapshot by more than that. The last snapshot is on record on this
+     * computer with the hash of its manifest record, which every commit changes: whatever wrote the vault since, also in
+     * an earlier session or by a version without sync, counts as unpublished. It is on record from the moment it was made:
+     * whether it reached the folder, only the folder tells.
+     */
+    private boolean isUnpublished() {
+        FolderSetup setup = identity.record().folder();
+        return setup.publishes().isEmpty() || !Arrays.equals(manifestRecord, nothingNew)
+                && !setup.publishes().getLast().ident().equals(java.util.HexFormat.of().formatHex(sha256(manifestRecord)));
+    }
+
+    /** The key of this vault's snapshots (sync-1, 14.1); the caller's to wipe. */
+    synchronized byte[] snapshotKey() {
+        requireUnlocked();
+        return SyncHashes.snapshotKey(recordKey.bytes());
+    }
+
+    /** Whether a snapshot may still be published: the vault is open, and neither this device's id nor the epoch changed. */
+    synchronized boolean isCurrent(SnapshotFile snapshot) {
+        return state() == State.UNLOCKED && snapshot.device().equals(deviceId)
+                && snapshot.epoch().equals(liveState().epoch());
+    }
+
+    /**
+     * A private local folder for the snapshots that a cycle reads, empty: what a killed run left in it is deleted. It is
+     * this vault's alone, whose lock this instance holds.
+     */
+    synchronized Path pullFolder() {
+        requireUnlocked();
+        String config = fileLock.syncConfig().getFileName().toString();
+        Path folder = temporaryFolder().resolve("pull-" + config.substring(0, config.length() - ".json".length()));
+        createPrivate(folder);
+        try (java.util.stream.Stream<Path> files = Files.list(folder)) {
+            files.forEach(SqliteVault::deleteQuietly);
+        } catch (java.io.IOException | java.io.UncheckedIOException e) {
+            throw new VaultStorageException("Cannot read the folder " + folder + ": " + e.getMessage(), e);
+        }
+        return folder;
+    }
+
+    /**
      * This device's snapshot, ready for {@link ExchangeFolder#publish}: a local file, the caller's to delete.
      *
      * @param device   the id it is published under
@@ -5055,6 +5141,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         requireWritable();
         requireNotRemoved(requireSyncing());
+        boolean unpublished = isUnpublished();
         SnapshotsOutcome.File[] files = new SnapshotsOutcome.File[pulled.size()];
         List<Arrived> arrived = new ArrayList<>();
         for (int i = 0; i < files.length; i++) {
@@ -5092,6 +5179,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         SnapshotsOutcome outcome = unreported.with(files, isRemovedHere(identity.record().folder()));
         unreported = null;
         newIdUnreported = false;
+        if (!unpublished && !outcome.news() && !outcome.newId()) {
+            nothingNew = manifestRecord;
+        }
         return outcome;
     }
 
@@ -5140,7 +5230,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
-    private static boolean isMerged(SnapshotsOutcome.Verdict verdict) {
+    static boolean isMerged(SnapshotsOutcome.Verdict verdict) {
         return verdict == SnapshotsOutcome.Verdict.MERGED || verdict == SnapshotsOutcome.Verdict.MERGED_IMPLAUSIBLE;
     }
 
@@ -5194,6 +5284,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
         });
         return outcome.with(files, false); // whether it is removed is told at the end
+    }
+
+    /** {@link #verdict} for a file whose tag is right: one that is not to be merged need not cost a merge of the vault. */
+    synchronized SnapshotsOutcome.Verdict headerVerdict(Envelope.Header header) {
+        requireUnlocked();
+        requireSyncing();
+        return verdict(header);
     }
 
     /** What the authenticated header alone says of a file (concept 3.7, 6.2); {@code MERGED}: it is to be merged. */
@@ -5695,7 +5792,20 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * there for the same purpose was removed.
      */
     private Path temporary(String purpose) {
+        Path folder = temporaryFolder();
+        String config = fileLock.syncConfig().getFileName().toString();
+        String prefix = "." + purpose + "-" + config.substring(0, config.length() - ".json".length()) + "-";
+        deleteLeftovers(folder, prefix);
+        return folder.resolve(prefix + UUID.randomUUID() + ".tmp");
+    }
+
+    private Path temporaryFolder() {
         Path folder = fileLock.syncConfig().getParent().resolve("tmp");
+        createPrivate(folder);
+        return folder;
+    }
+
+    private static void createPrivate(Path folder) {
         try {
             if (!Files.isDirectory(folder)) {
                 try {
@@ -5708,10 +5818,6 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         } catch (java.io.IOException e) {
             throw new VaultStorageException("Cannot create the folder " + folder + ": " + e.getMessage(), e);
         }
-        String config = fileLock.syncConfig().getFileName().toString();
-        String prefix = "." + purpose + "-" + config.substring(0, config.length() - ".json".length()) + "-";
-        deleteLeftovers(folder, prefix);
-        return folder.resolve(prefix + UUID.randomUUID() + ".tmp");
     }
 
     /**
