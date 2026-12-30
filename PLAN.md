@@ -38,18 +38,24 @@ before the change too, since it has no `::1`; the CI runs them.
 - **A lock comes first.** `mergeSnapshots` and `makeSnapshot` hold the vault's monitor (0.3 s with 2000 entries, longer with
   many devices' files), and a lock waits for the monitor. So a lock is announced before it waits (a volatile flag,
   `VaultService.announceLock`, also before the state is asked in `WebServer.lockIfIdle` and `lockIfJumped`): between two
-  files and before each commit the two methods look at it and end with `VAULT_STATE`; nothing is half written. The flag goes
+  files and before each commit the two methods look at it and end with `VAULT_STATE`; nothing is half written. The two places
+  in `mergeSnapshots` and `mergeOneByOne` that catch `RefusedException` pass `VAULT_STATE` on, so no file gets a verdict for it.
+  `announceLock` takes no monitor (`current` is volatile), `lockVault` announces before it takes one, `lockIfIdle` announces only
+  if idle, and *Lock* only after its wait. The flag goes
   with the lock, with the next unlock, or with the cycle that it ended; if no lock followed, a cycle runs 5 s later.
 - **The user's own *Lock* and *Quit*** first wait until the edits made so far are **published**, the running cycle included, at
   most 2 s, outside every monitor, so that the idle lock and the lock on wake get through meanwhile. No wait if nothing is
   unpublished, or the last cycle had a problem. The lock follows in a `finally`. The idle lock and the lock on wake never
-  wait; what did not get out goes out after the next unlock. An edit counts as waiting until a cycle ended without a
-  problem that began after it.
+  wait; what did not get out goes out after the next unlock. An edit counts as waiting until a cycle that began after it
+  published, or ended without a problem with nothing unpublished left in the vault.
 - **Close and switch.** The file lock is released only after the cycle ended. `SwitchableVault` locks the old vault and waits
   at most 1 s; if the cycle still hangs in a dead folder, its thread releases the file lock when it ends, and until then that
-  vault counts as in use (`VaultInUseException`). When the app ends, the process ends with the lock.
-- **Rename** first lets the cycle end and starts none, at most 5 s; else it is refused as `VaultInUseException` with nothing
-  changed and the schedule going on. The new instance gets a new schedule, on the failure path as well.
+  vault counts as in use (`VaultInUseException`). Who releases it is decided once, under the schedule's lock; a thread that never
+  started or has ended leaves it to the closer. When the app ends, the process ends with the lock.
+- **Rename** first, **before it takes any monitor**, lets the cycle end and starts none, at most 5 s, so a lock on wake gets
+  through meanwhile. Then it takes the monitor and goes on only if the vault is still the current one and its schedule stands still. Else it is
+  refused as `VaultInUseException` with nothing changed and the schedule going on. The new instance gets a new
+  schedule, on the failure path as well.
 - **Status** (`SyncStatus`): OFF, SYNCING, SYNCED, PAUSED; the problem and its detail; when a cycle last did everything;
   whether an edit waits. Read without waiting for the vault.
 - An unforeseen exception in a cycle is a status, never the end of the thread.
@@ -63,12 +69,12 @@ before the change too, since it has no `::1`; the CI runs them.
   `announceLock`: do nothing by default), `ApiHandler` (Lock and Quit), `WebServer`, their tests, DESIGN.md, folder-sync.md 3.4
 
 ## Slices
-Each command names new tests, which are red (they do not exist) before the slice. All with `mvn -B -q test -Dexec.skip=true -Dtest=…`
+Each command names new tests, which are red (they do not exist) before the slice. All with `mvn -B -q test -Dexec.skip=true -Dtest='…'` (in single quotes, because of the `$`)
 | # | Slice | Check command: `-Dtest=` | expected |
 |---|---|---|---|
 | 1 | When: unlock, edits, distances, 30 s, `more`, OFF, read-only, exceptions, status | `SyncScheduleTest$When` | exit 0 |
-| 2 | Lock during a merge and while the folder hangs; wait for a published edit | `SyncScheduleTest$Locking` | exit 0 |
-| 3 | Close, switch and rename while a cycle hangs, and without | `SyncScheduleTest$Switching` | exit 0 |
+| 2 | Lock during a merge of several files (it stops, no file gets a verdict) and while the folder hangs; wait for a published edit | `SyncScheduleTest$Locking` | exit 0 |
+| 3 | Close, switch and rename while a cycle hangs, and without; a lock on wake during a rename that waits | `SyncScheduleTest$Switching` | exit 0 |
 | 4 | Web: Lock and Quit call `syncBeforeLock` and lock also if it throws; idle and wake lock announce and never wait | `SyncLockWebTest` | exit 0 |
 | 5 | `sync/tmp` at the start; documents | `SyncScheduleTest$Leftovers` | exit 0 |
 
