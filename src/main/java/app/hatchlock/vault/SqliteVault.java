@@ -2379,6 +2379,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized Entry update(UUID id, EntryDraft draft, EntryDraft was) {
+        return VaultService.super.update(id, draft, was);
+    }
+
+    @Override
     public synchronized Entry rotate(UUID id, PasswordPolicy policy) {
         requireUnlocked();
         requireWritable();
@@ -2672,6 +2677,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 content.favorite(), content.expires(), reprompt, b.trashed(), b.rev(), b.created(), b.updated(),
                 b.ext(), b.crit());
         return commitEntry(new Change(), old, next);
+    }
+
+    @Override
+    public synchronized EntryDetails editEntry(UUID id, EntryContent content,
+                                               java.util.function.Predicate<EntryDetails> unchanged) {
+        return VaultService.super.editEntry(id, content, unchanged);
     }
 
     @Override

@@ -392,6 +392,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized Entry update(UUID id, EntryDraft draft, EntryDraft was) {
+        return current.update(id, draft, was);
+    }
+
+    @Override
     public synchronized Entry rotate(UUID id, PasswordPolicy policy) {
         return current.rotate(id, policy);
     }
@@ -434,6 +439,12 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     @Override
     public synchronized EntryDetails editEntry(UUID id, EntryContent content) {
         return current.editEntry(id, content);
+    }
+
+    @Override
+    public synchronized EntryDetails editEntry(UUID id, EntryContent content,
+                                               java.util.function.Predicate<EntryDetails> unchanged) {
+        return current.editEntry(id, content, unchanged);
     }
 
     @Override

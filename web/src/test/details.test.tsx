@@ -88,7 +88,9 @@ describe("editing an entry of format 7", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     const [call] = mock.callsTo("PUT", `/api/entries/${mock.server.dir.current.idOf("Locker 117")}/content`);
-    expect(JSON.parse(text(call!.body))).toEqual({
+    const { was, ...sent } = JSON.parse(text(call!.body));
+    expect(was).toMatchObject({ kind: "other", title: "Gym locker", favorite: false, reprompt: false });
+    expect(sent).toEqual({
       kind: "note",
       title: "Locker 117",
       username: "",
@@ -101,6 +103,33 @@ describe("editing an entry of format 7", () => {
     });
     expect(within(card.closest("li")!).getByText("Secure note")).toBeTruthy();
     expect(within(card).getByText("117")).toBeTruthy();
+  });
+});
+
+describe("an entry that was changed elsewhere", () => {
+  it("is not overwritten: the form keeps what was typed, and the next edit begins with the entry as it is now", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const { user, card } = await openEntry("Gym locker");
+    const id = vault.idOf("Gym locker");
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Gym locker" });
+    await user.type(within(dialog).getByLabelText(/^Notes/), "typed here");
+    vault.editContent(id, { ...vault.getDetails(id), notes: "from another tab" });
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("“Gym locker” was changed elsewhere");
+    expect(within(dialog).getByRole("button", { name: "Copy Notes" })).toBeTruthy();
+    expect((within(dialog).getByLabelText(/^Notes/) as HTMLTextAreaElement).value).toContain("typed here");
+    expect(vault.getDetails(id).notes).toBe("from another tab");
+
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const again = await screen.findByRole("dialog", { name: "Edit Gym locker" });
+    expect((within(again).getByLabelText(/^Notes/) as HTMLTextAreaElement).value).toBe("from another tab");
+    await user.type(within(again).getByLabelText(/^Notes/), ", and here");
+    await user.click(within(again).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(vault.getDetails(id).notes).toBe("from another tab, and here"));
   });
 });
 

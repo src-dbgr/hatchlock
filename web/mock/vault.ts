@@ -969,6 +969,15 @@ export class MockVault {
     return e;
   }
 
+  /** `was`: the values the edit began with; every one must still be the entry's. */
+  private requireUnchanged(e: StoredEntry, was: unknown, now: object): void {
+    if (was === undefined || was === null) return;
+    const current = now as Record<string, unknown>;
+    if (Object.entries(was).some(([key, value]) => JSON.stringify(current[key]) !== JSON.stringify(value))) {
+      throw new HttpError(409, `The entry "${e.site}" was changed elsewhere while it was edited. Nothing was saved.`, "ENTRY_CHANGED", { title: e.site });
+    }
+  }
+
   private touch(e: StoredEntry): void {
     e.rev++;
     e.updated = new Date().toISOString();
@@ -1101,6 +1110,7 @@ export class MockVault {
   editContent(id: string, body: unknown): EntryDetails {
     const e = this.writable(id);
     const b = (body ?? {}) as Record<string, unknown>;
+    this.requireUnchanged(e, b.was, this.details(e));
     const kind = b.kind;
     if (typeof kind !== "string") throw new HttpError(400, "The kind is required");
     if (e.kind === "login" && kind !== "login") throw new HttpError(400, "A login stays a login");
@@ -1543,6 +1553,7 @@ export class MockVault {
     this.requireUnlocked();
     this.requireWritable();
     const e = this.writable(id);
+    this.requireUnchanged(e, (body as { was?: unknown }).was, e);
     const f = fields(body);
     Object.assign(e, f, { urls: f.url === "" ? e.urls.slice(1) : [f.url, ...e.urls.slice(1)] });
     this.touch(e);

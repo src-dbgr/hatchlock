@@ -276,6 +276,7 @@ below are all the server sends (a test checks this list against the server and t
 | `CSV_UNKNOWN_FORMAT` | 400 |  | no header with a password and a name or URL column |
 | `CURRENT_VAULT` | 409 |  | the open vault cannot be deleted |
 | `DATE_INVALID` | 400 | `what`: `expiry` · `field` | an expiry or the value of a date field that is not a date (`YYYY-MM-DD`, `YYYY-MM`) |
+| `ENTRY_CHANGED` | 409 | `title` | an edit with `was`: the entry was changed elsewhere since; nothing was written |
 | `ENTRY_CHANGED_TOO_OFTEN` | 400 |  | the revision counter of the entry is exhausted |
 | `ENTRY_IN_TRASH` | 409 | `title` | an entry in the trash is not changed |
 | `ENTRY_IN_TRASH_ALREADY` | 409 |  | the entry is in the trash already |
@@ -1545,7 +1546,9 @@ above, (2)–(4) a re-entry with the master (and the key file, if the vault has 
 `401 WRONG_MASTER` if it is wrong.
 
 ### `PUT /api/entries/{id}` – edit fields
-Body: `{ "site", "url", "username", "notes" }` → `200 Entry`
+Body: `{ "site", "url", "username", "notes", "was" }` → `200 Entry`. `was` (optional): the four values the edit
+began with. If the entry has others by now (another tab, the browser extension, a merge), nothing is written:
+`409 ENTRY_CHANGED`. The frontend always sends it.
 
 ### `POST /api/entries/{id}/rotate` – new password
 Body: `{ "policy": Policy }` → `200 Entry`. The previous password (token or
@@ -1675,8 +1678,9 @@ says which) · `409 VAULT_READ_ONLY`. `POST /api/entries` and `POST /api/entries
 clients that send only site, URL, username and notes.
 
 #### `PUT /api/entries/{id}/content` – edit kind, title, websites, notes, tags, flags
-Body: `{ "kind", "title", "username", "urls", "notes", "tags", "favorite", "expires", "reprompt" }` →
-`200 EntryDetails`. Fields and passwords stay. The kind changes only among note, card, identity and
+Body: `{ "kind", "title", "username", "urls", "notes", "tags", "favorite", "expires", "reprompt", "was" }` →
+`200 EntryDetails`. `was` (optional): the same nine values as `EntryDetails` answered them when the edit began;
+if the entry has others by now, nothing is written: `409 ENTRY_CHANGED`. Fields and passwords stay. The kind changes only among note, card, identity and
 other; a login stays a login and is the only kind with a username. `reprompt`: absent or `null` keeps
 the flag, `true` sets it, `false` clears it. `400 RE_ENTRY_REQUIRED`: clearing the flag or changing the
 kind of an entry with `reprompt` while it is not open.

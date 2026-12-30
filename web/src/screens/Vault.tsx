@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, ApiError, isReadOnlyRefusal } from "../api/client";
+import { api, ApiError, isEntryChanged, isReadOnlyRefusal } from "../api/client";
 import type { ConflictMark, Entry } from "../api/types";
 import { LanguageSelect } from "../components/LanguageSelect";
 import { AppVersion } from "../components/AppVersion";
@@ -152,10 +152,11 @@ export function Vault() {
     const d = detailsOf(entry);
     if (d === null) return;
     try {
-      upsert(withDetails(entry, await api.editContent(entry.id, { ...contentOf(d), favorite: !d.favorite })));
+      upsert(withDetails(entry, await api.editContent(entry.id, { ...contentOf(d), favorite: !d.favorite }, d)));
     } catch (err) {
       handleError(err);
       if (isReadOnlyRefusal(err)) void refreshInfo();
+      if (isEntryChanged(err)) reloadEntries();
     }
   };
 
@@ -626,9 +627,9 @@ export function Vault() {
         ) : null}
         {dialog?.kind === "edit" ? (
           dialog.entry.details !== null ? (
-            <EditContentDialog entry={dialog.entry} onClose={closeDialog} onSaved={(d) => saved(t("vault.toast.saved"))(withDetails(dialog.entry, d))} />
+            <EditContentDialog entry={dialog.entry} onClose={closeDialog} onChangedElsewhere={reloadEntries} onSaved={(d) => saved(t("vault.toast.saved"))(withDetails(dialog.entry, d))} />
           ) : (
-            <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onSaved={saved(t("vault.toast.saved"))} />
+            <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onChangedElsewhere={reloadEntries} onSaved={saved(t("vault.toast.saved"))} />
           )
         ) : null}
         {dialog?.kind === "fields" ? <FieldsDialog entry={dialog.entry} firstTotp={!(entries ?? []).some((e) => e.details?.fields.some((f) => f.kind === "totp"))} onClose={closeDialog} onChanged={(d) => upsert(withDetails(dialog.entry, d))} /> : null}

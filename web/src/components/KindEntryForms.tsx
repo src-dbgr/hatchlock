@@ -103,7 +103,7 @@ export function dateProblem(label: string, typed: string): string | null {
  * Edits what an entry of format 7 holds besides its fields and password (PUT /api/entries/{id}/content):
  * kind (among note, card, identity and other), title, username (logins), websites and notes.
  */
-export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; onClose: () => void; onSaved: (d: EntryDetails) => void }) {
+export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere }: { entry: Entry; onClose: () => void; onSaved: (d: EntryDetails) => void; onChangedElsewhere: () => void }) {
   const { t } = useI18n();
   const d = detailsOf(entry);
   const isLogin = d.kind === "login";
@@ -154,12 +154,12 @@ export function EditContentDialog({ entry, onClose, onSaved }: { entry: Entry; o
         throw new ApiError(400, t("fields.edit.noteTooLong", { length: text.length, max: LIMITS.notes }));
       }
       next.notes = text;
-      await confirm(() => api.editContent(entry.id, next));
+      await confirm(() => api.editContent(entry.id, next, d));
       return api.removeField(entry.id, body.id);
     }
-    return confirm(() => api.editContent(entry.id, next));
+    return confirm(() => api.editContent(entry.id, next, d));
   };
-  const { busy, error, setError, refused, submit } = useSubmit(save, onSaved);
+  const { busy, error, setError, refused, submit } = useSubmit(save, onSaved, onChangedElsewhere);
   const dirty = JSON.stringify(form) !== JSON.stringify(initial) || secretNote !== (body !== null);
 
   const onSubmit = (e: FormEvent) => {

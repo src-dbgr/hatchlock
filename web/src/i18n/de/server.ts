@@ -157,6 +157,7 @@ export const server: Translation<typeof source> = {
   "server.ENTRY_TOO_LARGE.attachments": "Der Eintrag ist zu gross zum Speichern ({bytes} Bytes, höchstens {max}). Er hat zu viele Anhänge.",
   "server.ENTRY_TOO_LARGE.ext":
     "Der Eintrag ist zu gross zum Speichern ({bytes} Bytes, höchstens {max}). Den grössten Teil belegen Eigenschaften eines neueren Hatchlock.",
+  "server.ENTRY_CHANGED": "«{title}» wurde anderswo geändert, während Sie den Eintrag bearbeitet haben, zum Beispiel in einem anderen Tab. Schliessen Sie dieses Fenster und bearbeiten Sie den Eintrag nochmals.",
   "server.ENTRY_CHANGED_TOO_OFTEN": "Der Eintrag wurde zu oft geändert, um nochmals geändert zu werden.",
   "server.TEXT_LENGTH.title": "Der Titel muss {min} bis {max} Zeichen haben.",
   "server.TEXT_LENGTH.username": "Der Benutzername darf höchstens {max} Zeichen haben.",
