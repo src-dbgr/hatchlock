@@ -4940,10 +4940,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /**
      * What {@link #makeSnapshot} allocates to compare the copy with the manifest: every record is read once and none is
      * opened, and the hashes and maps of the rows are built twice (the commit's and the copy's). And to write the sync
-     * index, for which an entry without a vector is read once more.
+     * index, for which an entry without a vector is parsed once more. Measured without the optimising compiler, which
+     * allocates the most.
      */
     static long snapshotCost(long records, long bytes) {
-        return (4L << 20) + 8L * 1024 * records + 12 * bytes;
+        return (4L << 20) + 4L * 1024 * records + 26 * bytes;
     }
 
     /**
@@ -5738,7 +5739,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * verified; {@code bytes} is the length of the {@code records} of both.
      */
     static long mergeRecordCost(long records, long bytes) {
-        return (4L << 20) + 36L * 1024 * records + 60 * bytes;
+        return (4L << 20) + 42L * 1024 * records + 60 * bytes;
     }
 
     /** What writing the entries a merge changes or adds costs on top; {@code bytes} is the length of their JSON. */
