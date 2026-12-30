@@ -154,9 +154,13 @@ export function Vault() {
     try {
       upsert(withDetails(entry, await api.editContent(entry.id, { ...contentOf(d), favorite: !d.favorite }, d)));
     } catch (err) {
+      if (isEntryChanged(err)) {
+        notify(t("vault.toast.changedElsewhere", { title: entry.site }), "error");
+        reloadEntries();
+        return;
+      }
       handleError(err);
       if (isReadOnlyRefusal(err)) void refreshInfo();
-      if (isEntryChanged(err)) reloadEntries();
     }
   };
 

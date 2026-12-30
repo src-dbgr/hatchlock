@@ -446,9 +446,13 @@ final class ApiHandler implements HttpHandler {
                     reprompt);
         }
 
-        /** Whether an entry has exactly these values, as {@link EntryDetailsDto} answered them. */
+        /**
+         * Whether an entry has exactly these values, as {@link EntryDetailsDto} answered them. The username as the
+         * list has it: without white space around it, which only another program writes.
+         */
         boolean matches(EntryDetails d) {
-            return d.kind().equals(kind) && d.title().equals(title) && d.username().equals(username) && d.urls().equals(urls)
+            return d.kind().equals(kind) && d.title().equals(title) && d.username().strip().equals(username == null ? null
+                    : username.strip()) && d.urls().equals(urls)
                     && d.notes().equals(notes) && d.tags().equals(tags) && Boolean.valueOf(d.favorite()).equals(favorite)
                     && java.util.Objects.equals(d.expires(), expires) && Boolean.valueOf(d.reprompt()).equals(reprompt);
         }
@@ -459,6 +463,12 @@ final class ApiHandler implements HttpHandler {
                               List<String> tags, Boolean favorite, String expires, Boolean reprompt, ContentRequest was) {
         EntryContent toContent() {
             return new ContentRequest(kind, title, username, urls, notes, tags, favorite, expires, reprompt).toContent();
+        }
+
+        /** Whether the edit undoes nothing: the entry is as it was, or already as it is to be (a repeated request). */
+        boolean undoesNothing(EntryDetails now) {
+            return was.matches(now) || new ContentRequest(kind, title, username, urls, notes, tags,
+                    Boolean.TRUE.equals(favorite), expires, reprompt == null ? now.reprompt() : reprompt).matches(now);
         }
     }
 
@@ -2385,7 +2395,7 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         EditContentRequest request = Http.readJson(exchange, EditContentRequest.class);
         EntryDetails saved = request.was() == null ? vault.editEntry(id, request.toContent())
-                : vault.editEntry(id, request.toContent(), request.was()::matches);
+                : vault.editEntry(id, request.toContent(), request::undoesNothing);
         Http.sendJson(exchange, 200, EntryDetailsDto.of(saved));
     }
 

@@ -106,6 +106,7 @@ export const vault = {
   "vault.toast.created": "Entry created.",
   "vault.toast.tokenImported": "Token imported.",
   "vault.toast.passwordChanged": "Saved password changed. The old one is now Previous password 1.",
+  "vault.toast.changedElsewhere": "“{title}” was changed elsewhere, for example in another tab. The list has been loaded again.",
   "vault.toast.saved": "Entry saved.",
   "vault.toast.rotatedStored": "The entry now has a generated password. The saved one is now Previous password 1.",
   "vault.toast.rotated": "New password created. The old one is now Previous password 1.",

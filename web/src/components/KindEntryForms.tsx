@@ -142,11 +142,18 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
   const [secretNote, setSecretNote] = useState(body !== null);
   const marking = secretNote && body === null;
   const unmarking = !secretNote && body !== null;
+  // What the server has, as far as this form knows: also what a save wrote before it failed half way.
+  const known = useRef(d);
+  const write = async (step: () => Promise<EntryDetails>): Promise<EntryDetails> => (known.current = await confirm(step));
   const save = async (): Promise<EntryDetails> => {
     const next = content();
     if (marking) {
-      await confirm(() => api.addField(entry.id, { kind: "hidden", label: t("fields.builtIn.noteBody"), role: NOTE_BODY, value: null }, form.notes));
-      next.notes = "";
+      // the content first: it is refused if the entry was changed elsewhere, before anything is written
+      await write(() => api.editContent(entry.id, next, known.current));
+      const spec: FieldSpec = { kind: "hidden", label: t("fields.builtIn.noteBody"), role: NOTE_BODY, value: null };
+      const added = noteBody(known.current);
+      await write(() => (added === null ? api.addField(entry.id, spec, form.notes) : api.updateField(entry.id, added.id, spec, form.notes)));
+      return write(() => api.editContent(entry.id, { ...next, notes: "" }, known.current));
     }
     if (unmarking && body !== null) {
       const text = await confirm(() => api.fieldValue(entry.id, body.id));
@@ -154,10 +161,10 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
         throw new ApiError(400, t("fields.edit.noteTooLong", { length: text.length, max: LIMITS.notes }));
       }
       next.notes = text;
-      await confirm(() => api.editContent(entry.id, next, d));
-      return api.removeField(entry.id, body.id);
+      await write(() => api.editContent(entry.id, next, known.current));
+      return write(() => api.removeField(entry.id, body.id));
     }
-    return confirm(() => api.editContent(entry.id, next, d));
+    return write(() => api.editContent(entry.id, next, known.current));
   };
   const { busy, error, setError, refused, submit } = useSubmit(save, onSaved, onChangedElsewhere);
   const dirty = JSON.stringify(form) !== JSON.stringify(initial) || secretNote !== (body !== null);

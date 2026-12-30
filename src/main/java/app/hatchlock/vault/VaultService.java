@@ -468,7 +468,8 @@ public interface VaultService {
      * @throws app.hatchlock.message.RefusedException {@code ENTRY_CHANGED}; nothing was written
      */
     default Entry update(UUID id, EntryDraft draft, EntryDraft was) {
-        entries().stream().filter(entry -> entry.id().equals(id) && !entry.draft().equals(was)).findFirst()
+        entries().stream().filter(entry -> entry.id().equals(id) && !entry.draft().equals(was)
+                        && !entry.draft().equals(draft)).findFirst() // what is asked for already: a repeated request
                 .ifPresent(entry -> {
                     throw entryChanged(entry.draft().site());
                 });
@@ -623,7 +624,7 @@ public interface VaultService {
      * {@link #editEntry(UUID, EntryContent)}, unless what it replaces is not what the edit began with. Fields,
      * passwords and attachments may have changed: they stay as they are.
      *
-     * @param unchanged whether the entry as it is now is the one the edit began with
+     * @param unchanged whether the entry as it is now is the one the edit began with, or is already as it is to be
      * @throws app.hatchlock.message.RefusedException {@code ENTRY_CHANGED}; nothing was written
      */
     default EntryDetails editEntry(UUID id, EntryContent content, java.util.function.Predicate<EntryDetails> unchanged) {

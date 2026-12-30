@@ -204,13 +204,17 @@ class FieldsApiTest {
         assertEquals(3, now.get("rev").asLong(), "nothing was written");
         assertEquals(1, now.get("fields").size());
 
+        // the same request again, whose first answer was lost: nothing is undone
+        assertEquals(200, json("PUT", path, elsewhere + ",\"was\":" + began + "}}").statusCode());
+
         // the same for the four fields of a login
         String login = read(json("POST", "/api/entries", "{\"site\":\"a.example\",\"url\":\"\",\"username\":\"u\",\"notes\":\"\","
                 + "\"policy\":{\"length\":20,\"classes\":\"luds\"}}")).get("id").asText();
         String fields = "\"site\":\"a.example\",\"url\":\"\",\"username\":\"%s\",\"notes\":\"\"";
         String first = "{" + fields.formatted("v") + ",\"was\":{" + fields.formatted("u") + "}}";
         assertEquals(200, json("PUT", "/api/entries/" + login, first).statusCode());
-        HttpResponse<String> second = json("PUT", "/api/entries/" + login, first);
+        assertEquals(200, json("PUT", "/api/entries/" + login, first).statusCode(), "the same again");
+        HttpResponse<String> second = json("PUT", "/api/entries/" + login, first.replace("\"v\"", "\"w\""));
         assertEquals(409, second.statusCode());
         assertEquals("ENTRY_CHANGED", read(second).get("reason").asText());
     }
