@@ -52,6 +52,8 @@ final class SyncCycle {
     static final int OTHERS_OPENED = 256;
     /** How long this device's own file may stay unread before an edit is published all the same. */
     static final Duration OWN_UNREAD = Duration.ofMinutes(2);
+    /** This device's own file is checked in full at most this often, since anyone can touch it. */
+    static final Duration OWN_VERIFIED = Duration.ofMinutes(10);
     private static final long LARGEST_FILE = Envelope.MAX_PAYLOAD + Envelope.MAX_HEADER + Envelope.TAG;
     /** What a cycle that finds nothing new allocates at most, far from exactly. */
     private static final long IDLE_COST = 4L << 20;
@@ -84,7 +86,9 @@ final class SyncCycle {
         /** This device's snapshot cannot be made or written into the folder. */
         CANNOT_PUBLISH,
         /** A file on this computer cannot be read or written. */
-        LOCAL_FILES
+        LOCAL_FILES,
+        /** An error that no rule foresees. */
+        UNEXPECTED
     }
 
     /**
@@ -189,8 +193,17 @@ final class SyncCycle {
     private long wrongTagBytes;
     private int othersOpened;
     private Instant ownUnreadSince;
+    /** Whether the own file was not looked at since this device wrote it: then its header is enough. */
+    private boolean ownWritten;
+    /** Whether the own file changed and only its header was read since. */
+    private boolean ownUnverified;
+    private Instant ownVerifiedAt;
+    /** Since files could not be taken in: all of a cycle together may have been too much for the disk. */
+    private boolean oneAtATime;
     private long cycleBytes = CYCLE_BYTES;
     private long maxWrongTagBytes = WRONG_TAG_BYTES;
+    private java.util.function.Consumer<List<Pulled>> beforeMerge = files -> {
+    };
     private Runnable beforePublish = () -> {
     };
 
@@ -203,6 +216,11 @@ final class SyncCycle {
     void budgetsForTest(long cycle, long wrongTags) {
         cycleBytes = cycle;
         maxWrongTagBytes = wrongTags;
+    }
+
+    /** Test hook: gets the files that are about to be merged. */
+    void beforeMergeForTest(java.util.function.Consumer<List<Pulled>> hook) {
+        beforeMerge = hook;
     }
 
     /** Test hook: runs between making the snapshot and putting it into the folder. */
@@ -295,6 +313,13 @@ final class SyncCycle {
         }
         try {
             return run(folder, view, progress, now);
+        } catch (RefusedException | VaultReadOnlyException e) { // locked meanwhile
+            throw e;
+        } catch (RuntimeException e) { // every attempt costs memory
+            cycles.failed(now);
+            lastProblem = Problem.UNEXPECTED;
+            lastDetail = e.toString();
+            throw e;
         } finally {
             try {
                 folder.close();
@@ -316,9 +341,9 @@ final class SyncCycle {
                 } catch (IOException | VaultStorageException e) { // a full disk above all
                     leaveOthers(folder, view, progress, pulled, e, now);
                 }
+                settleByHeader(pulled, progress, now);
                 Own own = own(view, progress.scan);
-                boolean ownPulled = pulled.stream().anyMatch(file -> file.name().equals(ExchangeFolder.nameOf(device)));
-                boolean held = !ownPulled && isHeld(own, now);
+                boolean held = isHeld(own, now);
                 // an unpublished vault is merged alone too: its own vectors, slots and settings must be up to date first
                 if (!pulled.isEmpty() || view.unpublished() && mayPublish && !split && !held) {
                     SnapshotsOutcome outcome = pulled.isEmpty() ? mergeAlone() : mergeOthers(folder, view, progress, pulled, now);
@@ -336,7 +361,12 @@ final class SyncCycle {
                         progress.more = true;
                         return progress.report(null, null);
                     }
-                    settle(outcome, pulled, progress, now);
+                    for (int i = 0; i < pulled.size(); i++) {
+                        settle(pulled.get(i), outcome.files().get(i).verdict(), outcome.files().get(i).reason(), progress, now);
+                    }
+                }
+                if (progress.problem == null && progress.bytesRead > 0) {
+                    pulling.reset();
                 }
             } finally {
                 pulled.forEach(file -> delete(file.payload()));
@@ -355,6 +385,7 @@ final class SyncCycle {
         }
         pulled.clear();
         pulling.failed(now);
+        oneAtATime = true;
         pullDetail = e.getMessage();
         try {
             claimOwn(folder, view, progress.scan, now);
@@ -400,20 +431,21 @@ final class SyncCycle {
             throw new Stop(Problem.NO_FOLDER, e);
         }
         progress.scan = scan;
+        String own = ExchangeFolder.nameOf(view.device());
+        Set<String> canonical = new HashSet<>(Set.of(own));
+        view.devices().forEach(id -> canonical.add(ExchangeFolder.nameOf(id)));
         if (listed) {
-            crowdedAt = scan.more() || scan.excess() > 0 || scan.unusable() > ExchangeFolder.MAX_FILES ? now : null;
             Set<String> present = new HashSet<>();
+            present.addAll(canonical); // a file that fails must not start anew by going away for a moment
             scan.files().forEach(file -> present.add(file.name()));
             names.keySet().retainAll(present);
+            crowdedAt = scan.more() || scan.excess() > 0 || scan.unusable() > ExchangeFolder.MAX_FILES ? now : null;
         }
         if (hourSince == null || now.isBefore(hourSince) || !now.isBefore(hourSince.plus(HOUR))) {
             hourSince = now;
             wrongTagBytes = 0;
             othersOpened = 0;
         }
-        String own = ExchangeFolder.nameOf(view.device());
-        Set<String> canonical = new HashSet<>(Set.of(own));
-        view.devices().forEach(id -> canonical.add(ExchangeFolder.nameOf(id)));
         if (pulling.waits(now)) {
             progress.problem = Problem.LOCAL_FILES;
             progress.detail = pullDetail;
@@ -426,7 +458,10 @@ final class SyncCycle {
         try {
             for (ExchangeFolder.Entry file : scan.files()) {
                 Name name = names.computeIfAbsent(file.name(), n -> new Name());
-                boolean replaced = file.name().equals(own) && !file.equals(name.file); // nothing is published before it is judged
+                boolean isOwn = file.name().equals(own);
+                boolean mayVerify = ownVerifiedAt == null || now.isBefore(ownVerifiedAt)
+                        || !now.isBefore(ownVerifiedAt.plus(OWN_VERIFIED));
+                boolean replaced = isOwn && (!file.equals(name.file) || ownUnverified && mayVerify); // judged as it is now, or nothing is published
                 if (name.waits(file, now) && !replaced) {
                     continue;
                 }
@@ -441,6 +476,11 @@ final class SyncCycle {
                     progress.more = true;
                     continue;
                 }
+                if (oneAtATime && !pulled.isEmpty()) {
+                    progress.more = true;
+                    continue;
+                }
+                boolean inFull = isOwn && replaced && !ownWritten && mayVerify; // its header may be right and the rest not
                 if (local == null) {
                     local = vault.pullFolder();
                     key = vault.snapshotKey();
@@ -449,7 +489,7 @@ final class SyncCycle {
                 Pulled one = folder.read(file.name(), view.epoch(), key, local, h -> {
                     header[0] = Key.of(h);
                     Backoff retry = waiting.get(header[0]);
-                    return verdicts.containsKey(header[0]) || taken.contains(header[0]) || retry != null && retry.waits(now);
+                    return verdicts.containsKey(header[0]) && !inFull || taken.contains(header[0]) || retry != null && retry.waits(now);
                 });
                 progress.bytesRead += one.bytesRead();
                 othersOpened += canonical.contains(file.name()) ? 0 : 1;
@@ -458,6 +498,11 @@ final class SyncCycle {
                 name.status = one.status();
                 name.settled = null;
                 name.claimed = null;
+                if (isOwn) {
+                    ownUnverified = one.status() == ExchangeFolder.Status.KNOWN && !ownWritten && (replaced || ownUnverified);
+                    ownWritten = false;
+                    ownVerifiedAt = inFull ? now : ownVerifiedAt;
+                }
                 switch (one.status()) {
                     case VERIFIED -> {
                         pulled.add(one);
@@ -473,12 +518,11 @@ final class SyncCycle {
                             }
                         } // else the same snapshot under another name, or one that waits: looked at again next time
                     }
-                    case GONE -> names.remove(file.name());
+                    case GONE -> {
+                    }
                     default -> {
                         name.failures.failed(now);
-                        if (one.sha256() != null) {
-                            wrongTagBytes += one.bytesRead();
-                        }
+                        wrongTagBytes += one.bytesRead(); // whatever was wrong: it was read for nothing
                         report(progress, one, null, one.status(), one.reason());
                     }
                 }
@@ -491,8 +535,9 @@ final class SyncCycle {
     }
 
     private boolean isBehind(Key known) {
-        return verdicts.keySet().stream().anyMatch(key -> key.device().equals(known.device())
-                && key.sequence() > known.sequence());
+        return verdicts.entrySet().stream().anyMatch(one -> one.getKey().device().equals(known.device())
+                && one.getKey().sequence() > known.sequence()
+                && one.getValue() != Verdict.MERGED_IMPLAUSIBLE && one.getValue() != Verdict.OWN_IMPLAUSIBLE);
     }
 
     /** Looks at the header of this device's own file, which needs no room on this computer. */
@@ -538,6 +583,7 @@ final class SyncCycle {
     private SnapshotsOutcome mergeOthers(ExchangeFolder folder, SyncView view, Progress progress, List<Pulled> pulled,
                                          Instant now) throws Stop {
         try {
+            beforeMerge.accept(pulled);
             return merge(pulled);
         } catch (VaultStorageException e) { // some of them may be merged by now: the next cycle finds out
             leaveOthers(folder, view, progress, pulled, e, now);
@@ -569,32 +615,44 @@ final class SyncCycle {
         }
     }
 
-    private void settle(SnapshotsOutcome outcome, List<Pulled> pulled, Progress progress, Instant now) {
-        for (int i = 0; i < pulled.size(); i++) {
-            Pulled file = pulled.get(i);
-            Verdict verdict = outcome.files().get(i).verdict();
-            Key key = Key.of(file.header());
-            Name name = names.get(file.name());
-            switch (verdict) {
-                case CONTRADICTS, NO_ROOM, NO_MEMORY -> {
-                    // it depends on the vault and on the other files; every attempt costs memory that is not freed
-                    waiting.computeIfAbsent(key, k -> new Backoff()).failed(now);
-                    name.failures.failed(now);
-                }
-                case OTHER_EPOCH -> name.failures.failed(now);
-                default -> {
-                    waiting.remove(key);
-                    verdicts.put(key, verdict);
-                    name.settled = key;
-                    name.failures.reset();
-                }
+    /**
+     * Files that are not to be merged by their header, whose tag is right, go no further: old snapshots are many and
+     * easily put back, and even a merge without a file goes through the whole vault.
+     */
+    private void settleByHeader(List<Pulled> pulled, Progress progress, Instant now) {
+        pulled.removeIf(file -> {
+            Verdict verdict = vault.headerVerdict(file.header());
+            if (SqliteVault.isMerged(verdict)) {
+                return false;
             }
-            split |= verdict == Verdict.OWN_SPLIT;
-            switch (verdict) {
-                case MERGED, KNOWN, OWN, OTHER_EPOCH, REMOVED_DEVICE -> {
-                }
-                default -> report(progress, file, key, verdict, outcome.files().get(i).reason());
+            settle(file, verdict, null, progress, now);
+            delete(file.payload());
+            return true;
+        });
+    }
+
+    private void settle(Pulled file, Verdict verdict, String reason, Progress progress, Instant now) {
+        Key key = Key.of(file.header());
+        Name name = names.get(file.name());
+        switch (verdict) {
+            case CONTRADICTS, NO_ROOM, NO_MEMORY -> {
+                // it depends on the vault and on the other files; every attempt costs memory that is not freed
+                waiting.computeIfAbsent(key, k -> new Backoff()).failed(now);
+                name.failures.failed(now);
             }
+            case OTHER_EPOCH -> name.failures.failed(now);
+            default -> {
+                waiting.remove(key);
+                verdicts.put(key, verdict);
+                name.settled = key;
+                name.failures.reset();
+            }
+        }
+        split |= verdict == Verdict.OWN_SPLIT;
+        switch (verdict) {
+            case MERGED, KNOWN, OWN, OTHER_EPOCH, REMOVED_DEVICE -> {
+            }
+            default -> report(progress, file, key, verdict, reason);
         }
     }
 
@@ -618,6 +676,9 @@ final class SyncCycle {
         }
         if (!mayPublish) {
             return progress.report(publishProblem, publishDetail);
+        }
+        if (repair && !needed) {
+            repairs.failed(now); // before the attempt: one that fails is made up for as an unconfirmed one
         }
         try {
             // An earlier id of this computer is not marked as removed here, though its file may be merged: the others
@@ -649,9 +710,8 @@ final class SyncCycle {
         progress.published = true;
         unconfirmed = false;
         publishing.reset();
-        if (repair && !needed) {
-            repairs.failed(now);
-        }
+        ownWritten = true;
+        ownUnverified = false;
         Publish last = view().last();
         verdicts.put(new Key(device, epoch, last.seq(), last.ident()), Verdict.OWN);
         return progress.report(progress.problem, progress.detail);

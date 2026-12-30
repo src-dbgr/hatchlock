@@ -5230,7 +5230,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
-    private static boolean isMerged(SnapshotsOutcome.Verdict verdict) {
+    static boolean isMerged(SnapshotsOutcome.Verdict verdict) {
         return verdict == SnapshotsOutcome.Verdict.MERGED || verdict == SnapshotsOutcome.Verdict.MERGED_IMPLAUSIBLE;
     }
 
@@ -5284,6 +5284,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
         });
         return outcome.with(files, false); // whether it is removed is told at the end
+    }
+
+    /** {@link #verdict} for a file whose tag is right: one that is not to be merged need not cost a merge of the vault. */
+    synchronized SnapshotsOutcome.Verdict headerVerdict(Envelope.Header header) {
+        requireUnlocked();
+        requireSyncing();
+        return verdict(header);
     }
 
     /** What the authenticated header alone says of a file (concept 3.7, 6.2); {@code MERGED}: it is to be merged. */

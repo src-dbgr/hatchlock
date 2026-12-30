@@ -327,8 +327,54 @@ class SyncCycleTest {
             ok(pcs.run());
             Files.move(devices.exchange().resolve("0 junk.hlsync"), devices.exchange().resolve("1 junk.hlsync"));
             Files.copy(own(pc), devices.exchange().resolve("2 copy.hlsync"));
-            assertEquals(1, ok(macs.run()).merged().files().size());
+            Report report = ok(macs.run());
+            assertEquals(1, report.merged().files().size());
             assertEquals("[by pc]", notes(mac, "b.example"));
+            junk[junk.length - 1] ^= 1;
+            Files.write(devices.exchange().resolve("3 junk.hlsync"), junk);
+            assertEquals(List.of(), ok(macs.run()).refused(), "not read: the hour's budget is used up");
+            macs.budgetsForTest(Long.MAX_VALUE, Files.size(own(pc)) * 3 / 2);
+            assertEquals(List.of(Status.DAMAGED), why(ok(macs.run())), "it was the budget");
+        }
+
+        /** The service has every version of every file, all with a right tag. */
+        @Test
+        void oldSnapshotsPutBackCostNoMerge() throws Exception {
+            List<byte[]> old = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                old.add(Files.readAllBytes(own(pc)));
+                edit(pc, "b.example", "edit " + i);
+                ok(pcs.run());
+            }
+            ok(macs.run());
+            ok(macs.run());
+            macs = cycle(mac);
+            for (byte[] one : old) {
+                Files.write(own(pc), one);
+                Report report = ok(macs.run());
+                assertEquals(List.of(Verdict.OLDER), why(report));
+                assertNull(report.merged(), "it would go through the whole vault");
+            }
+        }
+
+        @Test
+        void aFileThatCannotBeReadHereWaitsAloneAndNotEverLonger() throws Exception {
+            for (int i = 0; i < 4; i++) {
+                edit(pc, "b.example", "by pc " + i);
+                ok(pcs.run());
+                edit(mac, "a.example", "by mac " + i);
+                macs.beforeMergeForTest(files -> files.forEach(file -> file.payload().toFile().delete()));
+                Report report = macs.run();
+                assertEquals(Problem.LOCAL_FILES, report.problem());
+                assertTrue(report.published(), "this device's edit goes out all the same");
+                macs.beforeMergeForTest(files -> {
+                });
+                later = later.plusSeconds(61);
+                ok(macs.run());
+                assertEquals("[by pc " + i + "]", notes(mac, "b.example"));
+                ok(pcs.run());
+                assertEquals("[by mac " + i + "]", notes(pc, "a.example"));
+            }
         }
 
         @Test
@@ -456,6 +502,76 @@ class SyncCycleTest {
             assertTrue(ok(macs.run()).published(), "an edit does not wait");
         }
 
+        /** A failed repair must not be made up for as if it were an edit, again and again. */
+        @Test
+        void whoeverPutsAFolderInTheWayGetsNoMorePublishes() throws Exception {
+            int published = 0;
+            for (int i = 0; i < 100; i++) {
+                Files.deleteIfExists(own(mac));
+                Files.createDirectory(own(mac));
+                macs.run();
+                Files.deleteIfExists(own(mac));
+                later = later.plusSeconds(61);
+                published += macs.run().published() ? 1 : 0;
+            }
+            assertTrue(published > 0 && published < 10, published + " publishes in less than two hours");
+        }
+
+        @Test
+        void aDamagedOwnFileWithItsHeaderIsReplaced() throws Exception {
+            ok(macs.run());
+            byte[] good = Files.readAllBytes(own(mac));
+            byte[] bad = good.clone();
+            bad[bad.length - 1] ^= 1;
+            Files.write(own(mac), bad);
+            Files.setLastModifiedTime(own(mac), FileTime.fromMillis(1_000_000L));
+            Report report = ok(macs.run());
+            assertEquals(List.of(Status.DAMAGED), why(report));
+            assertTrue(report.published());
+            Files.write(own(mac), Files.readAllBytes(own(mac)));
+            Files.setLastModifiedTime(own(mac), FileTime.fromMillis(2_000_000L));
+            assertFalse(ok(macs.run()).published());
+        }
+
+        /** The pc has edits of a clone under the mac's id: found out by a merge in the middle of a cycle. */
+        @Test
+        void aNewIdInACycleReadsTheFolderAgainAndPublishes() throws Exception {
+            Path twin = twin();
+            try (SqliteVault clone = SyncedDevices.open(twin)) {
+                edit(clone, "b.example", "by the clone");
+                ok(cycle(clone).run());
+            }
+            ok(pcs.run());
+            String before = device(mac);
+            edit(mac, "a.example", "by mac");
+            Report report = ok(macs.run());
+            assertNotEquals(before, device(mac));
+            assertTrue(report.merged().newId());
+            assertTrue(report.published());
+            assertEquals("[by the clone]", notes(mac, "b.example"));
+            ok(pcs.run());
+            assertEquals("[by mac]", notes(pc, "a.example"));
+            assertFalse(ok(macs.run()).published());
+        }
+
+        @Test
+        void whatWasMadeGoesOutThoughTheOwnFileIsNotDownloaded() throws Exception {
+            edit(mac, "a.example", "by mac");
+            macs.beforePublishForTest(mac::lockVault);
+            assertThrows(app.hatchlock.message.RefusedException.class, macs::run);
+            macs.beforePublishForTest(() -> {
+            });
+            mac.unlockVault(SyncedDevices.master());
+            Files.move(own(mac), devices.exchange().resolve("." + own(mac).getFileName() + ".icloud"));
+            for (int i = 0; i < 100; i++) {
+                Files.writeString(devices.exchange().resolve("junk " + i), "x"); // no listing next time
+            }
+            assertEquals(Problem.OWN_FILE_UNREAD, macs.run().problem());
+            assertEquals(Problem.OWN_FILE_UNREAD, macs.run().problem());
+            later = later.plusSeconds(121);
+            assertTrue(ok(macs.run()).published());
+        }
+
         @Test
         void anOldOwnFileIsReplaced() throws Exception {
             byte[] old = Files.readAllBytes(own(mac));
@@ -519,18 +635,7 @@ class SyncCycleTest {
 
         @Test
         void anotherComputerUnderTheSameIdStopsPublishing() throws Exception {
-            // a clone of the mac: its vault and its local files on another computer
-            mac.close();
-            Path twin = Files.createDirectories(dir.resolve("twin")).resolve("vault.db");
-            Files.copy(devices.file("mac"), twin);
-            Path from = configOf(devices.file("mac"));
-            Path to = configOf(twin);
-            for (String suffix : List.of(".json", ".hw")) {
-                Files.copy(from.resolveSibling(from.getFileName().toString().replace(".json", suffix)),
-                        to.resolveSibling(to.getFileName().toString().replace(".json", suffix)));
-            }
-            mac = SyncedDevices.open(devices.file("mac"));
-            macs = cycle(mac);
+            Path twin = twin();
             edit(mac, "a.example", "by mac");
             ok(macs.run());
             byte[] published = Files.readAllBytes(own(mac));
@@ -570,6 +675,7 @@ class SyncCycleTest {
             Report report = macs.run();
             assertEquals(Problem.LOCAL_FILES, report.problem());
             assertFalse(report.published());
+            assertFalse(macs.run().published(), "also while pulling waits");
             later = later.plusMinutes(30);
             assertFalse(macs.run().published(), "however long");
             Files.delete(folder);
@@ -616,6 +722,22 @@ class SyncCycleTest {
             assertEquals(generation, mac.generationForTest(), "nor is the vault merged for nothing");
             later = later.plusSeconds(121);
             assertTrue(ok(macs.run()).published());
+        }
+
+        private Path twin() throws Exception {
+            // a clone of the mac: its vault and its local files on another computer
+            mac.close();
+            Path twin = Files.createDirectories(dir.resolve("twin")).resolve("vault.db");
+            Files.copy(devices.file("mac"), twin);
+            Path from = configOf(devices.file("mac"));
+            Path to = configOf(twin);
+            for (String suffix : List.of(".json", ".hw")) {
+                Files.copy(from.resolveSibling(from.getFileName().toString().replace(".json", suffix)),
+                        to.resolveSibling(to.getFileName().toString().replace(".json", suffix)));
+            }
+            mac = SyncedDevices.open(devices.file("mac"));
+            macs = cycle(mac);
+            return twin;
         }
 
         private static Path configOf(Path vault) throws Exception {
@@ -671,6 +793,27 @@ class SyncCycleTest {
             assertEquals(Problem.NO_MEMORY, macs.run().problem(), "it waits");
             later = later.plusSeconds(61);
             assertTrue(ok(macs.run()).published());
+        }
+
+        @Test
+        void tooLittleMemoryAtAnyMomentLosesNothing() throws Exception {
+            int stopped = 0;
+            for (int enough = 1; enough <= 12; enough++) {
+                edit(mac, "a.example", "by mac " + enough);
+                edit(pc, "b.example", "by pc " + enough);
+                ok(pcs.run());
+                int[] left = {enough};
+                HeapCheck.setForTest(() -> left[0]-- > 0 ? 0 : 1L << 40, () -> 1L << 40);
+                Problem problem = macs.run().problem();
+                stopped += problem == Problem.NO_MEMORY ? 1 : 0;
+                HeapCheck.resetForTest();
+                later = later.plusMinutes(61);
+                ok(macs.run());
+                ok(pcs.run());
+                assertEquals("[by mac " + enough + "]", notes(pc, "a.example"));
+                assertEquals("[by pc " + enough + "]", notes(mac, "b.example"));
+            }
+            assertTrue(stopped > 2, "in the merge and in the snapshot too: " + stopped);
         }
 
         /** Someone gives every file a new name before each cycle. */

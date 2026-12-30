@@ -188,10 +188,18 @@ public final class ExchangeFolder implements Closeable {
                 files.add(new Entry(name, stamp.size(), stamp.seconds(), stamp.nanos()));
             }
         }
-        if (own != null && placeholders.contains(own + SUFFIX)) { // under its own name or an .icloud one
-            first = first == Presence.ABSENT ? Presence.NOT_DOWNLOADED : first;
+        if (first == Presence.ABSENT && (placeholders.contains(own + SUFFIX) || exists("." + own + SUFFIX + PLACEHOLDER))) {
+            first = Presence.NOT_DOWNLOADED; // looked up as well: a listing may be left out or end before it
         }
         return new Scan(List.copyOf(files), excess, more, List.copyOf(placeholders), unusable, first);
+    }
+
+    private boolean exists(String name) throws IOException {
+        try {
+            return access.stat(name) != null;
+        } catch (Failure e) {
+            return false;
+        }
     }
 
     /**
