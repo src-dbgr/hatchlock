@@ -410,7 +410,7 @@ and `v` as bytes) gives the value (absent if that input lacks the key) and its `
 none). No clock is compared; `at` is shown only.
 
 A sync-aware writer that changes such a setting writes `lww.<key> = {"n": the live vault's n + 1 (or 1),
-"dev": this device, "v": V(new value), "at": now}`.
+"dev": this device, "v": V(new value), "at": now}`, after it applied 13.2 (without 9.4) and 9.3 to the live state.
 
 ### 9.3 Materialisation of settings
 
@@ -769,7 +769,7 @@ The merge of a conflict copy of a live vault is section 5 with two inputs, the l
    slots; with one, it is kept, but with an empty
    `devices` if its `vault` is not the live vault's (its devices sync another vault), and its
    settings are brought up to date as 5.1 does it only for the live vault: if its epoch is not the last of `epoch.chain`,
-   13.2 is applied to it, then 9.3 with `D` (below) as the device and the live vault's `merge`. In both cases its `vault` is replaced by the live vault's and its `pub`
+   13.2 is applied to it (without 9.4), then 9.3 with `D` (below) as the device and the live vault's `merge`. In both cases its `vault` is replaced by the live vault's and its `pub`
    by `{"dev": D, "epoch": <its epoch>, "seq": 0, "seen": {}}`.
 3. **The copy as a peer:** device `D` = the first 4 bytes, as hex, of SHA-256 of the ASCII bytes
    `seed-perm-pw-mgr/v1/sync/manual-copy\0` followed by the copy's `ident` (64 hex digits of the SHA-256

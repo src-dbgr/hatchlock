@@ -1725,7 +1725,8 @@ refusal rather than a lost edit or an applied change):
 * *Decided (2026-12-15):* settings that no input recorded in `sync.lww` merge by the value-hash
   tie of docs/sync-1.md 9.2, the same on every device, rather than "the live vault's stays". That
   is a setting last changed before the vault's first merge, until it is changed again: which side changed it
-  plays no part, so a merge can undo a change made in the live vault. With a record, the side with more changes wins,
+  plays no part, so a merge can undo a change made in the live vault. Another such case: older
+  versions, which record nothing, changed it there and back in the vault and once in the copy. With a record, the side with more changes wins,
   and between equal numbers the device id decides, not the time. The outcome of a merge names every setting of
   the live vault that changed (card number hints, browser access), so the user can check it.
 * *Decided (2026-12-15):* *Keep this version* (9.2) keeps the attachments of both versions on the

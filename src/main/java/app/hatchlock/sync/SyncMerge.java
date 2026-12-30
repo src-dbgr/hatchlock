@@ -116,7 +116,6 @@ public final class SyncMerge {
         return live.withRecords(entries, tombstones, newState);
     }
 
-    /** The keys merged as last writer wins: the two of format 7 and unknown keys declared {@code lww}. */
     /** Counts to {@code device} every setting that a writer changed without recording it in {@code lww} (section 9.3). */
     static void countSettings(Obj state, TreeMap<String, Obj> lww, Map<String, String> merge, String device, String now) {
         for (String key : lwwKeys(merge)) {
@@ -129,6 +128,7 @@ public final class SyncMerge {
         }
     }
 
+    /** The keys merged as last writer wins: the two of format 7 and unknown keys declared {@code lww}. */
     static List<String> lwwKeys(Map<String, String> merge) {
         List<String> keys = new ArrayList<>(LWW_KEYS);
         merge.forEach((k, cls) -> {
