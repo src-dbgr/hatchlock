@@ -144,15 +144,24 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
   const unmarking = !secretNote && body !== null;
   // What the server has, as far as this form knows: also what a save wrote before it failed half way.
   const known = useRef(d);
+  const began = useRef(d);
+  /** The field that a save of this form added for the secret text, if it failed after that. */
+  const added = useRef<string | null>(null);
   const write = async (step: () => Promise<EntryDetails>): Promise<EntryDetails> => (known.current = await confirm(step));
   const save = async (): Promise<EntryDetails> => {
     const next = content();
     if (marking) {
-      // the content first: it is refused if the entry was changed elsewhere, before anything is written
+      // A secret text that is not this form's was written elsewhere: it must not be replaced. Then the content first:
+      // it is refused if the entry was changed elsewhere, before anything is written.
+      const other = noteBody(await api.entryDetails(entry.id));
+      if (other !== null && other.id !== added.current) {
+        throw new ApiError(409, t("server.ENTRY_CHANGED", { title: entry.site }), "ENTRY_CHANGED", { title: entry.site });
+      }
       await write(() => api.editContent(entry.id, next, known.current));
       const spec: FieldSpec = { kind: "hidden", label: t("fields.builtIn.noteBody"), role: NOTE_BODY, value: null };
-      const added = noteBody(known.current);
-      await write(() => (added === null ? api.addField(entry.id, spec, form.notes) : api.updateField(entry.id, added.id, spec, form.notes)));
+      const mine = added.current;
+      const saved = await write(() => (mine === null ? api.addField(entry.id, spec, form.notes) : api.updateField(entry.id, mine, spec, form.notes)));
+      added.current = noteBody(saved)?.id ?? null;
       return write(() => api.editContent(entry.id, { ...next, notes: "" }, known.current));
     }
     if (unmarking && body !== null) {
@@ -164,7 +173,16 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
       await write(() => api.editContent(entry.id, next, known.current));
       return write(() => api.removeField(entry.id, body.id));
     }
-    return write(() => api.editContent(entry.id, next, known.current));
+    const saved = await write(() => api.editContent(entry.id, next, known.current));
+    const left = added.current; // marked secret, saved half way, and unmarked again
+    if (left === null) return saved;
+    const removed = await write(() => api.removeField(entry.id, left));
+    added.current = null;
+    return removed;
+  };
+  const close = () => {
+    if (known.current !== began.current) onChangedElsewhere(); // a save wrote something before it failed: the list is out of date
+    onClose();
   };
   const { busy, error, setError, refused, submit } = useSubmit(save, onSaved, onChangedElsewhere);
   const dirty = JSON.stringify(form) !== JSON.stringify(initial) || secretNote !== (body !== null);
@@ -190,7 +208,7 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
     ].filter((c) => c.value() !== "");
 
   return (
-    <Dialog title={t("fields.edit.title", { site: entry.site })} onClose={onClose} busy={busy} dirty={dirty} description={isLogin ? t("fields.edit.descriptionLogin") : t("fields.edit.description")}>
+    <Dialog title={t("fields.edit.title", { site: entry.site })} onClose={close} busy={busy} dirty={dirty} description={isLogin ? t("fields.edit.descriptionLogin") : t("fields.edit.description")}>
       <form onSubmit={onSubmit} noValidate className="form">
         {isLogin || !isKnownKind(d.kind) ? null : (
           <div className="field">
@@ -229,7 +247,7 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
         <FavoriteCheckbox checked={form.favorite} onChange={set("favorite")} disabled={busy} />
         <RepromptCheckbox checked={form.reprompt} onChange={set("reprompt")} disabled={busy} clearing={d.reprompt && !form.reprompt} />
         <SubmitProblem error={error} refused={refused} copies={copies} />
-        <FormActions busy={busy} label={t("common.save")} busyLabel={t("common.saving")} onCancel={onClose} />
+        <FormActions busy={busy} label={t("common.save")} busyLabel={t("common.saving")} onCancel={close} />
       </form>
     </Dialog>
   );

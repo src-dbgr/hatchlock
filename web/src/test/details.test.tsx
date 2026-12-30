@@ -148,6 +148,47 @@ describe("an entry that was changed elsewhere", () => {
     expect(vault.getDetails(id).fields).toEqual([]);
   });
 
+  it("keeps a secret text that another tab wrote when this one marks the note secret too", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const { user, card } = await openEntry("Wi-Fi guest network");
+    const id = vault.idOf("Wi-Fi guest network");
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Wi-Fi guest network" });
+    await user.click(within(dialog).getByRole("checkbox", { name: "Secret note" }));
+    const theirs = vault.addField(id, { kind: "hidden", label: "Note", role: "note.body", value: null }, "theirs").fields[0]!.id;
+    const { rev } = vault.getDetails(id);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("was changed elsewhere");
+    expect(vault.fieldValue(id, theirs)).toBe("theirs");
+    expect(vault.getDetails(id).rev).toBe(rev);
+  });
+
+  it("leaves no secret text behind if the note is unmarked again after a save that failed half way", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const { user, card } = await openEntry("Wi-Fi guest network");
+    const id = vault.idOf("Wi-Fi guest network");
+    const text = vault.getDetails(id).notes;
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Wi-Fi guest network" });
+    const secret = within(dialog).getByRole("checkbox", { name: "Secret note" });
+    await user.click(secret);
+    const editContent = vault.editContent.bind(vault);
+    let calls = 0;
+    vault.editContent = (entry, body) => {
+      if (++calls === 2) throw new HttpError(409, "not this time");
+      return editContent(entry, body);
+    };
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await within(dialog).findByRole("alert");
+    expect(vault.getDetails(id).fields).toHaveLength(1);
+    await user.click(secret);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vault.getDetails(id)).toMatchObject({ notes: text, fields: [] });
+  });
+
   it("does not hinder this page's own saves: a second try after one that failed half way", async () => {
     const mock = installMock();
     const vault = mock.server.dir.current;

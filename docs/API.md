@@ -1548,7 +1548,8 @@ above, (2)–(4) a re-entry with the master (and the key file, if the vault has 
 ### `PUT /api/entries/{id}` – edit fields
 Body: `{ "site", "url", "username", "notes", "was" }` → `200 Entry`. `was` (optional): the four values the edit
 began with. If the entry has others by now (another tab, the browser extension, a merge), nothing is written:
-`409 ENTRY_CHANGED`. The frontend always sends it.
+`409 ENTRY_CHANGED`. An entry that has the requested values already is no conflict (a repeated request). The
+frontend always sends it.
 
 ### `POST /api/entries/{id}/rotate` – new password
 Body: `{ "policy": Policy }` → `200 Entry`. The previous password (token or
@@ -1680,7 +1681,7 @@ clients that send only site, URL, username and notes.
 #### `PUT /api/entries/{id}/content` – edit kind, title, websites, notes, tags, flags
 Body: `{ "kind", "title", "username", "urls", "notes", "tags", "favorite", "expires", "reprompt", "was" }` →
 `200 EntryDetails`. `was` (optional): the same nine values as `EntryDetails` answered them when the edit began;
-if the entry has others by now, nothing is written: `409 ENTRY_CHANGED`. Fields and passwords stay. The kind changes only among note, card, identity and
+if the entry has others by now, and not the requested ones already, nothing is written: `409 ENTRY_CHANGED`. Fields and passwords stay. The kind changes only among note, card, identity and
 other; a login stays a login and is the only kind with a username. `reprompt`: absent or `null` keeps
 the flag, `true` sets it, `false` clears it. `400 RE_ENTRY_REQUIRED`: clearing the flag or changing the
 kind of an entry with `reprompt` while it is not open.
