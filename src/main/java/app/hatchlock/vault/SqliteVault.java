@@ -5277,6 +5277,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         each(arrived, files, SqliteVault::openSnapshot);
         List<Arrived> left;
         RuntimeException why = null;
+        SnapshotsOutcome earlier = unreported;
         try {
             remember(mergeTogether(arrived, files));
             left = arrived.stream().filter(one -> files[one.index].verdict() == SnapshotsOutcome.Verdict.CONTRADICTS
@@ -5293,7 +5294,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         } else if (why != null && !left.isEmpty()) {
             files[left.getFirst().index] = leftOut(left.getFirst(), why);
         }
-        if (unreported == null) { // nothing could be merged: the vault alone
+        if (unreported == earlier) { // nothing could be merged: the vault alone
             remember(mergeTogether(List.of(), files));
         }
         SnapshotsOutcome outcome = unreported.with(files, isRemovedHere(identity.record().folder()));
@@ -5659,6 +5660,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * The unlock methods that other devices added or removed and that wait for the user, in the order of
      * {@link #slotList}. The removal of a master or recovery slot is not listed while one to take its place waits: it is
      * part of that change. Rows that differ under one id are different changes.
+     * <p>
+     * Not to be polled: every call reads the whole sync index, and its memory is never freed. An index that is damaged or
+     * lost counts as none: what it held comes back with the next snapshot of the device that brought it.
      *
      * @throws IllegalStateException if the vault does not sync through a folder
      * @throws VaultStorageException if the sync index cannot be read: then nobody can tell whether something waits

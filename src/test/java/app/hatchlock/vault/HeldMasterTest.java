@@ -40,6 +40,28 @@ class HeldMasterTest extends HeldSlots {
         mac.unlockVault(secret(NEW));
     }
 
+    /** The recovery sets a new master and a new code in a vault that stays open. */
+    @Test
+    void aRecoveryIsTakenOverToo() throws Exception {
+        String code;
+        try (RecoveryCodeOffer offer = pc.offerRecoveryCode(reEntry())) {
+            code = new String(offer.text());
+            pc.commitRecoveryCode(TestVaults.confirm(offer));
+        }
+        everywhere();
+        mac.confirmSlotChange(reEntry(), only(mac).token());
+        assertSettled();
+        pc.lockVault();
+        try (RecoveryCodeOffer offer = pc.startRecovery(code.toCharArray())) {
+            pc.finishRecovery(secret(NEW), null, TestVaults.confirm(offer));
+        }
+        everywhere();
+        assertEquals(2, mac.heldSlotChanges().size());
+        mac.confirmSlotChange(reEntry(), mac.heldSlotChanges().getLast().token());
+        mac.takeOverMaster(only(mac).token(), secret(NEW), null);
+        assertSettled();
+    }
+
     @Test
     void aKeyFileIsAskedForAndItsLossIsShown() throws Exception {
         KeyFile keyFile = KeyFile.generate(SyncedDevices.RANDOM);

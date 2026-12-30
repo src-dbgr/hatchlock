@@ -8,6 +8,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Devices that changed the same unlock method while apart: the user decides, and then all agree. */
@@ -36,6 +37,8 @@ class HeldConflictTest extends HeldSlots {
     void keepingOnesOwnMasterAsksTheOtherDevice() throws Exception {
         bothSetAMaster();
         String token = only(mac).token();
+        assertThrows(WrongMasterException.class, () -> mac.keepOwnSlot(with("the one of the pc"), token));
+        assertEquals(token, only(mac).token(), "nothing was decided");
         mac.keepOwnSlot(with("the one of the mac"), token);
         assertEquals(List.of(), mac.heldSlotChanges());
         assertProblem(Problem.GONE, () -> mac.keepOwnSlot(with("the one of the mac"), token));
@@ -43,6 +46,25 @@ class HeldConflictTest extends HeldSlots {
         assertFalse(only(pc).conflict(), "the mac decided");
         pc.takeOverMaster(only(pc).token(), secret("the one of the mac"), null);
         assertSettled();
+    }
+
+    /** What this device recorded of an entry is used before the decision ends it: the purge must not delete the edit. */
+    @Test
+    void aPurgeWithoutSyncJustBeforeADecisionDeletesNoUnseenEdit() throws Exception {
+        bothSetAMaster();
+        SyncedDevices.edit(pc, "a.example", "on the pc");
+        mac.close();
+        try (SqliteVault old = new SqliteVault(devices.file("mac"), new app.hatchlock.FastTestKdf(), SyncedDevices.RANDOM)) {
+            old.unlockVault(secret("the one of the mac"));
+            java.util.UUID purged = SyncedDevices.id(old, "a.example");
+            old.moveToTrash(purged);
+            old.delete(purged);
+        }
+        reopen(secret("the one of the mac"));
+        mac.keepOwnSlot(with("the one of the mac"), only(mac).token());
+        everywhere();
+        assertEquals("[on the pc]", SyncedDevices.notes(mac, "a.example"));
+        assertEquals("[on the pc]", SyncedDevices.notes(pc, "a.example"));
     }
 
     /** Nothing is left to take over then: a new one on either device ends it. */

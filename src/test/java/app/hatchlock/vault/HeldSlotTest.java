@@ -178,6 +178,43 @@ class HeldSlotTest extends HeldSlots {
         only(mac);
     }
 
+    /** A confirmation is no reason to publish what came after it as it is, if no file can be merged. */
+    @Test
+    void aChangeAfterAConfirmationIsRecordedThoughNoFileCanBeMerged() throws Exception {
+        pc.changeSlotsForTest(List.of(), List.of(passkey(pc, 1)));
+        everywhere();
+        mac.confirmSlotChange(reEntry(), only(mac).token());
+        Slot old = slot(mac, SlotKind.MASTER);
+        mac.setMaster(reEntry(), secret("a new master passphrase"), null);
+        SyncedDevices.edit(pc, "a.example", "on the pc");
+        var file = devices.pull(mac, devices.publish(pc));
+        VaultRepository.Records own = new VaultRepository(devices.file("mac"), true).records();
+        HeapCheck.setForTest(() -> 0, () -> SqliteVault.mergeRecordCost(own.count(), own.bytes()) * 5 / 4 + 50_000);
+        try {
+            SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(file));
+            assertEquals(List.of(SnapshotsOutcome.Verdict.NO_MEMORY), SyncedDevices.verdicts(outcome));
+            assertEquals(List.of(), outcome.slots().pending());
+        } finally {
+            HeapCheck.resetForTest();
+        }
+        assertTrue(removed(mac).contains(old.idHex()));
+        pc.mergeSnapshots(List.of(devices.pull(pc, devices.publish(mac))));
+        assertFalse(only(pc).conflict());
+    }
+
+    @Test
+    void aComputerThatWasRemovedDecidesNothing() throws Exception {
+        pc.changeSlotsForTest(List.of(), List.of(passkey(pc, 1)));
+        everywhere();
+        String token = only(mac).token();
+        String before = new String(mac.stateForTest().json().canonical(), UTF_8);
+        String after = before.replaceFirst("\"" + device(mac) + "\":\\{\"label\":[^}]*}",
+                "\"" + device(mac) + "\":{\"removed\":\"2026-12-30T00:00:00Z\"}");
+        assertFalse(before.equals(after));
+        mac.rewriteStateForTest(VaultState.parse(after.getBytes(UTF_8)));
+        assertThrows(app.hatchlock.sync.SyncSetupException.class, () -> mac.confirmSlotChange(reEntry(), token));
+    }
+
     /** With 64 removals recorded; then with 64 of which the vault does not know the last yet. */
     @Test
     void aFullListOfRemovalsRefusesAndChangesNothing() throws Exception {

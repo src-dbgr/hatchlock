@@ -878,7 +878,8 @@ service's history with an old slot secret (12.3, H3).
    What is applied is the very slot that was shown: if the device's next snapshot brought another one under the same id
    meanwhile, the user is asked again. A device never takes over the mere **removal of its master**, since it could not
    unlock the vault any more: the master leaves only through a new one, whose change includes the removal of the old. Nor
-   does it take over a slot that it does not understand.
+   does it take over a slot that it does not understand. If the index is lost or damaged, nothing is held until the device
+   that brought the change publishes again.
 
    *Yes* applies the change. *No* leaves it pending and offers the re-key (7.2), which ends with
    every slot new; a rejected change is never applied. Pending changes are kept per
