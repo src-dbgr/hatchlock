@@ -24,9 +24,10 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * @param epoch     the epoch of {@code publishes}, 16 hex digits
  * @param publishes this device's last publishes, at most {@link #MAX_PUBLISHES}, their numbers increasing
  * @param retire    ids this computer used before and may have published under: to be marked as removed in the registry
+ * @param waiting   the master slot that waits for the user at the unlock; null for none
  */
 public record FolderSetup(String vault, String folder, String exchange, String label, String epoch,
-                          List<Publish> publishes, List<String> retire) {
+                          List<Publish> publishes, List<String> retire, WaitingMaster waiting) {
 
     static final int MAX_PUBLISHES = 16;
     private static final List<String> KEYS =
@@ -57,7 +58,7 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         if (next.size() > MAX_PUBLISHES) {
             next.removeFirst();
         }
-        return new FolderSetup(vault, folder, exchange, label, inEpoch, next, retire);
+        return new FolderSetup(vault, folder, exchange, label, inEpoch, next, retire, waiting);
     }
 
     /** For a new device id in the place of {@code old}. */
@@ -69,7 +70,11 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         if (ids.size() > SyncMerge.MAX_DEVICES) { // more than a registry holds
             ids.removeFirst();
         }
-        return new FolderSetup(vault, folder, exchange, label, live.epoch(), List.of(), ids);
+        return new FolderSetup(vault, folder, exchange, label, live.epoch(), List.of(), ids, waiting);
+    }
+
+    FolderSetup waitingFor(WaitingMaster master) {
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, master);
     }
 
     Obj toJson() {
@@ -77,9 +82,10 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         for (Publish publish : publishes) {
             list.add(Json.object("seq", Num.of(publish.seq()), "ident", new Str(publish.ident())));
         }
-        return Json.object("vault", new Str(vault), "folder", new Str(folder), "exchange", new Str(exchange),
+        Obj json = Json.object("vault", new Str(vault), "folder", new Str(folder), "exchange", new Str(exchange),
                 "label", new Str(label), "epoch", new Str(epoch), "publishes", new JsonValue.Arr(list),
                 "retire", SyncState.strArray(retire));
+        return waiting == null ? json : Json.with(json, "waiting", waiting.toJson());
     }
 
     /** @throws RuntimeException if it is not what {@link #toJson} makes */
@@ -97,11 +103,12 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         for (JsonValue item : ((JsonValue.Arr) json.get("retire")).items()) {
             retire.add(text(DEVICE, item));
         }
-        require(json.members().size() == KEYS.size() && json.keys().containsAll(KEYS)
+        WaitingMaster waiting = json.keys().contains("waiting") ? WaitingMaster.of((Obj) json.get("waiting")) : null;
+        require(json.members().size() == KEYS.size() + (waiting == null ? 0 : 1) && json.keys().containsAll(KEYS)
                 && publishes.size() <= MAX_PUBLISHES && retire.size() <= SyncMerge.MAX_DEVICES);
         return new FolderSetup(text(MARK, json.get("vault")), ((Str) json.get("folder")).value(),
                 ((Str) json.get("exchange")).value(), ((Str) json.get("label")).value(),
-                text(EPOCH, json.get("epoch")), publishes, retire);
+                text(EPOCH, json.get("epoch")), publishes, retire, waiting);
     }
 
     private static String text(Pattern pattern, JsonValue value) {

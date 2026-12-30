@@ -25,6 +25,8 @@ import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.sync.SyncHashes;
 import app.hatchlock.sync.SyncMeta;
 import app.hatchlock.sync.SyncSetupException;
+import app.hatchlock.sync.LocalRecord;
+import app.hatchlock.sync.WaitingMaster;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
 import app.hatchlock.vault.Keyring.KeyId;
@@ -216,6 +218,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** The local file {@link #deviceId} is from, with the counters given out; null: an id of this session only. */
     private DeviceIdentity identity;
     private boolean deviceResolved;
+    /** The local file as it was found while the vault was locked, if a master slot waits in it ({@link #recordedMaster}). */
+    private LocalRecord local;
+    private boolean localRead;
+    private MasterAtUnlock masterAtUnlock;
+    private Runnable beforeTakeOver = () -> {
+    };
 
     /** What {@link SyncSchedule} learns; called under this vault's monitor, so it must not wait or call back. */
     interface SyncEvents {
@@ -558,9 +566,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             verifyReEntry(new ReEntry.Master(master, keyFile));
             return;
         }
-        // checked before Argon2id: a missing or wrong key file is reported as such, quickly
-        requireMatchingKeyFile(keyFile);
-        unlockSlots(master, keyFile);
+        try {
+            // checked before Argon2id: a missing or wrong key file is reported as such, quickly
+            requireMatchingKeyFile(keyFile);
+            unlockSlots(master, keyFile);
+        } catch (WrongMasterException | WrongKeyFileException e) {
+            if (!unlockWaiting(master, keyFile)) {
+                throw e;
+            }
+        }
     }
 
     /**
@@ -571,14 +585,31 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Slot masterSlot = masterSlotOf(currentSlots());
         SlotParams.Master params = masterParams(masterSlot);
         requireMatchingKeyFile(params, keyFile);
-        Secret dk = openMasterSlot(master, keyFile, masterSlot, params);
+        unlockWith(openMasterSlot(master, keyFile, masterSlot, params), masterSlot, null);
+    }
+
+    /**
+     * Reads and verifies every record with this data key, which this method owns, and opens the vault.
+     *
+     * @param own     the vault's master slot as it was read before
+     * @param waiting null if {@code own} was opened; otherwise the copy that was, which the sync index must confirm
+     * @return false if it does not: the vault stays locked
+     */
+    private boolean unlockWith(Secret dk, Slot own, WaitingMaster waiting) {
         Secret rk = null;
         boolean done = false;
         try {
             rk = recordKeyOf(dk);
+            if (waiting != null && !opensMeta(rk, own)) {
+                return false; // the key of another vault, never a sign of damage
+            }
             Snapshot read = loadSnapshot7(rk);
             Loaded loaded = verify7(rk, read);
-            requireSlotRead(loaded.slots(), masterSlot);
+            requireSlotRead(loaded.slots(), own);
+            Slot confirmed = waiting == null ? null : confirmedMaster(rk, read.metadata(), loaded, waiting);
+            if (waiting != null && confirmed == null) {
+                return false;
+            }
             this.metadata = read.metadata();
             install(dk, rk, loaded);
             done = true;
@@ -591,12 +622,178 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     }
                 }
             } finally {
+                if (confirmed != null) {
+                    takeOverTyped(confirmed);
+                }
                 tellUnlocked(); // also if that failed: the vault is open
             }
+            return true;
         } finally {
             if (!done) {
                 closeAll(dk, rk);
             }
+        }
+    }
+
+    // ---- the master passphrase that another device set and that waits for the user (concept folder-sync 5.8 step 4)
+
+    /** Whether a master passphrase of another device may open this vault too. */
+    enum Waiting {
+        NONE, WAITS, WAITS_WITH_KEY_FILE
+    }
+
+    /** What an unlock with a master passphrase of another device led to. */
+    enum MasterAtUnlock {
+        /** It is this vault's now. */
+        TAKEN_OVER,
+        /**
+         * It could not be taken over now, or this is an unlock without a user: it goes on waiting. The vault is open, but
+         * every re-entry asks for the master passphrase that the vault still has.
+         */
+        WAITS
+    }
+
+    /**
+     * For the locked vault, to be shown there. Only a hint: it comes from a file that is not sealed. What opens the vault
+     * is decided by the sync index.
+     */
+    synchronized Waiting waitingMaster() {
+        WaitingMaster waiting = recordedMaster();
+        Optional<SlotParams.Master> params = waiting == null ? Optional.empty() : masterParamsOf(List.of(slotOf(waiting)));
+        return params.map(p -> p.hasKeyFile() ? Waiting.WAITS_WITH_KEY_FILE : Waiting.WAITS).orElse(Waiting.NONE);
+    }
+
+    /** After an unlock with a master passphrase of another device; null after any other. */
+    synchronized MasterAtUnlock masterAtUnlock() {
+        return masterAtUnlock;
+    }
+
+    /** The copy in the local configuration. Read once while the vault is locked: its memory is never freed. */
+    private WaitingMaster recordedMaster() {
+        if (identity != null) {
+            return identity.record().waiting();
+        }
+        if (!localRead) {
+            LocalRecord found = fileLock == null ? null : DeviceIdentity.recorded(fileLock.syncConfig());
+            local = found == null || found.waiting() == null ? null : found;
+            localRead = true;
+        }
+        return local == null ? null : local.waiting();
+    }
+
+    private static Slot slotOf(WaitingMaster waiting) {
+        java.util.HexFormat hex = java.util.HexFormat.of();
+        return new Slot(hex.parseHex(waiting.slot()), SlotKind.MASTER.code(), hex.parseHex(waiting.params()),
+                hex.parseHex(waiting.wrapped()), new byte[0]);
+    }
+
+    private static WaitingMaster copyOf(Slot slot) {
+        java.util.HexFormat hex = java.util.HexFormat.of();
+        return slot == null ? null
+                : new WaitingMaster(slot.idHex(), hex.formatHex(slot.params()), hex.formatHex(slot.wrapped()));
+    }
+
+    /**
+     * Tries the passphrase on the master slot that waits, after the vault's own did not open.
+     *
+     * @return false if the vault stays locked; the caller then reports why its own slot did not open. That is also so if
+     *         the right one was typed and the sync index cannot be read now: the one that the vault has still opens it
+     */
+    private boolean unlockWaiting(Secret master, KeyFile keyFile) {
+        WaitingMaster waiting = recordedMaster();
+        if (waiting == null) {
+            return false;
+        }
+        Slot own = masterSlotOf(currentSlots());
+        Slot slot = slotOf(waiting);
+        SlotParams.Master params = masterParamsOf(List.of(slot)).orElse(null);
+        if (params == null || !params.hasKeyFile() && masterParams(own).hasKeyFile()) {
+            return false; // nobody gets around the key file of this vault
+        }
+        Secret dk;
+        try {
+            requireMatchingKeyFile(params, keyFile);
+            dk = openMasterSlot(master, keyFile, slot, params);
+        } catch (WrongMasterException | WrongKeyFileException | RuntimeException | OutOfMemoryError e) {
+            return false; // nothing about a file that is not sealed is an error of the vault
+        }
+        return unlockWith(dk, own, waiting);
+    }
+
+    /** Whether this record key opens the meta record of a slot of the vault. */
+    private static boolean opensMeta(Secret rk, Slot slot) {
+        try {
+            wipe(RecordCipher.open(rk, slot.metaAad(), slot.meta()));
+            return true;
+        } catch (InvalidRecordException e) {
+            return false;
+        }
+    }
+
+    /**
+     * The slot that the sealed sync index holds, if it is this copy and may open the vault; else null. A former master
+     * from a backup wraps the same data key, so a copy proves nothing by opening.
+     */
+    private Slot confirmedMaster(Secret rk, Metadata read, Loaded loaded, WaitingMaster waiting) {
+        LiveState live = LiveState.of(loaded.state().json(), LocalMerge.epoch(read.tokenSalt()),
+                loaded.manifest().generation());
+        if (local == null || !local.syncs(live)) {
+            return null;
+        }
+        SyncIndexFile.Index index;
+        try {
+            index = new SyncIndexFile(DeviceIdentity.indexFile(fileLock.syncConfig()), live.syncId()).read(rk);
+        } catch (VaultStorageException | HeapCheck.Refused e) {
+            return null;
+        }
+        Slot held = index == null ? null
+                : masterForUnlock(index.held(), loaded.slots(), loaded.state().json(), live.epoch());
+        return waiting.equals(copyOf(held)) ? held : null;
+    }
+
+    /**
+     * The only rule for which master slot of another device may open this vault at the unlock: the vault's own is recorded
+     * as removed, and exactly one waits to take its place, which was not removed since and does not do without the key file
+     * that the own one needs. In every other case the user decides in the open vault, where the choice is shown.
+     */
+    private static Slot masterForUnlock(Map<String, SyncIndexFile.Held> held, List<Slot> slots, JsonValue.Obj state,
+                                        String epoch) {
+        Set<String> live = new HashSet<>();
+        slots.forEach(slot -> live.add(slot.idHex()));
+        Set<String> removed = LocalMerge.removedSlots(state, epoch, live);
+        List<Slot> added = held.values().stream().flatMap(brought -> brought.added().stream())
+                .filter(slot -> slot.kind() == SlotKind.MASTER.code() && !live.contains(slot.idHex())
+                        && !removed.contains(slot.idHex())).distinct().toList();
+        Optional<Slot> own = slots.stream().filter(slot -> slot.kind() == SlotKind.MASTER.code()).findFirst();
+        if (added.size() != 1 || own.isEmpty() || !removed.contains(own.get().idHex())) {
+            return null;
+        }
+        Optional<SlotParams.Master> next = masterParamsOf(added);
+        boolean needsKeyFile = masterParamsOf(slots).map(SlotParams.Master::hasKeyFile).orElse(true);
+        return next.isEmpty() || needsKeyFile && !next.get().hasKeyFile() ? null : added.getFirst();
+    }
+
+    /** Brings the copy for the next unlock up to date with what is held now; never fails. */
+    private void copyWaitingMaster(Map<String, SyncIndexFile.Held> held) {
+        if (identity != null) {
+            identity.waitFor(copyOf(masterForUnlock(held, slots, state.json(), LocalMerge.epoch(metadata.tokenSalt()))));
+        }
+    }
+
+    /** The user typed it, which is the confirmation. Whatever goes wrong, the vault is open and the change waits. */
+    private void takeOverTyped(Slot slot) {
+        masterAtUnlock = MasterAtUnlock.WAITS;
+        if (!interactive || readOnly().isPresent()) {
+            return;
+        }
+        try {
+            beforeTakeOver.run();
+            String token = HeldSlotChange.token(true, slot);
+            heldForChange(token, false);
+            takeOver(token);
+            masterAtUnlock = MasterAtUnlock.TAKEN_OVER;
+        } catch (RuntimeException e) {
+            // it waits
         }
     }
 
@@ -709,6 +906,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         unreported = null; // of the file as it was
         deviceId = null;
         identity = null;
+        local = null;
+        localRead = false;
+        masterAtUnlock = null;
         unlockSerial = 0;
         discardPendingCode();
         if (syncEvents != null) {
@@ -1689,6 +1889,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             unlockSerial = UNLOCKS.incrementAndGet();
             discardPendingCode();
             rememberCommit();
+            copyWaitingMaster(Map.of());
             int open = 0;
             for (StoredEntry stored : entries.values()) {
                 open += RotationDone.open(stored.v2(), since) ? 1 : 0; // every entry, unless its clock was ahead
@@ -4368,6 +4569,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             manifest = committed;
             manifestRecord = write.manifest;
             rememberCommit();
+            if (heldSlots != null) {
+                copyWaitingMaster(heldSlots);
+            } else if (addedSlots.stream().anyMatch(slot -> slot.kind() == SlotKind.MASTER.code())) {
+                copyWaitingMaster(Map.of()); // the user set one here
+            }
         }
 
         /** The entries and tombstones this change writes, for the counters in them. */
@@ -4816,6 +5022,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** Test hook: what the vault says of folder sync. */
     synchronized LiveState liveStateForTest() {
         return liveState();
+    }
+
+    /** Test hook: the local sync configuration, whether it exists or not. */
+    synchronized Path syncConfigForTest() {
+        return fileLock.syncConfig();
+    }
+
+    /** Test hook: runs before a master passphrase that was typed at the unlock is taken over. */
+    synchronized void beforeTakeOverForTest(Runnable hook) {
+        beforeTakeOver = hook;
     }
 
     /** Test hook: the sync index as it is on disk. */
@@ -5923,6 +6139,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 index.write(old == null ? SyncIndexFile.Index.withoutVectors(deviceId, held) : old.with(held), recordKey,
                         random);
             }
+            copyWaitingMaster(held);
             List<String> joined = result.notices().stream().filter(n -> n.startsWith("new-device "))
                     .map(n -> n.substring("new-device ".length())).toList();
             return new SnapshotsOutcome(List.of(files), done.changed(), merge.news(), done.added(), done.updated(),

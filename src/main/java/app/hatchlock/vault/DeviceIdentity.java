@@ -6,6 +6,7 @@ import app.hatchlock.sync.HighWater;
 import app.hatchlock.sync.LiveState;
 import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.sync.LocalRecord;
+import app.hatchlock.sync.WaitingMaster;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -263,6 +264,33 @@ final class DeviceIdentity {
     }
 
     // ------------------------------------------------------------------ folder sync
+
+    /** The configuration as it is on disk, for a vault that is locked; null if there is none that can be read. */
+    static LocalRecord recorded(Path config) {
+        try {
+            String text = read(config, MAX_FILE);
+            return text == null ? null : LocalRecord.parse(text);
+        } catch (IOException | SecurityException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Keeps the master slot that the unlock may try, or none. If it cannot be written, the old one stays, which the sync
+     * index does not confirm any more, and the next call tries again. Never before a commit has been remembered.
+     */
+    void waitFor(WaitingMaster master) {
+        if (record.folder() == null || java.util.Objects.equals(record.waiting(), master)) {
+            return;
+        }
+        LocalRecord next = record.waitingFor(master);
+        try {
+            writeConfig(next);
+            record = next;
+        } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
+            // see above
+        }
+    }
 
     /** An id for this device that neither the vault nor this computer has ever used. */
     String newId(Iterable<Held> vault, LiveState live, SecureRandom random) {
