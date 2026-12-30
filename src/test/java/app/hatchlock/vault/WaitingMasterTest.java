@@ -11,9 +11,12 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Set;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -151,10 +154,17 @@ class WaitingMasterTest extends HeldSlots {
         Files.delete(config.resolve("in the way"));
         Files.delete(config);
         Files.move(aside, config);
+        mac.close(); // the write that failed left an older file, which still agrees with the vault
+        locked(true);
+        mac.unlockVault(SyncedDevices.master());
+        assertEquals(device, SyncedDevices.device(mac));
         SyncedDevices.edit(pc, "a.example", "an edit");
         everywhere();
         assertEquals(copyOf(slot(pc, SlotKind.MASTER)), waiting());
         assertEquals(device, SyncedDevices.device(mac));
+        locked(true);
+        mac.unlockVault(SyncedDevices.master());
+        assertEquals(device, SyncedDevices.device(mac), "the counters are there too");
     }
 
     // ------------------------------------------------------------------ the unlock
@@ -375,6 +385,82 @@ class WaitingMasterTest extends HeldSlots {
         assertEquals(MasterAtUnlock.WAITS, mac.masterAtUnlock());
         mac.verifyReEntry(reEntry());
         assertFalse(only(mac).added(), "the new one comes back with the next snapshot");
+    }
+
+    @Test
+    void aFullListOfRemovalsLeavesTheVaultOpen() throws Exception {
+        Slot extra = passkey(mac, 1);
+        mac.changeSlotsForTest(List.of(), List.of(extra));
+        newMasterOnThePc();
+        List<String> ids = new ArrayList<>(removed(mac));
+        for (int i = 0; ids.size() < 64; i++) {
+            ids.add(String.format("%032x", i));
+        }
+        rewriteState("\"removedSlots\":\\[[^]]*]",
+                "\"removedSlots\":[\"" + String.join("\",\"", ids.stream().sorted().toList()) + "\"]");
+        mac.changeSlotsForTest(List.of(extra), List.of());
+        opensAndWaits();
+    }
+
+    @Test
+    void aComputerThatWasRemovedFromSyncOpensToo() throws Exception {
+        newMasterOnThePc();
+        String own = SyncedDevices.device(mac);
+        rewriteState("\"" + own + "\":\\{[^}]*}", "\"" + own + "\":{\"removed\":\"2026-12-30T10:00:00Z\"}");
+        opensAndWaits();
+    }
+
+    @Test
+    void aReadOnlyVaultOpensToo() throws Exception {
+        newMasterOnThePc();
+        mac.addRawSlotForTest(new byte[16], 99, new byte[] {1}, new byte[161]);
+        opensAndWaits();
+    }
+
+    private void rewriteState(String what, String with) {
+        String before = new String(mac.stateForTest().json().canonical(), UTF_8);
+        String after = before.replaceFirst(what, with);
+        assertNotEquals(before, after);
+        mac.rewriteStateForTest(VaultState.parse(after.getBytes(UTF_8)));
+    }
+
+    private void opensAndWaits() throws Exception {
+        Slot own = slot(mac, SlotKind.MASTER);
+        locked(true);
+        mac.unlockVault(secret(NEW));
+        assertEquals(VaultService.State.UNLOCKED, mac.state());
+        assertEquals(MasterAtUnlock.WAITS, mac.masterAtUnlock());
+        assertEquals(own, slot(mac, SlotKind.MASTER));
+    }
+
+    // ------------------------------------------------------------------ vaults without sync
+
+    @Test
+    void aVaultWithoutSyncChangesItsMasterAsBefore() throws Exception {
+        Path file = dir.resolve("plain.db");
+        try (SqliteVault plain = SqliteVault.open(file, new FastTestKdf(), SyncedDevices.RANDOM)) {
+            String code;
+            try (RecoveryCodeOffer offer = plain.offerRecoveryCode(null)) {
+                code = new String(offer.text());
+                plain.create(SyncedDevices.master(), null, TestVaults.confirm(offer));
+            }
+            KeyFile keyFile = KeyFile.generate(SyncedDevices.RANDOM);
+            plain.setMaster(reEntry(), secret(NEW), keyFile);
+            plain.setMaster(new ReEntry.Master(secret(NEW), keyFile), secret(NEW), null);
+            plain.lockVault();
+            assertEquals(Waiting.NONE, plain.waitingMaster());
+            try (RecoveryCodeOffer offer = plain.startRecovery(code.toCharArray())) {
+                plain.finishRecovery(secret("after the recovery"), null, TestVaults.confirm(offer));
+            }
+            assertEquals(VaultService.State.UNLOCKED, plain.state());
+            ReEntry recovered = new ReEntry.Master(secret("after the recovery"), null);
+            try (RecoveryCodeOffer offer = plain.offerRekey(recovered, secret("after the re-key"), null, false)) {
+                plain.rekey(new ReEntry.Master(secret("after the recovery"), null), secret("after the re-key"), null, false,
+                        TestVaults.confirm(offer));
+            }
+            plain.lockVault();
+            plain.unlockVault(secret("after the re-key"));
+        }
     }
 
     /** With the right key of this vault, damage is damage and not a wrong passphrase. */

@@ -871,8 +871,8 @@ service's history with an old slot secret (12.3, H3).
      further with: the vault unlocks only if **the sealed sync index holds this very slot** (id, parameters and wrap, byte
      for byte), and it alone waits to take the place of this vault's master, whose removal is recorded. In every other
      case the passphrase counts as wrong, and the master that the vault has still opens it. Then the change is applied
-     from the index's copy, never from the configuration's; if that fails (too little memory, a full disk), or if a script
-     unlocks, the vault is open all the same and the change goes on waiting, and a re-entry asks for the former master.
+     from the index's copy, never from the configuration's; if that fails (too little memory, a full disk), if a script
+     unlocks, or if this computer may not write the vault or was removed from sync, the vault is open all the same and the change goes on waiting, and a re-entry asks for the former master.
      Not tried at the unlock, but decided in the open vault where the choice is shown: one of several pending masters, a
      conflict (step 5), and a master without a key file while this vault's needs one. If the index is lost, only the former
      master opens the vault until the device that made the change publishes again; who no longer knows it uses

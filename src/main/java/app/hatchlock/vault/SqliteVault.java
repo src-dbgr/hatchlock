@@ -608,6 +608,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             requireSlotRead(loaded.slots(), own);
             Slot confirmed = waiting == null ? null : confirmedMaster(rk, read.metadata(), loaded, waiting);
             if (waiting != null && confirmed == null) {
+                local = null; // not tried again before the next lock: reading a whole vault costs memory that is never freed
                 return false;
             }
             this.metadata = read.metadata();
@@ -622,10 +623,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     }
                 }
             } finally {
-                if (confirmed != null) {
-                    takeOverTyped(confirmed);
+                try {
+                    if (confirmed != null) {
+                        takeOverTyped(confirmed);
+                    }
+                } finally {
+                    tellUnlocked(); // also if that failed: the vault is open
                 }
-                tellUnlocked(); // also if that failed: the vault is open
             }
             return true;
         } finally {
@@ -773,14 +777,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return next.isEmpty() || needsKeyFile && !next.get().hasKeyFile() ? null : added.getFirst();
     }
 
-    /** Brings the copy for the next unlock up to date with what is held now; never fails. */
+    /** Brings the copy for the next unlock up to date with what is held now. After a commit, so it never fails. */
     private void copyWaitingMaster(Map<String, SyncIndexFile.Held> held) {
-        if (identity != null) {
-            identity.waitFor(copyOf(masterForUnlock(held, slots, state.json(), LocalMerge.epoch(metadata.tokenSalt()))));
+        try {
+            if (identity != null && identity.record().syncs(liveState())) {
+                identity.waitFor(copyOf(masterForUnlock(held, slots, state.json(), LocalMerge.epoch(metadata.tokenSalt()))));
+            }
+        } catch (RuntimeException e) {
+            // the copy stays as it is: what opens the vault is decided by the index
         }
     }
 
-    /** The user typed it, which is the confirmation. Whatever goes wrong, the vault is open and the change waits. */
+    /** The user typed it, which is the confirmation. Whatever exception that ends in, the vault is open and the change waits. */
     private void takeOverTyped(Slot slot) {
         masterAtUnlock = MasterAtUnlock.WAITS;
         if (!interactive || readOnly().isPresent()) {
