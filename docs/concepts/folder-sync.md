@@ -734,11 +734,12 @@ have derived ids, every device makes the same copies and the deletion propagates
   device knows what the purged entry was: the **sync index**, an application file beside the sync
   configuration (3.1), holds for every entry of the live vault its id, vector, bases and `rev` as of the last merge or
   publish, and the unlock methods held (5.8). It is sealed in pieces under `RK` (aad `sync-index/`, the sync id, a random
-  id of the file, number and count of the pieces), so that a re-key ends it. Every merge and every publish of a
+  id of the file, number and count of the pieces), so that a re-key ends it. Every merge that writes the vault and every publish of a
   sync-aware writer that syncs through a folder rewrites it, **before** the commit, and that commit always seals the
   state record anew: the index names the SHA-256 of the sealed state record and this device's id. If the
   index cannot be written, a merge of snapshots commits nothing; a manual merge and a publish go on, since the old
-  index then names another state record.
+  index then names another state record. Nor do these two replace an index that they cannot read, since the unlock
+  methods in it would be lost. A merge that only changes those writes them into the index and leaves the rest as it is.
   The vectors apply **only to a vault that holds this very state record** under the same device id. Its nonce is random and
   purges and edits leave it alone, so such a vault comes from that commit: not a restored one, not one after a crash
   before the commit, not another computer's fork that merged the same snapshots. A changed setting or registry ends

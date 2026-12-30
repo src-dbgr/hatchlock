@@ -132,6 +132,38 @@ class SyncIndexTest {
         assertEquals("[]", notes(mac, "a.example"));
     }
 
+    /** The copy brings an entry and nothing for the state record: only the new nonce tells the vaults apart. */
+    @Test
+    void aManualMergeTiesItsIndexToItsCommit() throws Exception {
+        edit(pc, "a.example", "on the pc");
+        Path copy = Files.copy(devices.file("pc"), dir.resolve("copy.db"));
+        mac.close();
+        Path before = Files.copy(devices.file("mac"), dir.resolve("before.db"));
+        mac = SyncedDevices.open(devices.file("mac"));
+        String device = device(mac);
+        JsonValue.Obj state = mac.stateForTest().json();
+        SyncIndexFile.Index old = mac.syncIndexForTest();
+        assertEquals(1, mac.mergeCopy(copy).updated());
+        assertEquals(state, mac.stateForTest().json());
+        SyncIndexFile.Index index = mac.syncIndexForTest();
+        assertFalse(java.util.Arrays.equals(old.state(), index.state()));
+        String vector = new String(index.vectorsOf(Set.of(purged.toString())).get(purged.toString()), UTF_8);
+        assertTrue(vector.contains("\"" + device(pc) + "\":1"), vector);
+
+        // a crash before the commit: the vault as it was, beside the new index
+        byte[] ahead = index.raw();
+        mac.close();
+        Path file = beside(config(), ".idx");
+        Files.copy(before, devices.file("mac"), StandardCopyOption.REPLACE_EXISTING);
+        Path high = beside(config(), ".hw"); // the commit raised it; without that commit it is as it was before
+        Files.writeString(high, app.hatchlock.sync.HighWater.parse(Files.readString(high)) instanceof app.hatchlock.sync.HighWater h
+                ? new app.hatchlock.sync.HighWater(h.device(), h.epoch(), h.sequence(), h.given(), h.generation() - 1).toText() : "");
+        withoutSync(this::purge);
+        assertEquals(device, device(mac), "only the state record tells");
+        assertArrayEquals(ahead, Files.readAllBytes(file));
+        assertFallback();
+    }
+
     /** As after a crash between the index and the commit, or with a backup. The generation catches up. */
     @Test
     void aVaultFromBeforeTheIndexGetsNoVectors() throws Exception {
@@ -269,6 +301,42 @@ class SyncIndexTest {
         Files.delete(index);
     }
 
+    /** What the manual merge took over is not in the index; the purge must not get the vector from before it. */
+    @Test
+    void aManualMergeEndsAnIndexThatItCannotRead() throws Exception {
+        edit(pc, "a.example", "on the pc");
+        Path copy = Files.copy(devices.file("pc"), dir.resolve("copy.db"));
+        mac.close();
+        Path index = beside(config(), ".idx");
+        byte[] before = Files.readAllBytes(index);
+        Files.delete(index);
+        try {
+            Files.createSymbolicLink(index, index.getFileName());
+        } catch (UnsupportedOperationException | java.io.IOException e) {
+            org.junit.jupiter.api.Assumptions.abort("no symbolic links here");
+        }
+        mac = SyncedDevices.open(devices.file("mac"));
+        assertEquals(1, mac.mergeCopy(copy).updated());
+        Files.delete(index);
+        Files.write(index, before);
+        withoutSync(this::purge);
+        assertFallback();
+        mac.mergeSnapshots(List.of(devices.pull(mac, devices.publish(pc))));
+        assertEquals("[]", notes(mac, "a.example"), "the purge had seen the pc's edit");
+    }
+
+    @Test
+    void leftoversOfAKilledRunGo() throws Exception {
+        mac.close();
+        Path index = beside(config(), ".idx");
+        Path left = Files.write(index.resolveSibling("." + index.getFileName() + "-" + UUID.randomUUID() + ".tmp"), new byte[9]);
+        Path other = Files.write(index.resolveSibling(".other.idx-" + UUID.randomUUID() + ".tmp"), new byte[9]);
+        mac = SyncedDevices.open(devices.file("mac"));
+        devices.publish(mac);
+        assertFalse(Files.exists(left));
+        assertTrue(Files.exists(other), "another vault's");
+    }
+
     /** Another program writes the vault just before the commit. */
     @Test
     void aMergeThatDoesNotCommitLeavesTheOldIndex() throws Exception {
@@ -339,6 +407,25 @@ class SyncIndexTest {
         pc.changeSlotsForTest(List.of(added), List.of(second));
         sync(pc, mac);
         assertEquals(List.of(new PendingSlot("add", second.idHex(), 2, List.of(device(pc)))), pending());
+    }
+
+    @Test
+    void ofTwoSnapshotsOfADeviceTheLaterOneCounts() throws Exception {
+        try (SqliteVault tablet = devices.join("tablet", "mac")) {
+            pc.changeSlotsForTest(List.of(), List.of(passkey(pc, 1)));
+            pc.mergeSnapshots(List.of());
+            String name = devices.publish(pc);
+            List<app.hatchlock.sync.ExchangeFolder.Pulled> onMac = new java.util.ArrayList<>(List.of(devices.pull(mac, name)));
+            List<app.hatchlock.sync.ExchangeFolder.Pulled> onTablet = new java.util.ArrayList<>(List.of(devices.pull(tablet, name)));
+            Slot second = passkey(pc, 2);
+            pc.changeSlotsForTest(List.of(), List.of(second));
+            pc.mergeSnapshots(List.of());
+            devices.publish(pc);
+            onMac.add(devices.pull(mac, name));
+            onTablet.addFirst(devices.pull(tablet, name));
+            assertEquals(2, mac.mergeSnapshots(onMac).slots().pending().size());
+            assertEquals(2, tablet.mergeSnapshots(onTablet).slots().pending().size());
+        }
     }
 
     @Test

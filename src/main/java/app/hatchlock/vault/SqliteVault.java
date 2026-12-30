@@ -4047,6 +4047,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             oldIndex = old;
             heldSlots = held;
             indexRequired = required;
+            sealState();
+        }
+
+        /** The state record sealed anew also if the state stays the same: an index written before does not name it. */
+        void sealState() {
             if (newState == null) {
                 setState(state);
             }
@@ -4884,7 +4889,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Path file = payload.resolveSibling(name.substring(0, name.length() - ".tmp".length()) + ".hlsync");
         Change change = new Change();
         change.setState(VaultState.parse(next.canonical()));
-        carryIndex(change);
+        carryIndex(change, findIndex());
         change.commit();
         boolean done = false;
         byte[] snapshotKey = null;
@@ -5291,33 +5296,41 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return identity == null || !identity.record().syncs(live) ? null : identity.index(live.syncId());
     }
 
-    /** The index for a manual merge, which goes on without one. */
-    private SyncIndexFile.Index readableIndex() {
-        SyncIndexFile file = syncIndex();
-        try {
-            return file == null ? null : file.read(recordKey);
-        } catch (VaultStorageException e) {
-            return null;
-        }
-    }
-
     private byte[] vectorOf(StoredEntry entry) {
         return LocalMerge.effectiveVector(entry.v2().ext(), entry.v2().rev(), () -> entryJson(entry.v2()), deviceId);
     }
 
-    /** A change that brings no unlock methods writes the index too, with those it held; not over one it cannot read. */
-    private void carryIndex(Change change) {
+    /** The index as it was found; {@code readable} is false if an error kept it from being read. */
+    private record FoundIndex(SyncIndexFile file, SyncIndexFile.Index index, boolean readable) {
+    }
+
+    /** The index for a manual merge or a publish, which go on without one; null if the vault does not sync. */
+    private FoundIndex findIndex() {
         SyncIndexFile file = syncIndex();
         if (file == null) {
-            return;
+            return null;
         }
-        SyncIndexFile.Index old;
         try {
-            old = file.read(recordKey);
+            return new FoundIndex(file, file.read(recordKey), true);
         } catch (VaultStorageException e) {
+            return new FoundIndex(file, null, false);
+        }
+    }
+
+    /**
+     * A change that brings no unlock methods writes the index too, with those it held. One that could not be read stays,
+     * since they would be lost; the new state record ends its vectors.
+     */
+    private void carryIndex(Change change, FoundIndex found) {
+        if (found == null) {
             return;
         }
-        change.writeIndex(old, old == null ? java.util.Collections.emptySortedMap() : old.held(), false);
+        if (found.readable()) {
+            change.writeIndex(found.index(), found.index() == null ? java.util.Collections.emptySortedMap()
+                    : found.index().held(), false);
+        } else {
+            change.sealState();
+        }
     }
 
     /**
@@ -5691,7 +5704,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * lock of the vault and makes one at a time, so a file with the vault's prefix is in use by nobody; the files of other
      * vaults, whose merges may be running, have another prefix. Only regular files, never a link or what it points to.
      */
-    private static void deleteLeftovers(Path folder, String prefix) {
+    static void deleteLeftovers(Path folder, String prefix) {
         java.util.regex.Pattern name = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(prefix)
                 + "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\\.tmp(-journal)?|\\.hlsync)");
         try (java.util.stream.Stream<Path> files = Files.list(folder)) {
@@ -5830,8 +5843,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     copied.tombstones(), copied.attachments(), copied.slots(), copied.metas(), copied.stateRecord(), 0,
                     copyMeta, plaintexts);
             String ident = java.util.HexFormat.of().formatHex(sha256(copied.manifestRecord()));
+            FoundIndex found = findIndex();
             app.hatchlock.sync.SyncModel.MergeResult result = LocalMerge.mergeCopy(live, other, ident, vaultParams(),
-                    device(), Instant.now().toString(), randomBytes(32), purgedVectors(readableIndex(), live));
+                    device(), Instant.now().toString(), randomBytes(32), purgedVectors(found == null ? null : found.index(), live));
             if (result.refused() != null) {
                 throw mergeRefused(result.refused(), null);
             }
@@ -5839,7 +5853,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 String reason = result.excluded().getFirst().reason();
                 throw mergeRefused(reason.equals("damaged-state") ? "damaged" : reason, null);
             }
-            return applyMerge(result, live, List.of(new Source(copy, copied, other)), sha256, this::carryIndex);
+            return applyMerge(result, live, List.of(new Source(copy, copied, other)), sha256, change -> carryIndex(change, found));
         } finally {
             plaintexts.forEach(SqliteVault::wipe);
         }

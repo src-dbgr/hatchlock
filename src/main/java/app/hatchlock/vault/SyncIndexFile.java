@@ -148,6 +148,7 @@ final class SyncIndexFile {
     /**
      * @return the index; null if there is none, or a file that is not a whole index of this vault under this key
      * @throws VaultStorageException if the file cannot be read, now or ever
+     * @throws HeapCheck.Refused     if the app has too little memory for it
      */
     Index read(Secret recordKey) {
         byte[] raw;
@@ -159,6 +160,7 @@ final class SyncIndexFile {
             if (!found.isRegularFile() || found.size() > MAX_FILE) {
                 return null;
             }
+            HeapCheck.require(found.size()); // the file, its content, and the vectors in it once more
             raw = Files.readAllBytes(file);
         } catch (NoSuchFileException e) {
             return null;
@@ -173,12 +175,17 @@ final class SyncIndexFile {
             return null;
         }
         byte[] id = Arrays.copyOfRange(raw, MAGIC.length, start);
-        byte[] content = new byte[(int) length];
+        byte[] content = null;
         try {
             for (int n = 0; n < count; n++) {
                 int from = start + n * (RecordCipher.OVERHEAD + PIECE);
                 byte[] piece = Arrays.copyOfRange(raw, from, Math.min(from + RecordCipher.OVERHEAD + PIECE, raw.length));
-                RecordCipher.openInto(recordKey, aad(id, n, count), piece, content, n * PIECE);
+                if (n == 0) { // nothing that is not of this app takes more memory than its file
+                    byte[] first = RecordCipher.open(recordKey, aad(id, n, count), piece);
+                    content = Arrays.copyOf(first, (int) length);
+                } else {
+                    RecordCipher.openInto(recordKey, aad(id, n, count), piece, content, n * PIECE);
+                }
             }
             return decode(content, raw);
         } catch (InvalidRecordException | IOException | IllegalArgumentException e) {
@@ -188,6 +195,7 @@ final class SyncIndexFile {
 
     /** @throws VaultStorageException if it cannot be written; the old file is still there */
     void write(Index index, Secret recordKey, SecureRandom random) {
+        SqliteVault.deleteLeftovers(file.getParent(), "." + file.getFileName() + "-"); // of a killed run
         byte[] content = encode(index);
         if (content.length > MAX_FILE - (1 << 20)) { // no vault that is still usable; its purges then use the fallback
             content = encode(Index.withoutVectors(index.device(), index.held()));
