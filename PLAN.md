@@ -1,3 +1,5 @@
+Approved: 2026-12-30 (reviewer)
+
 # Plan: run sync cycles by themselves while a vault is open
 
 ## Task
