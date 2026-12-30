@@ -80,6 +80,7 @@ export const fields = {
   "fields.edit.enterSite": "Enter a site name.",
   "fields.edit.enterTitle": "Enter a title.",
   "fields.edit.writeNoteFirst": "Write the note before you mark it secret.",
+  "fields.edit.newNoteTooLong": "Notes can have at most {max} characters. Shorten the text or mark the note as secret.",
   "fields.edit.noteTooLong": "This secret note has {length} characters; notes can have at most {max}, so it stays secret.",
   "fields.edit.notesTooLongTogether": "The secret note and the notes this entry already has are {length} characters together; notes can have at most {max}, so it stays secret.",
   "fields.edit.secretNoteInFields": "The text of this secret note is changed in Fields (Secret note).",

@@ -408,7 +408,7 @@ export function NewKindEntryForm({
       setNotes("");
       setBodyFilled(notes !== "");
     } else {
-      setNotes((bodyRef.current?.value ?? "").slice(0, LIMITS.notes));
+      setNotes(bodyRef.current?.value ?? ""); // whole, also if it is too long for notes: saving says so
       setBodyFilled(false);
     }
     setSecretNote(on);
@@ -461,6 +461,7 @@ export function NewKindEntryForm({
     if (secretNote && utf8Length(bodyRef.current?.value ?? "") > NOTE_BODY_BYTES) {
       return setError(t("fields.secretNote.tooLong", { max: NOTE_BODY_BYTES }));
     }
+    if (notes.length > LIMITS.notes) return setError(t(kind === "note" ? "fields.edit.newNoteTooLong" : "server.TEXT_TOO_LONG.notes", { max: LIMITS.notes }));
     const tagProblem = parseTags(tags).problem;
     if (tagProblem) return setError(tagProblem);
     const expiresProblem = dateProblem(t("fields.expires.label"), expires);
