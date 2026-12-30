@@ -1370,7 +1370,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     + " the previous re-key (\"Forget passwords from before the re-key\"), or delete entries with tokens"
                     + " made outside the vault, then re-key.", Map.of("max", Keyring.MAX_KEYS));
         }
-        if (!rekeyWhileSyncing && device() != null && syncIndex() != null) {
+        // without a readable local configuration only the vault can tell, by its device registry
+        if (!rekeyWhileSyncing && (device() == null ? !liveState().devices().isEmpty() : syncIndex() != null)) {
             throw new RefusedException(Code.REKEY_WHILE_SYNCING, "The vault syncs through a folder, and the other devices"
                     + " could not open it after a re-key. Stop syncing on every device, re-key, then set up the sync again.");
         }
