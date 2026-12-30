@@ -636,4 +636,22 @@ class RekeyTest {
             readOnly.close();
         }
     }
+
+    /** The other devices would not have the new key. Without the sync, the same vault can be re-keyed. */
+    @Test
+    void aVaultThatSyncsIsNotRekeyed() throws Exception {
+        SyncedDevices devices = new SyncedDevices(dir.resolve("devices"));
+        String master = "a long master passphrase";
+        try (SqliteVault syncing = devices.first("mac", "a.example")) {
+            long generation = syncing.generationForTest();
+            RefusedException refused = assertThrows(RefusedException.class,
+                    () -> rekey(syncing, master, NEW, null, null, false));
+            assertEquals(Code.REKEY_WHILE_SYNCING, refused.code());
+            assertEquals(generation, syncing.generationForTest());
+        }
+        java.nio.file.Path copy = java.nio.file.Files.copy(devices.file("mac"), dir.resolve("copy.db"));
+        try (SqliteVault alone = SyncedDevices.open(copy)) {
+            rekey(alone, master, NEW, null, null, false);
+        }
+    }
 }

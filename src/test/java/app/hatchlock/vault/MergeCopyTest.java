@@ -470,7 +470,10 @@ class MergeCopyTest {
         for (VaultAction change : List.<VaultAction>of(
                 v -> v.update(idOf(v, "a.example"), draft("a.example", "three")),
                 v -> v.setBrowserAccess(false),
-                v -> RekeyTest.rekey(v, master, RekeyTest.NEW, null, null, false))) {
+                v -> {
+                    v.allowRekeyWhileSyncingForTest();
+                    RekeyTest.rekey(v, master, RekeyTest.NEW, null, null, false);
+                })) {
             with(file, v -> {
                 change.run(v);
                 assertEquals(v.liveStateForTest().generation(),
@@ -500,6 +503,7 @@ class MergeCopyTest {
             v.setBrowserAccess(true); // committed; what follows is refused
             String after = NewerFormats.sha256(file);
             assertThrows(VaultStorageException.class, () -> v.setBrowserAccess(false));
+            v.allowRekeyWhileSyncingForTest();
             assertThrows(RecoveryCodeNotSavedException.class,
                     () -> RekeyTest.rekey(v, "a long master passphrase", RekeyTest.NEW, null, null, false));
             assertEquals(after, NewerFormats.sha256(file));
