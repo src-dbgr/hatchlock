@@ -1,3 +1,5 @@
+Approved: 2026-12-30 (reviewer)
+
 # Plan: the sync index (concept folder-sync 5.5, 5.8 step 4)
 
 ## Task
