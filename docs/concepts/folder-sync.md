@@ -876,7 +876,8 @@ over; generations of different devices are not comparable.
 In the same transaction, after the records are merged:
 
 * **Settings re-applied.** If `cardNumberHint` is `false`, every writable entry with a non-empty
-  hint is cleared (F7 §16), as a local edit (`rev` + 1, this device's component + 1); likewise for
+  hint is cleared (F7 §16), as a local edit (`rev` + 1, this device's component + 1); if it is `true`, every card
+  number without its hint gets it, also one that came from a vault without hints; likewise for
   later settings that rewrite entries.
 * **Limits** of the result (F7 §14.1 32 MiB of attachments, §15 keyring, §4.6 slots, the state
   record size): if one is broken, the merge refuses. Example: both devices added different

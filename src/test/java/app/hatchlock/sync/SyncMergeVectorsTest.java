@@ -725,6 +725,26 @@ class SyncMergeVectorsTest {
         assertEquals(2, EntryRefs.rev(r.entries().get(card)));
 
         live = snap(A, 0);
+        live.state.lww("cardNumberHint", 3, A, "true", "2026-12-10T08:00:00Z");
+        live.state.other.put("cardNumberHint", "true");
+        peer = snap(B, 1).entry(card, cardEntry).secret(number, "4111 1111 1111 4242");
+        peer.state.lww("cardNumberHint", 2, B, "false", "2026-12-05T08:00:00Z");
+        peer.state.other.put("cardNumberHint", "false");
+        r = merge("T11 cardNumberHint stays true: the hint of an entry from a vault with false is filled", live, peer);
+        assertTrue(Json.text(r.entries().get(card)).contains("\"hint\":\"4242\""));
+        assertEquals(vv(A, 2), meta(r.entries().get(card)).vv());
+
+        TreeMap<String, Long> full = new TreeMap<>();
+        for (int i = 0; i < 32; i++) {
+            full.put("%08x".formatted(i), 1L);
+        }
+        peer = snap(B, 2).entry(card, new Ent("Visa", null).set("kind", "\"card\"").set("username", "\"\"")
+                .set("fields", cardEntry.raw.get("fields")).sync(full, List.of(X), 1)).secret(number, "4111 1111 1111 4242");
+        r = merge("T12 no room in the vector of an entry for the edit that fills its hint: it stays empty", live, peer);
+        assertNull(r.refused());
+        assertTrue(Json.text(r.entries().get(card)).contains("\"hint\":\"\""));
+
+        live = snap(A, 0);
         live.state.other.put("cardNumberHint", "true");
         peer = snap(B, 1);
         peer.state.other.put("cardNumberHint", "false");

@@ -222,7 +222,7 @@ public final class SyncMerge {
             }
             // ---- state (section 9) and settings (section 9.5)
             Obj state = mergeState(in, live, liveSync, accepted, notices);
-            applySettings(in, live.state(), state, entries, secretValues);
+            applySettings(in, state, entries, secretValues);
             // ---- secrets and attachments follow their entries (section 7.5)
             TreeMap<String, SecretOut> secrets = new TreeMap<>();
             TreeMap<String, AttachmentOut> attachments = new TreeMap<>();
@@ -696,13 +696,9 @@ public final class SyncMerge {
 
     // ------------------------------------------------------------------ settings (section 9.5)
 
-    private static void applySettings(MergeInput in, Obj liveState, Obj state, TreeMap<String, Obj> entries,
+    private static void applySettings(MergeInput in, Obj state, TreeMap<String, Obj> entries,
                                       Map<String, byte[]> secretValues) {
-        boolean wasOn = !(liveState.get("cardNumberHint") instanceof Bool(boolean b)) || b;
-        boolean on = !(state.get("cardNumberHint") instanceof Bool(boolean b2)) || b2;
-        if (on && wasOn) {
-            return;
-        }
+        boolean on = !(state.get("cardNumberHint") instanceof Bool(boolean b)) || b;
         // the time of the setting's change, so that every device that re-applies it writes the same content
         Obj setting = Json.obj(Json.obj(Json.obj(state.get("sync")).get("lww")).get("cardNumberHint"));
         String at = setting == null ? null : Json.str(setting.get("at"));
@@ -732,6 +728,9 @@ public final class SyncMerge {
                 Obj next = Json.with(Json.with(Json.with(entry, "fields", new Arr(fields)), "rev", Num.of(rev)),
                         "updated", new Str(updated));
                 SyncMeta meta = SyncMeta.read(ext(entry).get("sync")).plus(in.localDevice(), 1).withRev(rev);
+                if (on && meta.vv().size() > SyncMeta.MAX_MEMBERS) {
+                    continue; // a missing hint is no reason to refuse the merge
+                }
                 requireRoom(new TreeMap<>(meta.vv()));
                 entries.put(e.getKey(), withMeta(next, meta));
             }
