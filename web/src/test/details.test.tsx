@@ -189,6 +189,51 @@ describe("an entry that was changed elsewhere", () => {
     expect(vault.getDetails(id)).toMatchObject({ notes: text, fields: [] });
   });
 
+  it("keeps the notes a secret note already has when it is unmarked, also after a save that failed half way", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const id = vault.idOf("Wi-Fi guest network");
+    vault.addField(id, { kind: "hidden", label: "Note", role: "note.body", value: null }, "the secret text");
+    vault.editContent(id, { ...vault.getDetails(id), notes: "visible notes" });
+    const { user, card } = await openEntry("Wi-Fi guest network");
+    const removeField = vault.removeField.bind(vault);
+    let calls = 0;
+    vault.removeField = (entry, field) => {
+      if (++calls === 1) throw new HttpError(409, "not this time");
+      return removeField(entry, field);
+    };
+    const unmark = async () => {
+      await user.click(within(card).getByRole("button", { name: /Edit/ }));
+      const dialog = await screen.findByRole("dialog", { name: "Edit Wi-Fi guest network" });
+      await user.click(within(dialog).getByRole("checkbox", { name: "Secret note" }));
+      expect(within(dialog).getByText(/put before the notes this entry already has/)).toBeTruthy();
+      await user.click(within(dialog).getByRole("button", { name: "Save" }));
+      return dialog;
+    };
+    const dialog = await unmark();
+    await within(dialog).findByRole("alert");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await unmark();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vault.getDetails(id)).toMatchObject({ notes: "the secret text\n\nvisible notes", fields: [] });
+  });
+
+  it("stays secret if its text and its notes are too long together", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const id = vault.idOf("Wi-Fi guest network");
+    vault.addField(id, { kind: "hidden", label: "Note", role: "note.body", value: null }, "s".repeat(3000));
+    vault.editContent(id, { ...vault.getDetails(id), notes: "n".repeat(3000) });
+    const { user, card } = await openEntry("Wi-Fi guest network");
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Wi-Fi guest network" });
+    await user.click(within(dialog).getByRole("checkbox", { name: "Secret note" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("6,002 characters together");
+    expect(vault.getDetails(id)).toMatchObject({ notes: "n".repeat(3000), fields: [{ role: "note.body" }] });
+  });
+
   it("does not hinder this page's own saves: a second try after one that failed half way", async () => {
     const mock = installMock();
     const vault = mock.server.dir.current;
