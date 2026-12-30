@@ -4225,9 +4225,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             return written;
         }
 
-        /** Removes keys no entry needs any more (deleted entries, tokens dropped from the history). */
-        private void pruneKeyring() {
-            Set<KeyId> current = newKeyringIds != null ? newKeyringIds : keyringIds;
+        /** The keys that the entries as this change leaves them need from the keyring. */
+        private Set<KeyId> neededKeys() {
             Set<KeyId> needed = new HashSet<>();
             for (Map.Entry<UUID, StoredEntry> entry : entries.entrySet()) {
                 if (!removedEntries.contains(entry.getKey()) && !putEntries.containsKey(entry.getKey())) {
@@ -4235,6 +4234,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 }
             }
             putEntries.values().forEach(entry -> needed.addAll(foreignKeys(entry, metadata)));
+            return needed;
+        }
+
+        /** Removes keys no entry needs any more (deleted entries, tokens dropped from the history). */
+        private void pruneKeyring() {
+            Set<KeyId> current = newKeyringIds != null ? newKeyringIds : keyringIds;
+            Set<KeyId> needed = neededKeys();
             if (needed.containsAll(current)) {
                 return;
             }
@@ -4701,17 +4707,21 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         FolderSetup setup = requireSyncing();
         Set<String> marked = new HashSet<>(setup.retire());
         marked.retainAll(merged);
-        // the id was replaced after another device had removed it: the user decides whether this computer comes back
-        if (!liveState().devices().contains(deviceId) && !setup.retire().isEmpty()
-                && LocalMerge.isRemoved(state.json(), setup.retire().getLast())) {
-            throw new SyncSetupException(SyncSetupException.Problem.REMOVED, "This computer was removed from sync");
-        }
+        requireNotRemoved(setup);
         JsonValue.Obj next = LocalMerge.registered(state.json(), deviceId,
                 LocalMerge.labelOf(state.json(), setup.retire(), setup.label()), marked, Instant.now().toString());
         if (next != state.json()) {
             Change change = new Change();
             change.setState(VaultState.parse(next.canonical()));
             change.commit();
+        }
+    }
+
+    /** A computer that another device removed stops syncing, also under a new id, until the user sets it up again. */
+    private void requireNotRemoved(FolderSetup setup) {
+        if (LocalMerge.isRemoved(state.json(), deviceId) || !liveState().devices().contains(deviceId)
+                && !setup.retire().isEmpty() && LocalMerge.isRemoved(state.json(), setup.retire().getLast())) {
+            throw new SyncSetupException(SyncSetupException.Problem.REMOVED, "This computer was removed from sync");
         }
     }
 
@@ -4853,6 +4863,266 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         KdfParameters kdfParameters = rows.metadata().kdf();
         return new Envelope.Unlock(rows.metadata().tokenSalt(), kdfParameters.memoryKiB(), kdfParameters.iterations(),
                 kdfParameters.parallelism(), unlock);
+    }
+
+    // ------------------------------------------------------------------ sync: the snapshots of the others
+
+    /** A snapshot of another device on its way into the vault; {@code rows} once they are verified. */
+    private static final class Arrived {
+        private final int index;
+        private final ExchangeFolder.Pulled pulled;
+        private final SnapshotsOutcome.Verdict merged;
+        private VaultRepository file;
+        private Loaded rows;
+
+        Arrived(int index, ExchangeFolder.Pulled pulled, SnapshotsOutcome.Verdict merged) {
+            this.index = index;
+            this.pulled = pulled;
+            this.merged = merged;
+        }
+
+        Envelope.Header header() {
+            return pulled.header();
+        }
+
+        /** What only one content may have: the device with its sequence number. */
+        String number() {
+            return header().devHex() + "/" + header().seq();
+        }
+
+        String ident() {
+            return java.util.HexFormat.of().formatHex(header().ident());
+        }
+    }
+
+    /** One file does not take part; the others do. */
+    private static final class LeftOut extends Exception {
+        @java.io.Serial
+        private static final long serialVersionUID = 1L;
+
+        private final SnapshotsOutcome.Verdict verdict;
+
+        LeftOut(SnapshotsOutcome.Verdict verdict, String reason, Throwable cause) {
+            super(reason, cause);
+            this.verdict = verdict;
+        }
+
+        static LeftOut damaged(String reason, Throwable cause) {
+            return new LeftOut(SnapshotsOutcome.Verdict.DAMAGED, reason, cause);
+        }
+    }
+
+    /**
+     * Merges snapshots of the other devices into this vault (concept folder-sync 3.4 step 3, 3.6 steps 4 to 7): decides
+     * by the authenticated header what each file is, verifies the payload of those to merge exactly as an unlock verifies
+     * the vault and against its header, checks every attachment that this vault lacks, and merges all of them at once in
+     * one transaction, which is verified before it commits. A file that fails is left out, never the others. The slots
+     * stay as they are. With no file to merge it still brings the vault's own vectors and state up to date (5.2).
+     *
+     * @param pulled files that {@link ExchangeFolder#read} verified, in any order. The payloads stay the caller's
+     * @throws SyncSetupException       if this computer was removed on another device; nothing was written
+     * @throws IllegalStateException    if the vault does not sync through a folder
+     * @throws RefusedException         {@link Code#MERGE_REFUSED} if the merged vault would break a limit
+     *                                  (docs/sync-1.md 5.4); nothing was written
+     * @throws HeapCheck.Refused        if the app has too little memory for it right now; nothing was written
+     * @throws VaultStorageException    if a file on this computer cannot be read or written
+     */
+    synchronized SnapshotsOutcome mergeSnapshots(List<ExchangeFolder.Pulled> pulled) {
+        requireUnlocked();
+        requireWritable();
+        requireNotRemoved(requireSyncing());
+        SnapshotsOutcome.File[] files = new SnapshotsOutcome.File[pulled.size()];
+        List<Arrived> arrived = new ArrayList<>();
+        for (int i = 0; i < files.length; i++) {
+            ExchangeFolder.Pulled file = pulled.get(i);
+            if (file.status() != ExchangeFolder.Status.VERIFIED) {
+                throw new IllegalArgumentException("not a verified file");
+            }
+            SnapshotsOutcome.Verdict verdict = verdict(file.header());
+            files[i] = new SnapshotsOutcome.File(file, verdict, null);
+            if (verdict == SnapshotsOutcome.Verdict.MERGED || verdict == SnapshotsOutcome.Verdict.MERGED_IMPLAUSIBLE) {
+                arrived.add(new Arrived(i, file, verdict));
+            }
+        }
+        VaultRepository.Records own = repository.records();
+        long[] size = {own.count(), own.bytes()};
+        each(arrived, files, one -> {
+            VaultRepository.Records records = openSnapshot(one);
+            size[0] += records.count();
+            size[1] += records.bytes();
+        });
+        requireHeap(mergeRecordCost(size[0], size[1]));
+        each(arrived, files, this::verifySnapshot);
+        requireHeap(MERGE_CHECK_COST * arrived.stream().mapToLong(one -> newAttachmentBytes(one.rows)).sum());
+        Map<String, Arrived> chosen = new HashMap<>(); // docs/sync-1.md 11.1: one content per number, in whatever order
+        each(arrived, files, one -> {
+            try {
+                requireNewAttachments(one.file, one.rows);
+            } catch (AttachmentDamagedException e) {
+                throw LeftOut.damaged("attachment", e);
+            } catch (VaultStorageException e) {
+                throw damagedUnlessStorage("attachment", e);
+            }
+            chosen.merge(one.number(), one, (a, b) -> b.ident().compareTo(a.ident()) < 0 ? b : a);
+        });
+        each(arrived, files, one -> {
+            Arrived kept = chosen.get(one.number());
+            if (kept != one) {
+                throw new LeftOut(kept.ident().equals(one.ident()) ? SnapshotsOutcome.Verdict.KNOWN
+                        : SnapshotsOutcome.Verdict.REUSED_NUMBER, null, null);
+            }
+        });
+        boolean newId = arrived.stream().anyMatch(one -> identity.usedElsewhere(heldVersions(one.rows.entries().values(),
+                one.rows.tombstones())));
+        if (newId) {
+            use(identity.renewed(heldVersions(entries.values(), tombstoneRecords), liveState(), random));
+            requireSyncing(); // no id for this session only, as in the manual merge: the others would see its counters
+        }
+        return merge(arrived, files, newId);
+    }
+
+    /** What the authenticated header alone says of a file (concept 3.7, 6.2); {@code MERGED}: it is to be merged. */
+    private SnapshotsOutcome.Verdict verdict(Envelope.Header header) {
+        LiveState live = liveState();
+        String ident = java.util.HexFormat.of().formatHex(header.ident());
+        if (!header.epochHex().equals(live.epoch())) {
+            return SnapshotsOutcome.Verdict.OTHER_EPOCH;
+        }
+        if (header.devHex().equals(deviceId)) {
+            return switch (identity.record().classifyOwn(live, header.seq(), ident)) {
+                case OWN_COPY -> SnapshotsOutcome.Verdict.OWN;
+                case ROLLBACK -> SnapshotsOutcome.Verdict.OWN_OLDER;
+                case SPLIT -> SnapshotsOutcome.Verdict.OWN_SPLIT;
+                case IMPLAUSIBLE -> SnapshotsOutcome.Verdict.OWN_IMPLAUSIBLE;
+            };
+        }
+        if (LocalMerge.isRemoved(state.json(), header.devHex())) {
+            return SnapshotsOutcome.Verdict.REMOVED_DEVICE;
+        }
+        return switch (LocalMerge.classifyPeer(state.json(), live.epoch(), header.devHex(), header.seq(), ident)) {
+            case MERGE -> SnapshotsOutcome.Verdict.MERGED;
+            case IMPLAUSIBLE -> SnapshotsOutcome.Verdict.MERGED_IMPLAUSIBLE;
+            case OLDER -> SnapshotsOutcome.Verdict.OLDER;
+            case REUSED -> SnapshotsOutcome.Verdict.REUSED_NUMBER;
+            case KNOWN -> SnapshotsOutcome.Verdict.KNOWN;
+        };
+    }
+
+    @FunctionalInterface
+    private interface Step {
+        void run(Arrived one) throws LeftOut;
+    }
+
+    /** Runs a step for every file; one that fails gets its verdict and goes no further. */
+    private static void each(List<Arrived> arrived, SnapshotsOutcome.File[] files, Step step) {
+        arrived.removeIf(one -> {
+            try {
+                step.run(one);
+                return false;
+            } catch (LeftOut e) {
+                files[one.index] = new SnapshotsOutcome.File(one.pulled, e.verdict, e.getMessage());
+                return true;
+            }
+        });
+    }
+
+    /** The format from the file's first bytes, without SQLite; then the file and its schema (3.6 steps 5 and 6). */
+    private static VaultRepository.Records openSnapshot(Arrived one) throws LeftOut {
+        VaultRepository.Header start;
+        try {
+            start = VaultRepository.readHeader(one.pulled.payload()).orElseThrow(() -> LeftOut.damaged("database", null));
+        } catch (java.io.IOException e) { // this computer's fault, not the file's
+            throw new VaultStorageException("Cannot read " + one.pulled.payload() + ": " + e.getMessage(), e);
+        }
+        if (start.version() > VaultRepository.SCHEMA_VERSION) {
+            throw new LeftOut(SnapshotsOutcome.Verdict.NEWER_FORMAT, null, null);
+        }
+        if (!VaultRepository.isVaultVersion(start.version()) || start.wal()) {
+            throw LeftOut.damaged("database", null);
+        }
+        one.file = new VaultRepository(one.pulled.payload(), true);
+        try {
+            one.file.requireIntact();
+            return one.file.records();
+        } catch (VaultStorageException e) { // VaultCorruptedException included
+            throw damagedUnlessStorage("database", e);
+        }
+    }
+
+    private static LeftOut damagedUnlessStorage(String reason, VaultStorageException e) {
+        if (VaultRepository.isStorageFailure(e)) {
+            throw e;
+        }
+        return LeftOut.damaged(reason, e);
+    }
+
+    /** The payload as an unlock verifies a vault, then against its header and this vault (3.6 step 6). */
+    private void verifySnapshot(Arrived one) throws LeftOut {
+        Snapshot rows;
+        try {
+            rows = one.file.loadSnapshot7(record -> Manifest.counts7(openRecord(recordKey, Manifest.AAD, record,
+                    "The manifest of a snapshot")));
+            one.rows = verify7(recordKey, rows);
+        } catch (VaultStorageException e) {
+            throw damagedUnlessStorage("vault", e);
+        }
+        Envelope.Header header = one.header();
+        KdfParameters kdfParameters = rows.metadata().kdf();
+        if (!Arrays.equals(rows.metadata().tokenSalt(), metadata.tokenSalt()) || !kdfParameters.equals(metadata.kdf())
+                || !header.unlock().matches(rows.metadata().tokenSalt(), kdfParameters.memoryKiB(),
+                        kdfParameters.iterations(), kdfParameters.parallelism(), rows.slots().stream()
+                                .map(s -> new Envelope.UnlockSlot(s.id(), s.kind(), s.params(), s.wrapped())).toList())) {
+            throw LeftOut.damaged("unlock", null);
+        }
+        if (!Arrays.equals(sha256(rows.manifest()), header.ident())) {
+            throw LeftOut.damaged("ident", null);
+        }
+        LiveState live = liveState();
+        String problem = LocalMerge.snapshotProblem(one.rows.state().json(), live.syncId(), live.epoch(),
+                header.devHex(), header.seq());
+        if (problem != null) {
+            throw LeftOut.damaged(problem, null);
+        }
+    }
+
+    private SnapshotsOutcome merge(List<Arrived> arrived, SnapshotsOutcome.File[] files, boolean newId) {
+        List<byte[]> plaintexts = new ArrayList<>();
+        try {
+            app.hatchlock.sync.SyncModel.Snapshot live = model(entries, secretRecords, tombstoneRecords,
+                    attachmentRecords, slots, slotMetas, stateRecord, manifest.generation(), metadata, plaintexts);
+            Map<Arrived, Source> sources = new java.util.LinkedHashMap<>();
+            for (Arrived one : arrived) {
+                app.hatchlock.sync.SyncModel.Snapshot rows = model(one.rows.entries(), one.rows.secrets(),
+                        one.rows.tombstones(), one.rows.attachments(), one.rows.slots(), one.rows.metas(),
+                        one.rows.stateRecord(), 0, metadata, plaintexts);
+                sources.put(one, new Source(one.file, one.rows, new app.hatchlock.sync.SyncModel.Snapshot(
+                        one.header().devHex(), rows.epoch(), one.header().seq(), one.ident(), 0, rows.entries(),
+                        rows.tombstones(), rows.secrets(), rows.attachments(), rows.slots(), rows.keyring(), rows.state())));
+            }
+            LocalMerge.SnapshotMerge merge = LocalMerge.mergeSnapshots(live,
+                    sources.values().stream().map(Source::model).toList(), vaultParams(), deviceId, Instant.now().toString());
+            app.hatchlock.sync.SyncModel.MergeResult result = merge.result();
+            if (result.refused() != null) {
+                throw mergeRefused(result.refused(), null);
+            }
+            each(arrived, files, one -> {
+                for (app.hatchlock.sync.SyncModel.Exclusion out : result.excluded()) {
+                    if (out.device().equals(one.header().devHex()) && out.seq() == one.header().seq()) {
+                        sources.remove(one);
+                        throw new LeftOut(out.reason().startsWith("damaged") ? SnapshotsOutcome.Verdict.DAMAGED
+                                : SnapshotsOutcome.Verdict.NO_ROOM, out.reason(), null);
+                    }
+                }
+            });
+            MergeOutcome done = applyMerge(result, live, List.copyOf(sources.values()), null);
+            List<String> joined = result.notices().stream().filter(n -> n.startsWith("new-device "))
+                    .map(n -> n.substring("new-device ".length())).toList();
+            return new SnapshotsOutcome(List.of(files), done.changed(), merge.news(), done.added(), done.updated(),
+                    done.removed(), done.copies(), done.settings(), result.slots(), joined,
+                    result.notices().contains("this-device-removed"), newId);
+        } finally {
+            plaintexts.forEach(SqliteVault::wipe);
+        }
     }
 
     /** After every commit: this computer remembers how far the vault got ({@link DeviceIdentity#committed}). */
@@ -5118,7 +5388,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * verified; {@code bytes} is the length of the {@code records} of both.
      */
     static long mergeRecordCost(long records, long bytes) {
-        return (4L << 20) + 24L * 1024 * records + 60 * bytes;
+        return (4L << 20) + 36L * 1024 * records + 60 * bytes;
     }
 
     /** What writing the entries a merge changes or adds costs on top; {@code bytes} is the length of their JSON. */
@@ -5159,6 +5429,39 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new RefusedException(Code.MERGE_REFUSED, message, Map.of("problem", reason), cause);
     }
 
+    /** A verified file whose records take part in a merge: for its chunks, its keyring, and as the merge reads it. */
+    private record Source(VaultRepository file, Loaded rows, app.hatchlock.sync.SyncModel.Snapshot model) {
+    }
+
+    private long newAttachmentBytes(Loaded rows) {
+        return rows.attachmentHeaders().entrySet().stream()
+                .filter(header -> !attachmentRecords.containsKey(header.getKey()))
+                .mapToLong(header -> header.getValue().size()).sum();
+    }
+
+    /**
+     * F7 §14.4 for every attachment that this vault does not hold (concept 3.6 step 7): the manifest covers chunks by id
+     * only, so a changed chunk would pass it.
+     */
+    private void requireNewAttachments(VaultRepository file, Loaded rows) {
+        for (Map.Entry<String, AttachmentHeader> header : rows.attachmentHeaders().entrySet()) {
+            if (!attachmentRecords.containsKey(header.getKey())) {
+                byte[] content = new byte[(int) header.getValue().size()];
+                try {
+                    readAttachment(file, header.getKey(), header.getValue(), content);
+                } finally {
+                    wipe(content);
+                }
+            }
+        }
+    }
+
+    private app.hatchlock.sync.SyncModel.VaultParams vaultParams() {
+        KdfParameters kdfParameters = metadata.kdf();
+        return new app.hatchlock.sync.SyncModel.VaultParams(java.util.HexFormat.of().formatHex(metadata.tokenSalt()),
+                kdfParameters.memoryKiB(), kdfParameters.iterations(), kdfParameters.parallelism());
+    }
+
     private MergeOutcome mergeFrom(VaultRepository copy, String sha256) {
         Metadata copyMeta;
         try {
@@ -5180,22 +5483,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         } catch (VaultCorruptedException e) {
             throw mergeRefused("damaged", e);
         }
-        requireHeap(MERGE_CHECK_COST * copied.attachmentHeaders().entrySet().stream()
-                .filter(header -> !attachmentRecords.containsKey(header.getKey()))
-                .mapToLong(header -> header.getValue().size()).sum());
-        // F7 §14.4 for every attachment the vault does not hold (concept 3.6 step 7): the manifest covers chunks
-        // by id only, so a changed chunk would pass it
-        for (Map.Entry<String, AttachmentHeader> header : copied.attachmentHeaders().entrySet()) {
-            if (!attachmentRecords.containsKey(header.getKey())) {
-                byte[] content = new byte[(int) header.getValue().size()];
-                try {
-                    readAttachment(copy, header.getKey(), header.getValue(), content);
-                } catch (AttachmentDamagedException | VaultCorruptedException e) {
-                    throw mergeRefused("damaged", e);
-                } finally {
-                    wipe(content);
-                }
-            }
+        requireHeap(MERGE_CHECK_COST * newAttachmentBytes(copied));
+        try {
+            requireNewAttachments(copy, copied);
+        } catch (AttachmentDamagedException | VaultCorruptedException e) {
+            throw mergeRefused("damaged", e);
         }
         if (device() == null) { // no local configuration: an id for this session, never used after it
             deviceId = LocalMerge.newDeviceId(random);
@@ -5215,11 +5507,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     copied.tombstones(), copied.attachments(), copied.slots(), copied.metas(), copied.stateRecord(), 0,
                     copyMeta, plaintexts);
             String ident = java.util.HexFormat.of().formatHex(sha256(copied.manifestRecord()));
-            KdfParameters kdfParameters = metadata.kdf();
-            app.hatchlock.sync.SyncModel.VaultParams params = new app.hatchlock.sync.SyncModel.VaultParams(
-                    java.util.HexFormat.of().formatHex(metadata.tokenSalt()), kdfParameters.memoryKiB(),
-                    kdfParameters.iterations(), kdfParameters.parallelism());
-            app.hatchlock.sync.SyncModel.MergeResult result = LocalMerge.mergeCopy(live, other, ident, params,
+            app.hatchlock.sync.SyncModel.MergeResult result = LocalMerge.mergeCopy(live, other, ident, vaultParams(),
                     device(), Instant.now().toString(), randomBytes(32));
             if (result.refused() != null) {
                 throw mergeRefused(result.refused(), null);
@@ -5228,7 +5516,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 String reason = result.excluded().getFirst().reason();
                 throw mergeRefused(reason.equals("damaged-state") ? "damaged" : reason, null);
             }
-            return applyMerge(result, live, other, copy, copied, sha256);
+            return applyMerge(result, live, List.of(new Source(copy, copied, other)), sha256);
         } finally {
             plaintexts.forEach(SqliteVault::wipe);
         }
@@ -5283,11 +5571,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 entryJson, tombstoneJson, secretPlain, headers, slotModel, List.of(), stateJson);
     }
 
-    /** Writes the merge result: only what differs from the vault, verified before the commit. */
+    /** Writes the result of a merge with these files: only what differs from the vault, verified before the commit. */
     private MergeOutcome applyMerge(app.hatchlock.sync.SyncModel.MergeResult result,
-                                    app.hatchlock.sync.SyncModel.Snapshot live,
-                                    app.hatchlock.sync.SyncModel.Snapshot other, VaultRepository copy, Loaded copied,
-                                    String sha256) {
+                                    app.hatchlock.sync.SyncModel.Snapshot live, List<Source> sources, String sha256) {
         byte[] kSync = java.util.HexFormat.of().parseHex(LocalMerge.syncId(result.state()));
         Change change = new Change();
         change.verifyFirst = true;
@@ -5371,10 +5657,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     continue;
                 }
                 String source = a.getKey();
-                if (!other.attachments().containsKey(source)) {
-                    source = originalAttachment(a.getKey(), result.copies(), kSync, live, other);
+                if (fileWith(source, sources) == null) {
+                    source = originalAttachment(a.getKey(), result.copies(), kSync, live, sources);
                 }
-                VaultRepository from = live.attachments().containsKey(source) ? repository : copy;
+                VaultRepository from = live.attachments().containsKey(source) ? repository : fileWith(source, sources);
                 byte[] headerJson = a.getValue().header().canonical();
                 AttachmentHeader header = AttachmentHeader.parse(headerJson);
                 byte[] content = new byte[(int) header.size()];
@@ -5393,7 +5679,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     change.removeAttachment(id);
                 }
             }
-            mergeKeyrings(change, copied.keyring());
+            mergeKeyrings(change, sources);
             if (!Arrays.equals(live.state().canonical(), result.state().canonical())) {
                 change.setState(VaultState.parse(result.state().canonical()));
             }
@@ -5419,12 +5705,21 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new MergeOutcome(true, added, updated, removed, copies, held, settings, sha256);
     }
 
+    /** The first file that holds this attachment (all that do hold the same, docs/sync-1.md 5.2); null if none does. */
+    private static VaultRepository fileWith(String attachment, List<Source> sources) {
+        for (Source source : sources) {
+            if (source.model().attachments().containsKey(attachment)) {
+                return source.file();
+            }
+        }
+        return null;
+    }
+
     /** The attachment a conflict copy's attachment with a derived id was copied from (concept 4.3). */
     private static String originalAttachment(String id, List<app.hatchlock.sync.SyncModel.Copy> copies, byte[] kSync,
-                                             app.hatchlock.sync.SyncModel.Snapshot live,
-                                             app.hatchlock.sync.SyncModel.Snapshot other) {
+                                             app.hatchlock.sync.SyncModel.Snapshot live, List<Source> sources) {
         Set<String> known = new java.util.TreeSet<>(live.attachments().keySet());
-        known.addAll(other.attachments().keySet());
+        sources.forEach(source -> known.addAll(source.model().attachments().keySet()));
         for (app.hatchlock.sync.SyncModel.Copy c : copies) {
             for (String original : known) {
                 if (LocalMerge.derivedId(kSync, "copy-attachment", c.id(), original).equals(id)) {
@@ -5436,42 +5731,52 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /**
-     * The keyring of a merge: the vault's keys and those of the copy (F7 §15, docs/sync-1.md 9.6); the commit then
-     * keeps only the keys an entry needs. One key id with two keys is damage.
+     * The keyring of a merge (F7 §15, docs/sync-1.md 9.6): the vault's keys and those of the files. One key id with two
+     * keys is damage, whether an entry needs it or not; then only the keys that an entry of the result needs count.
      */
-    private void mergeKeyrings(Change change, byte[] copyKeyring) {
-        byte[] keys = Keyring.open(recordKey, keyringRecord);
-        byte[] theirs = Keyring.open(recordKey, copyKeyring);
-        Set<KeyId> ids = new HashSet<>(keyringIds);
-        boolean grew = false;
+    private void mergeKeyrings(Change change, List<Source> sources) {
+        List<byte[]> plaintexts = new ArrayList<>();
+        Map<KeyId, byte[]> all = new java.util.LinkedHashMap<>();
         try {
-            for (int offset = 0; offset < theirs.length; offset += Keyring.ENTRY_LENGTH) {
-                KeyId id = Keyring.idAt(theirs, offset);
-                byte[] key = Arrays.copyOfRange(theirs, offset + Keyring.ENTRY_LENGTH - KeyDerivationFunction.KEY_LENGTH,
-                        offset + Keyring.ENTRY_LENGTH);
-                try (Secret own = Keyring.key(keys, id); Secret their = Secret.wrap(key)) {
-                    if (own != null) {
-                        if (!MessageDigest.isEqual(own.bytes(), their.bytes())) {
-                            throw mergeRefused("keyring-conflict", null);
-                        }
-                        continue;
-                    }
-                    if (keys.length / Keyring.ENTRY_LENGTH >= Keyring.MAX_KEYS) {
-                        throw mergeRefused("keyring-full", null);
-                    }
-                    byte[] extended = Keyring.append(keys, id, their);
-                    wipe(keys);
-                    keys = extended;
-                    ids.add(id);
-                    grew = true;
+            byte[] own = Keyring.open(recordKey, keyringRecord);
+            plaintexts.add(own);
+            collectKeys(own, all, plaintexts);
+            for (Source source : sources) {
+                byte[] theirs = Keyring.open(recordKey, source.rows().keyring());
+                plaintexts.add(theirs);
+                collectKeys(theirs, all, plaintexts);
+            }
+            Set<KeyId> needed = change.neededKeys();
+            all.keySet().retainAll(needed);
+            if (all.size() > Keyring.MAX_KEYS) {
+                throw mergeRefused("keyring-full", null);
+            }
+            if (keyringIds.containsAll(all.keySet())) {
+                return; // nothing new; the commit removes what no entry needs any more
+            }
+            byte[] keys = new byte[0];
+            for (Map.Entry<KeyId, byte[]> entry : all.entrySet()) {
+                try (Secret key = Secret.wrap(entry.getValue())) {
+                    keys = Keyring.append(keys, entry.getKey(), key);
+                    plaintexts.add(keys);
                 }
             }
-            if (grew) {
-                change.setKeyring(Keyring.seal(recordKey, keys, random), ids);
-            }
+            change.setKeyring(Keyring.seal(recordKey, keys, random), new HashSet<>(all.keySet()));
         } finally {
-            wipe(keys);
-            wipe(theirs);
+            plaintexts.forEach(SqliteVault::wipe);
+        }
+    }
+
+    /** Adds the keys of an opened keyring; {@code plaintexts} gets every copy made of one, for the caller to wipe. */
+    private static void collectKeys(byte[] keyring, Map<KeyId, byte[]> all, List<byte[]> plaintexts) {
+        for (int offset = 0; offset < keyring.length; offset += Keyring.ENTRY_LENGTH) {
+            byte[] key = Arrays.copyOfRange(keyring, offset + Keyring.ENTRY_LENGTH - KeyDerivationFunction.KEY_LENGTH,
+                    offset + Keyring.ENTRY_LENGTH);
+            plaintexts.add(key);
+            byte[] had = all.putIfAbsent(Keyring.idAt(keyring, offset), key);
+            if (had != null && !MessageDigest.isEqual(had, key)) {
+                throw mergeRefused("keyring-conflict", null);
+            }
         }
     }
 

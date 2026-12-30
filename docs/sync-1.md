@@ -524,6 +524,11 @@ With `s` the peer's recorded `seen` (number and 16-hex ident; none: number 0) an
 | `KNOWN` (`already-merged`) | `seq = s.seq` and the first 16 hex digits of `ident` equal `s.ident` |
 | `REUSED` (`reused-seq`) | `seq = s.seq` and another ident |
 
+**One number, two idents in one merge.** If files that pass every check of FS 3.6 name one device with one `seq` and
+different idents, only the one with the smallest ident (as bytes) takes part; the others count as `REUSED`. The choice
+does not depend on the order of the files, so that every device that sees both takes the same one. Files of one device
+with different numbers all take part, each compared with the recorded number.
+
 ### 11.2 A file with this device's id
 
 With this device's last published number `L` (0 if none in this epoch) and its last (up to 16) publishes

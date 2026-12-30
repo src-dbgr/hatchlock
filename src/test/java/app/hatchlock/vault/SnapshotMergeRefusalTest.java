@@ -1,0 +1,450 @@
+package app.hatchlock.vault;
+
+import app.hatchlock.FastTestKdf;
+import app.hatchlock.message.RefusedException;
+import app.hatchlock.password.Password;
+import app.hatchlock.password.PasswordPolicy;
+import app.hatchlock.sync.Envelope;
+import app.hatchlock.sync.ExchangeFolder.Pulled;
+import app.hatchlock.sync.LocalMerge;
+import app.hatchlock.sync.SyncSetupException;
+import app.hatchlock.vault.JsonValue.Obj;
+import app.hatchlock.vault.SnapshotsOutcome.Verdict;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Set;
+
+import static app.hatchlock.vault.SyncedDevices.device;
+import static app.hatchlock.vault.SyncedDevices.draft;
+import static app.hatchlock.vault.SyncedDevices.edit;
+import static app.hatchlock.vault.SyncedDevices.id;
+import static app.hatchlock.vault.SyncedDevices.notes;
+import static app.hatchlock.vault.SyncedDevices.verdicts;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Files that must not be merged although their tag is right (concept folder-sync 3.3, 3.6 steps 4 to 7, 3.7, 6.2): each
+ * is told apart, changes nothing, and does not keep the others out.
+ */
+class SnapshotMergeRefusalTest {
+
+    @TempDir
+    Path dir;
+    private SyncedDevices devices;
+    private SqliteVault mac;
+    private SqliteVault pc;
+    private SqliteVault tablet;
+
+    /** Three devices; the pc's snapshot has an edit and an attachment that the mac lacks, the tablet's an edit. */
+    @BeforeEach
+    void threeDevices() throws Exception {
+        devices = new SyncedDevices(dir);
+        mac = devices.first("mac", "a.example", "b.example");
+        pc = devices.join("pc", "mac");
+        tablet = devices.join("tablet", "mac");
+        mac.mergeSnapshots(List.of());
+        edit(pc, "a.example", "by the pc");
+        pc.attach(id(pc, "a.example"), "scan.pdf", new byte[40_000]);
+        edit(tablet, "b.example", "by the tablet");
+        devices.publish(pc);
+        devices.publish(tablet);
+    }
+
+    @AfterEach
+    void close() {
+        mac.close();
+        pc.close();
+        tablet.close();
+    }
+
+    private Pulled pull(SqliteVault from) throws Exception {
+        return devices.pull(mac, device(from) + ".hlsync");
+    }
+
+    // ------------------------------------------------------------------ crafted files with a valid tag
+
+    /** The header of a crafted file: what the genuine one says unless it is changed. */
+    private static final class Fields {
+        private byte[] dev;
+        private long seq;
+        private byte[] ident;
+        private Envelope.Unlock unlock;
+    }
+
+    @FunctionalInterface
+    private interface Craft {
+        void change(Path payload, Fields header) throws Exception;
+    }
+
+    /** The pc's snapshot with another payload or header under a right tag, as a holder of the vault's key can make it. */
+    private Pulled crafted(Craft craft) throws Exception {
+        Pulled genuine = pull(pc);
+        Fields fields = new Fields();
+        fields.dev = genuine.header().dev();
+        fields.seq = genuine.header().seq();
+        fields.ident = genuine.header().ident();
+        fields.unlock = genuine.header().unlock();
+        craft.change(genuine.payload(), fields);
+        String name = "crafted " + System.nanoTime() + ".hlsync";
+        Envelope.write(mac.snapshotKeyForTest(), fields.dev, fields.seq, fields.ident, fields.unlock, genuine.payload(),
+                devices.exchange().resolve(name));
+        return devices.pull(mac, name);
+    }
+
+    private static void sql(Path file, String sql) throws Exception {
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
+             Statement statement = connection.createStatement()) {
+            statement.executeUpdate(sql);
+        }
+    }
+
+    private static void poke(Path file, long at, int... bytes) throws Exception {
+        ByteBuffer buffer = ByteBuffer.allocate(bytes.length);
+        for (int b : bytes) {
+            buffer.put((byte) b);
+        }
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
+            channel.write(buffer.flip(), at);
+        }
+    }
+
+    /** Changes the payload as a program with the vault's key does; the header then names the new manifest. */
+    private static void asAVault(Path payload, Fields header, java.util.function.Consumer<SqliteVault> change) throws Exception {
+        try (SqliteVault vault = new SqliteVault(payload, new FastTestKdf(), SyncedDevices.RANDOM)) {
+            vault.unlockVault(SyncedDevices.master());
+            change.accept(vault);
+        }
+        header.ident = MessageDigest.getInstance("SHA-256")
+                .digest(new VaultRepository(payload, true).manifestRecord().orElseThrow());
+    }
+
+    private static Craft state(java.util.function.UnaryOperator<String> change) {
+        return (payload, header) -> asAVault(payload, header, vault -> {
+            String before = new String(vault.stateForTest().json().canonical(), UTF_8);
+            String after = change.apply(before);
+            assertNotEquals(before, after);
+            vault.rewriteStateForTest(VaultState.parse(after.getBytes(UTF_8)));
+        });
+    }
+
+    /** Alone the file leaves the vault byte for byte as it was; beside a good one, only the good one is merged. */
+    private void assertLeftOut(Verdict verdict, String reason, Pulled file) throws Exception {
+        String before = NewerFormats.sha256(devices.file("mac"));
+        SnapshotsOutcome alone = mac.mergeSnapshots(List.of(file));
+        assertEquals(List.of(verdict), verdicts(alone), reason);
+        assertEquals(reason, alone.files().getFirst().reason());
+        assertFalse(alone.changed());
+        assertEquals(before, NewerFormats.sha256(devices.file("mac")), reason);
+        assertEquals("[one]", notes(mac, "a.example"));
+    }
+
+    @Test
+    void aCraftedFileIsLeftOutForWhatIsWrongWithIt() throws Exception {
+        assertLeftOut(Verdict.DAMAGED, "database", crafted((payload, header) -> poke(payload, 0, 'X')));
+        assertLeftOut(Verdict.DAMAGED, "database", crafted((payload, header) -> poke(payload, 18, 2, 2)));
+        assertLeftOut(Verdict.DAMAGED, "database", crafted((payload, header) -> poke(payload, 63, 6)));
+        assertLeftOut(Verdict.NEWER_FORMAT, null, crafted((payload, header) -> poke(payload, 63, 8)));
+        assertLeftOut(Verdict.DAMAGED, "database", crafted((payload, header) ->
+                sql(payload, "CREATE TRIGGER t AFTER INSERT ON entries BEGIN DELETE FROM entries; END")));
+        assertLeftOut(Verdict.DAMAGED, "vault", crafted((payload, header) ->
+                sql(payload, "UPDATE entries SET record = zeroblob(length(record))")));
+        assertLeftOut(Verdict.DAMAGED, "vault", crafted((payload, header) ->
+                sql(payload, "DELETE FROM entries WHERE id = (SELECT min(id) FROM entries)")));
+        assertLeftOut(Verdict.DAMAGED, "attachment", crafted((payload, header) -> {
+            try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + payload);
+                 Statement select = connection.createStatement();
+                 ResultSet row = select.executeQuery("SELECT record FROM chunks ORDER BY id LIMIT 1");
+                 PreparedStatement update = connection.prepareStatement(
+                         "UPDATE chunks SET record = ? WHERE id = (SELECT min(id) FROM chunks)")) {
+                assertTrue(row.next());
+                byte[] record = row.getBytes(1);
+                record[record.length - 1] ^= 1; // the manifest covers chunks by id only
+                update.setBytes(1, record);
+                assertEquals(1, update.executeUpdate());
+            }
+        }));
+    }
+
+    @Test
+    void aFileWhosePayloadIsNotWhatItsHeaderSaysIsLeftOut() throws Exception {
+        assertLeftOut(Verdict.DAMAGED, "ident", crafted((payload, header) -> header.ident = new byte[32]));
+        assertLeftOut(Verdict.DAMAGED, "publisher", crafted((payload, header) -> header.seq = 9));
+        assertLeftOut(Verdict.DAMAGED, "publisher", crafted((payload, header) -> header.dev = new byte[] {1, 2, 3, 4}));
+        assertLeftOut(Verdict.DAMAGED, "unlock", crafted((payload, header) -> header.unlock = new Envelope.Unlock(
+                header.unlock.tokenSalt(), header.unlock.m(), header.unlock.t(), header.unlock.p(), List.of())));
+        assertLeftOut(Verdict.DAMAGED, "unlock", crafted((payload, header) -> header.unlock = new Envelope.Unlock(
+                header.unlock.tokenSalt(), header.unlock.m(), header.unlock.t() + 1, header.unlock.p(), header.unlock.slots())));
+        assertLeftOut(Verdict.DAMAGED, "other-vault", crafted(state(json ->
+                json.replaceFirst("\"vault\":\"[0-9a-f]{64}\"", "\"vault\":\"" + "ab".repeat(32) + "\""))));
+        assertLeftOut(Verdict.DAMAGED, "damaged-state", crafted(state(json -> json.replaceFirst("\"forgot\":null", "\"forgot\":1"))));
+        String epoch = mac.liveStateForTest().epoch();
+        assertLeftOut(Verdict.DAMAGED, "epoch", crafted(state(json ->
+                json.replace("[\"" + epoch + "\"]", "[\"" + epoch + "\",\"00000000000000bb\"]"))));
+        assertLeftOut(Verdict.DAMAGED, "epoch", crafted(state(json ->
+                json.replace("\"epoch\":\"" + epoch, "\"epoch\":\"00000000000000bb"))));
+    }
+
+    @Test
+    void theOthersAreMergedAllTheSame() throws Exception {
+        Pulled broken = crafted((payload, header) -> sql(payload, "UPDATE entries SET record = zeroblob(length(record))"));
+        SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(broken, pull(tablet)));
+        assertEquals(List.of(Verdict.DAMAGED, Verdict.MERGED), verdicts(outcome));
+        assertEquals("[by the tablet]", notes(mac, "b.example"));
+        assertEquals("[one]", notes(mac, "a.example"));
+        assertEquals(List.of(Verdict.MERGED), verdicts(mac.mergeSnapshots(List.of(pull(pc)))), "its number is still free");
+    }
+
+    /** One secret id with two contents: which one is right cannot be told, and a secret never changes. */
+    @Test
+    void aFileThatContradictsTheVaultIsLeftOut() throws Exception {
+        mac.addStored(draft("s.example", ""), "the stored password".toCharArray());
+        pc.mergeSnapshots(List.of(devices.pull(pc, devices.publish(mac))));
+        devices.publish(pc);
+        Pulled other = crafted((payload, header) -> asAVault(payload, header, vault ->
+                vault.replaceSecretForTest(vault.secretIdsForTest(id(vault, "s.example")).getFirst(), "another".getBytes(UTF_8))));
+        SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(other, pull(tablet)));
+        assertEquals(List.of(Verdict.DAMAGED, Verdict.MERGED), verdicts(outcome));
+        assertEquals("damaged", outcome.files().getFirst().reason());
+        assertEquals("[one]", notes(mac, "a.example"));
+        try (Password password = mac.password(id(mac, "s.example"))) {
+            assertEquals("the stored password", new String(password.characters()));
+        }
+    }
+
+    @Test
+    void aFileThatBringsTooManyDevicesFindsNoRoom() throws Exception {
+        Pulled many = crafted((payload, header) -> asAVault(payload, header, vault -> {
+            Obj state = vault.stateForTest().json();
+            for (int i = 0; i < 28; i++) {
+                state = LocalMerge.registered(state, "%08x".formatted(i), "x", Set.of(), "2026-12-30T08:00:00Z");
+            }
+            vault.rewriteStateForTest(VaultState.parse(state.canonical()));
+        }));
+        pc.mergeSnapshots(List.of(devices.pull(pc, devices.publish(mac)))); // 3 devices here, 30 there: 33 with the tablet's
+        mac.mergeSnapshots(List.of(pull(tablet)));
+        for (int i = 0; i < 2; i++) {
+            mac.rewriteStateForTest(VaultState.parse(LocalMerge.registered(mac.stateForTest().json(), "ffffff0" + i, "y",
+                    Set.of(), "2026-12-30T08:00:00Z").canonical()));
+        }
+        SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(many));
+        assertEquals(List.of(Verdict.NO_ROOM), verdicts(outcome));
+        assertEquals("too-many-devices", outcome.files().getFirst().reason());
+        assertEquals("[one]", notes(mac, "a.example"));
+    }
+
+    // ------------------------------------------------------------------ numbers and devices
+
+    @Test
+    void anOlderFileAndAReusedNumberAreLeftOut() throws Exception {
+        Pulled first = pull(pc);
+        edit(pc, "a.example", "by the pc, again");
+        devices.publish(pc);
+        mac.mergeSnapshots(List.of(pull(pc)));
+        assertEquals(List.of(Verdict.OLDER), verdicts(mac.mergeSnapshots(List.of(first))));
+        Pulled reused = crafted((payload, header) -> asAVault(payload, header, vault ->
+                vault.add(draft("evil.example", ""), PasswordPolicy.DEFAULT)));
+        assertEquals(List.of(Verdict.REUSED_NUMBER), verdicts(mac.mergeSnapshots(List.of(reused))));
+        assertEquals("[by the pc, again]", notes(mac, "a.example"));
+        assertEquals("[]", notes(mac, "evil.example"));
+    }
+
+    /** Two files with one number of one device: every device merges the same one, whatever their order. */
+    @Test
+    void oneNumberStandsForOneContentInAnyOrder() throws Exception {
+        Pulled second = crafted((payload, header) -> asAVault(payload, header, vault ->
+                vault.add(draft("other.example", ""), PasswordPolicy.DEFAULT)));
+        Pulled first = pull(pc);
+        boolean firstWins = java.util.Arrays.compareUnsigned(first.header().ident(), second.header().ident()) < 0;
+        assertEquals(List.of(firstWins ? Verdict.MERGED : Verdict.REUSED_NUMBER, firstWins ? Verdict.REUSED_NUMBER
+                : Verdict.MERGED), verdicts(mac.mergeSnapshots(List.of(first, second))));
+        tablet.mergeSnapshots(List.of(second, first));
+        assertEquals(notes(mac, "other.example"), notes(tablet, "other.example"));
+    }
+
+    @Test
+    void theSameSnapshotUnderTwoNamesIsMergedOnce() throws Exception {
+        assertEquals(List.of(Verdict.MERGED, Verdict.KNOWN), verdicts(mac.mergeSnapshots(List.of(pull(pc), pull(pc)))));
+    }
+
+    /** A damaged file must not take the number away from the good one, whatever its ident. */
+    @Test
+    void aDamagedFileClaimsNoNumber() throws Exception {
+        Pulled broken = crafted((payload, header) -> sql(payload, "UPDATE entries SET record = zeroblob(length(record))"));
+        Pulled brokenSmall = crafted((payload, header) -> header.ident = new byte[32]);
+        assertEquals(List.of(Verdict.DAMAGED, Verdict.DAMAGED, Verdict.MERGED),
+                verdicts(mac.mergeSnapshots(List.of(broken, brokenSmall, pull(pc)))));
+        assertEquals("[by the pc]", notes(mac, "a.example"));
+    }
+
+    /** Older than another file of the call, but newer than what is recorded: it may hold edits that the other lacks. */
+    @Test
+    void twoNumbersOfOneDeviceAreBothMerged() throws Exception {
+        Pulled first = pull(pc);
+        devices.publish(pc);
+        assertEquals(List.of(Verdict.MERGED, Verdict.MERGED), verdicts(mac.mergeSnapshots(List.of(pull(pc), first))));
+        assertEquals(List.of(Verdict.KNOWN), verdicts(mac.mergeSnapshots(List.of(pull(pc)))), "the larger number counts");
+    }
+
+    /** This computer cannot read its own copy: no verdict about the file, which a cycle would remember. */
+    @Test
+    void aLocalReadErrorIsNoVerdict() throws Exception {
+        Pulled gone = pull(pc);
+        Files.delete(gone.payload());
+        assertThrows(VaultStorageException.class, () -> mac.mergeSnapshots(List.of(gone, pull(tablet))));
+        assertEquals("[one]", notes(mac, "b.example"));
+    }
+
+    @Test
+    void anImplausibleNumberIsMergedButNotRecorded() throws Exception {
+        long far = (1L << 20) + 2;
+        Craft jump = (payload, header) -> {
+            header.seq = far;
+            state(json -> json.replaceFirst("\"seq\":1,\"at\"", "\"seq\":" + far + ",\"at\"")).change(payload, header);
+        };
+        Pulled implausible = crafted(jump);
+        assertEquals(List.of(Verdict.MERGED_IMPLAUSIBLE), verdicts(mac.mergeSnapshots(List.of(implausible))));
+        assertEquals("[by the pc]", notes(mac, "a.example"));
+        assertEquals(List.of(Verdict.MERGED), verdicts(mac.mergeSnapshots(List.of(pull(pc)))), "its real number is not old");
+    }
+
+    @Test
+    void aRemovedDeviceIsIgnoredAndARemovedComputerMergesNothing() throws Exception {
+        Obj state = tablet.stateForTest().json();
+        tablet.rewriteStateForTest(VaultState.parse(LocalMerge.registered(state, device(tablet), "x",
+                Set.of(device(pc)), "2026-12-30T08:00:00Z").canonical()));
+        devices.publish(tablet);
+        mac.mergeSnapshots(List.of(pull(tablet)));
+        assertEquals(List.of(Verdict.REMOVED_DEVICE), verdicts(mac.mergeSnapshots(List.of(pull(pc)))));
+        assertEquals("[one]", notes(mac, "a.example"));
+
+        SnapshotsOutcome told = pc.mergeSnapshots(List.of(devices.pull(pc, device(tablet) + ".hlsync")));
+        assertTrue(told.removedHere());
+        String before = NewerFormats.sha256(devices.file("pc"));
+        assertEquals(SyncSetupException.Problem.REMOVED, assertThrows(SyncSetupException.class,
+                () -> pc.mergeSnapshots(List.of(devices.pull(pc, device(tablet) + ".hlsync")))).problem());
+        assertEquals(before, NewerFormats.sha256(devices.file("pc")));
+    }
+
+    @Test
+    void filesOfThisDevicesOwnIdAreNeverMerged() throws Exception {
+        String own = device(mac) + ".hlsync";
+        devices.publish(mac);
+        Pulled old = devices.pull(mac, own);
+        edit(mac, "a.example", "two");
+        devices.publish(mac);
+        assertEquals(List.of(Verdict.OWN_OLDER, Verdict.OWN), verdicts(mac.mergeSnapshots(List.of(old, devices.pull(mac, own)))));
+
+        byte[] dev = HexFormat.of().parseHex(device(mac));
+        Craft foreign = (payload, header) -> {
+            header.dev = dev;
+            asAVault(payload, header, vault -> vault.add(draft("clone.example", ""), PasswordPolicy.DEFAULT));
+        };
+        for (long seq : new long[] {2, 3}) {
+            assertEquals(List.of(Verdict.OWN_SPLIT), verdicts(mac.mergeSnapshots(List.of(crafted((payload, header) -> {
+                foreign.change(payload, header);
+                header.seq = seq;
+            })))));
+        }
+        assertEquals(List.of(Verdict.OWN_IMPLAUSIBLE), verdicts(mac.mergeSnapshots(List.of(crafted((payload, header) -> {
+            foreign.change(payload, header);
+            header.seq = 1L << 21;
+        })))));
+        assertEquals("[]", notes(mac, "clone.example"));
+    }
+
+    /**
+     * The vault and the local files of this computer went back together, so they agree; another device still has the later
+     * edits. The counters of those edits must not be given out again.
+     */
+    @Test
+    void editsOfThisDeviceThatOnlyAnotherOneHasGiveANewId() throws Exception {
+        mac.close();
+        Path file = devices.file("mac");
+        Path config;
+        try (VaultLock lock = VaultLock.acquire(file)) {
+            config = lock.syncConfig();
+        }
+        Path high = config.resolveSibling(config.getFileName().toString().replace(".json", ".hw"));
+        List<Path> all = List.of(file, config, high);
+        for (Path path : all) {
+            Files.copy(path, dir.resolve("saved " + path.getFileName()));
+        }
+        mac = SyncedDevices.open(file);
+        edit(mac, "a.example", "after the backup");
+        String old = device(mac);
+        tablet.mergeSnapshots(List.of(devices.pull(tablet, devices.publish(mac))));
+        devices.publish(tablet);
+        mac.close();
+        for (Path path : all) {
+            Files.copy(dir.resolve("saved " + path.getFileName()), path, StandardCopyOption.REPLACE_EXISTING);
+        }
+        mac = SyncedDevices.open(file);
+        assertEquals(old, device(mac), "nothing here shows that the computer went back");
+        SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(pull(tablet)));
+        assertTrue(outcome.newId());
+        assertNotEquals(old, device(mac));
+        assertEquals("[after the backup]", notes(mac, "a.example"), "it comes back");
+        mac.registerDevice(Set.of());
+        edit(mac, "b.example", "under the new id");
+        SnapshotsOutcome next = tablet.mergeSnapshots(List.of(devices.pull(tablet, devices.publish(mac))));
+        assertEquals(List.of(Verdict.MERGED), verdicts(next));
+        assertEquals(mac.logicalEntriesForTest(), tablet.logicalEntriesForTest());
+    }
+
+    // ------------------------------------------------------------------ refusals of the whole merge
+
+    @Test
+    void aMergeThatIsRefusedWritesNothing() throws Exception {
+        List<Pulled> files = List.of(pull(pc), pull(tablet));
+        String before = NewerFormats.sha256(devices.file("mac"));
+        HeapCheck.setForTest(() -> 90, () -> 100);
+        try {
+            assertThrows(HeapCheck.Refused.class, () -> mac.mergeSnapshots(files));
+        } finally {
+            HeapCheck.resetForTest();
+        }
+        assertEquals(before, NewerFormats.sha256(devices.file("mac")));
+        byte[] big = new byte[1 << 20];
+        for (int i = 0; i < 17; i++) {
+            mac.attach(mac.add(draft("mac " + i, ""), PasswordPolicy.DEFAULT).id(), "a", big);
+            pc.attach(pc.add(draft("pc " + i, ""), PasswordPolicy.DEFAULT).id(), "a", big);
+        }
+        devices.publish(pc);
+        Pulled over = pull(pc);
+        String full = NewerFormats.sha256(devices.file("mac"));
+        RefusedException refused = assertThrows(RefusedException.class, () -> mac.mergeSnapshots(List.of(over)));
+        assertEquals("attachment-limit", refused.data().get("problem"));
+        assertEquals(full, NewerFormats.sha256(devices.file("mac")));
+    }
+
+    @Test
+    void aVaultThatDoesNotSyncMergesNoSnapshot() throws Exception {
+        Path alone = dir.resolve("alone.db");
+        try (SqliteVault vault = SqliteVault.open(alone, new FastTestKdf(), SyncedDevices.RANDOM)) {
+            TestVaults.create(vault, SyncedDevices.master());
+            assertThrows(IllegalStateException.class, () -> vault.mergeSnapshots(List.of()));
+        }
+    }
+}

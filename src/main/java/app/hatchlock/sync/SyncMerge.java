@@ -921,7 +921,9 @@ public final class SyncMerge {
         TreeMap<String, SyncState.Seen> seen = new TreeMap<>(liveSync.pub().seen());
         for (Snapshot s : accepted) {
             SyncState.Seen had = seen.get(s.device());
-            boolean implausible = notices.contains("implausible-seq " + s.device());
+            SyncState.Seen recorded = liveSync.pub().seen().get(s.device());
+            boolean implausible = Sequences.classifyPeer(recorded == null ? 0 : recorded.seq(),
+                    recorded == null ? null : recorded.ident(), s.seq(), s.ident()) == Sequences.PeerVerdict.IMPLAUSIBLE;
             if (!implausible && (had == null || had.seq() < s.seq())) {
                 seen.put(s.device(), new SyncState.Seen(s.seq(), s.ident().substring(0, 16)));
             }

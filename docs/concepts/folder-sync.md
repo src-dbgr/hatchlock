@@ -915,7 +915,8 @@ these rules apply (3.6 step 4). A peer's snapshot
   service may have restored an old version." (It would change nothing anyway; not merging it keeps
   the report honest.)
 * with the **same number and another `ident`**: the device has two identities (3.3), or the file was
-  replaced by one with a reused number. Not merged, reported.
+  replaced by one with a reused number. Not merged, reported. Of two such files in one cycle, the one with the
+  smaller `ident` is merged, whatever their order (docs/sync-1.md 11.1).
 * with a number **more than 2^20 above** the recorded one: implausible (a device publishes a few
   thousand times a year). It is merged like any snapshot, but the number is **not recorded** and
   the user is told ("iMac's copy carries an implausible sequence number"), so that one file cannot

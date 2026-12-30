@@ -2698,6 +2698,15 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
 * **This device's snapshot** (not used yet). `SqliteVault.makeSnapshot` writes the publisher block, copies the vault to
   `sync/tmp`, compares the copy with the manifest (computed anew over its rows), wraps it in the envelope of
   docs/sync-1.md 14, and records its number locally before it hands the file out.
+* **The others' snapshots** (not used yet). `SqliteVault.mergeSnapshots` takes files whose tag `ExchangeFolder.read`
+  verified. The authenticated header says whether a file is this device's own, of a removed device, older, or known;
+  only a file to merge is opened. Its payload is then read like a vault at the unlock and compared with its header, this
+  vault's key epoch and sync id, and every attachment that the vault lacks is checked against its digest. A file that
+  fails is left out with its reason (`SnapshotsOutcome`), the others are merged in **one** n-way merge and one
+  transaction as below. An error in reading a local copy ends the call instead: it says nothing about the file. If
+  another device holds edits counted under this device's id that the vault lacks, this device takes a new id first.
+  Slots are never taken over, only listed. The heap check counts all files together, about 36 KiB per record and 60
+  bytes per byte (`SnapshotMergeMemoryTest`): with the app's heap of 3 GiB that is some eight devices with 2 000 entries.
 * **`ext.sync` on every edit.** Every write that changes an entry's content (a new `rev`) sets
   the entry's `ext.sync` (F7 §12.3): its version vector with one more edit of this device, its
   bases, and `rev`. Edits of a version without sync since (a `rev` above `ext.sync.rev`) are
@@ -2724,7 +2733,8 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
 * **All or nothing.** Only what differs is written, in one transaction (`BEGIN IMMEDIATE`, the
   manifest compared). Before the commit the vault as the write would leave it is read back and
   verified as an unlock verifies it. Any refusal (damage, an unfinished transaction, another key, a secret id with other
-  content, 32 MiB of attachments in the union, a full keyring) writes nothing and is reported as
+  content, 32 MiB of attachments in the union, more keys of imported tokens than a keyring holds, counting those that
+  an entry of the result needs) writes nothing and is reported as
   `MERGE_REFUSED` with its `problem`. A second merge of the same copy finds nothing to write.
   Secrets are opened into byte arrays that are wiped after the merge (7).
 * **Memory.** Before it reads the records, before it checks the copy's attachments and before it

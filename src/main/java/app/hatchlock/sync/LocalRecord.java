@@ -122,6 +122,12 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
         return new LocalRecord(DeviceCounters.none(device), setup.renewed(device(), live));
     }
 
+    /** What an authenticated file under this device's id is, by its own publishes in the current epoch (docs/sync-1.md 11.2). */
+    public Sequences.OwnVerdict classifyOwn(LiveState live, long sequence, String ident) {
+        return Sequences.classifyOwn(folder.lastSequence(live.epoch()),
+                folder.epoch().equals(live.epoch()) ? folder.publishes() : List.of(), sequence, ident);
+    }
+
     /** The number of the next snapshot: above every one that the vault, this record or the high-water file knows. */
     public long nextSequence(HighWater high, LiveState live) {
         long last = Math.max(live.sequenceOf(device()), folder.lastSequence(live.epoch()));

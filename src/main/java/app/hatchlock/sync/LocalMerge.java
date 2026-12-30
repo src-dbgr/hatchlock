@@ -356,6 +356,72 @@ public final class LocalMerge {
         return otherwise;
     }
 
+    // ------------------------------------------------------------------ the other devices' snapshots (concept 3.4, 3.6)
+
+    /**
+     * What to do with an authenticated file of another device, by the number in its header (concept 6.2). What was seen
+     * counts within an epoch: nothing of it is left after a re-key, also one that the epoch chain does not hold yet.
+     *
+     * @param state the live vault's state record, with a valid {@code sync}
+     * @param epoch the live vault's epoch, which is the file's
+     */
+    public static Sequences.PeerVerdict classifyPeer(Obj state, String epoch, String device, long seq, String ident) {
+        SyncState s = SyncState.of(state);
+        SyncState.Seen seen = s.chain().getLast().equals(epoch) ? s.pub().seen().get(device) : null;
+        return Sequences.classifyPeer(seen == null ? 0 : seen.seq(), seen == null ? null : seen.ident(), seq, ident);
+    }
+
+    /**
+     * What is wrong with the state record of a snapshot (concept 3.6 step 6), or null: it must be of this vault and
+     * say of itself what the file's header says.
+     */
+    public static String snapshotProblem(Obj state, String syncId, String epoch, String device, long seq) {
+        if (!SyncState.valid(state)) {
+            return "damaged-state";
+        }
+        SyncState s = SyncState.of(state);
+        return !s.vault().equals(syncId) ? "other-vault"
+                : !s.chain().getLast().equals(epoch) || !s.pub().epoch().equals(epoch) ? "epoch"
+                : !s.pub().dev().equals(device) || s.pub().seq() != seq ? "publisher" : null;
+    }
+
+    /**
+     * A merge of the live vault with the snapshots of other devices.
+     *
+     * @param news whether the result holds anything from them but what {@code sync.pub} records: what materialisation
+     *             alone changes, and a peer's heartbeat, are no reason to publish (concept 3.4 step 4)
+     */
+    public record SnapshotMerge(MergeResult result, boolean news) {
+    }
+
+    /**
+     * Merges snapshots that passed every check of concept 3.6 into the live vault (docs/sync-1.md, 5), all at once: a
+     * version that is superseded in one of them then never becomes a conflict copy.
+     *
+     * @param live   the live vault, with a valid {@code sync}
+     * @param peers  the snapshots with device, sequence number and ident of their headers; may be empty
+     * @param device this device's id
+     */
+    public static SnapshotMerge mergeSnapshots(Snapshot live, List<Snapshot> peers, VaultParams vault, String device,
+                                               String now) {
+        MergeInput in = new MergeInput(HEX.parseHex(SyncState.of(live.state()).vault()), device, now, vault,
+                new Snapshot(device, live.epoch(), 0, null, live.generation(), live.entries(), live.tombstones(),
+                        live.secrets(), live.attachments(), live.slots(), live.keyring(), live.state()), null, peers);
+        MergeResult result = SyncMerge.merge(in);
+        if (result.refused() != null) {
+            return new SnapshotMerge(result, false);
+        }
+        Snapshot alone = SyncMerge.materialise(in);
+        return new SnapshotMerge(result, !result.entries().equals(alone.entries())
+                || !result.tombstones().equals(alone.tombstones())
+                || !withoutPublisher(result.state()).equals(withoutPublisher(alone.state())));
+    }
+
+    /** The state record with an empty publisher block. */
+    private static Obj withoutPublisher(Obj state) {
+        return Json.with(state, "sync", Json.with(Json.obj(state.get("sync")), "pub", Obj.EMPTY));
+    }
+
     private static Obj withSyncState(Obj state, SyncState sync) {
         return withSyncState(state, sync.toJson());
     }
