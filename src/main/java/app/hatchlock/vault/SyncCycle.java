@@ -154,6 +154,8 @@ final class SyncCycle {
         /** What the header says, of this device's own file only and only while files cannot be read in; anyone may have written it. */
         private Key claimed;
         private final Backoff failures = new Backoff();
+        /** How often this computer could not take the file in. */
+        private int localErrors;
 
         /** The time of a file may come from another computer: after an hour the header is read again all the same. */
         boolean waits(ExchangeFolder.Entry now, Instant at) {
@@ -202,6 +204,8 @@ final class SyncCycle {
     private long maxWrongTagBytes = WRONG_TAG_BYTES;
     private java.util.function.Consumer<List<Pulled>> beforeMerge = files -> {
     };
+    private ReadHook beforeRead = name -> {
+    };
     private Runnable beforePublish = () -> {
     };
 
@@ -214,6 +218,17 @@ final class SyncCycle {
     void budgetsForTest(long cycle, long wrongTags) {
         cycleBytes = cycle;
         maxWrongTagBytes = wrongTags;
+    }
+
+    /** Test hook: what can go wrong on this computer while a file is taken in. */
+    @FunctionalInterface
+    interface ReadHook {
+        void accept(String name) throws IOException;
+    }
+
+    /** Test hook: runs before a file is read. */
+    void beforeReadForTest(ReadHook hook) {
+        beforeRead = hook;
     }
 
     /** Test hook: gets the files that are about to be merged. */
@@ -456,7 +471,7 @@ final class SyncCycle {
         byte[] key = null;
         Set<Key> taken = new HashSet<>();
         try {
-            for (ExchangeFolder.Entry file : scan.files()) {
+            for (ExchangeFolder.Entry file : byLocalErrors(scan.files())) {
                 Name name = names.computeIfAbsent(file.name(), n -> new Name());
                 boolean isOwn = file.name().equals(own);
                 boolean mayVerify = ownVerifiedAt == null || now.isBefore(ownVerifiedAt)
@@ -492,14 +507,16 @@ final class SyncCycle {
                 Key[] header = {null};
                 Pulled one;
                 try {
+                    beforeRead.accept(file.name());
                     one = folder.read(file.name(), view.epoch(), key, local, h -> {
                         header[0] = Key.of(h);
                         Backoff retry = waiting.get(header[0]);
                         return verdicts.containsKey(header[0]) && !inFull || taken.contains(header[0])
                                 || retry != null && retry.waits(now);
                     });
-                } catch (IOException e) { // too large for the disk, maybe: the next attempt starts with another one
-                    name.failures.failed(now);
+                    name.localErrors = 0;
+                } catch (IOException e) { // too large for the disk, maybe: from now on the others come first
+                    name.localErrors++;
                     throw e;
                 }
                 progress.bytesRead += one.bytesRead();
@@ -544,6 +561,14 @@ final class SyncCycle {
         }
     }
 
+    /** The files in their order, but last those that this computer could not take in: they must not keep the others out. */
+    private List<ExchangeFolder.Entry> byLocalErrors(List<ExchangeFolder.Entry> files) {
+        return files.stream().sorted(java.util.Comparator.comparingInt(file -> {
+            Name name = names.get(file.name());
+            return name == null ? 0 : name.localErrors;
+        })).toList();
+    }
+
     private boolean isBehind(Key known) {
         return verdicts.entrySet().stream().anyMatch(one -> one.getKey().device().equals(known.device())
                 && one.getKey().sequence() > known.sequence()
@@ -563,6 +588,7 @@ final class SyncCycle {
             return true;
         });
         Name own = names.computeIfAbsent(one.name(), n -> new Name());
+        ownUnverified |= !file.equals(own.file);
         own.file = file;
         own.settled = null;
         own.status = one.status();

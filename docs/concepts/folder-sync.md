@@ -346,8 +346,8 @@ vault is unlocked and writable, because it needs `RK` and writes the live vault.
   still read if it has not failed yet. Under any other name at most 256 files are opened in an hour. A folder with more
   names than a cycle takes is listed once an hour; the registered devices' names are looked up every time.
 * **Trouble with the others' files** (a full disk) does not hold this device's edits: the vault is brought up to date
-  alone and published. It then takes one file per cycle until all are in, and starts with
-  another one than the one that failed. Pulling and publishing wait on their own; only trouble with the vault itself, and too little
+  alone and published. It then takes one file per cycle until all are in, those last that
+  failed here before. Pulling and publishing wait on their own; only trouble with the vault itself, and too little
   memory, pause the whole cycle.
 * **An id that this computer gave up** is not marked as removed by a cycle (3.3), though its file may be merged: that a
   later one is still on its way cannot be ruled out here, and the others would ignore it for ever.

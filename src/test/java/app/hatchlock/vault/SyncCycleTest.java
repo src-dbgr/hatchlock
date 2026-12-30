@@ -406,6 +406,32 @@ class SyncCycleTest {
         }
 
         @Test
+        void aFileThatNeverFitsOnTheDiskKeepsTheOthersNotOut() throws Exception {
+            try (SqliteVault tablet = devices.join("tablet", "pc")) {
+                SyncCycle tablets = cycle(tablet);
+                ok(tablets.run());
+                ok(macs.run());
+                boolean pcFirst = device(pc).compareTo(device(tablet)) < 0;
+                edit(tablet, "a.example", "small");
+                ok(tablets.run());
+                edit(pc, "b.example", "small");
+                ok(pcs.run());
+                String large = own(pcFirst ? pc : tablet).getFileName().toString(); // the first in the order
+                macs.beforeReadForTest(name -> {
+                    if (name.equals(large)) {
+                        throw new java.io.IOException("No space left on device");
+                    }
+                });
+                assertEquals(Problem.LOCAL_FILES, macs.run().problem());
+                String site = pcFirst ? "a.example" : "b.example"; // of the other one
+                assertEquals("[one]", notes(mac, site));
+                later = later.plusSeconds(61);
+                macs.run();
+                assertEquals("[small]", notes(mac, site));
+            }
+        }
+
+        @Test
         void aCopyIsMergedOnce() throws Exception {
             edit(pc, "b.example", "by pc");
             ok(pcs.run());
@@ -571,6 +597,31 @@ class SyncCycleTest {
                 later = later.plusHours(1);
                 ok(macs.run());
             }
+        }
+
+        @Test
+        void damageDoneWhileNothingCanBeReadIsFound() throws Exception {
+            later = later.plusMinutes(11);
+            ok(macs.run()); // checked in full
+            Files.writeString(devices.exchange().resolve("x.hlsync"), "something to read that brings no news");
+            macs.beforeReadForTest(name -> {
+                throw new java.io.IOException("No space left on device");
+            });
+            assertEquals(Problem.LOCAL_FILES, macs.run().problem());
+            damage(own(mac));
+            Files.setLastModifiedTime(own(mac), FileTime.fromMillis(1_000_000L));
+            macs.run(); // reads its header only
+            macs.beforeReadForTest(name -> {
+            });
+            boolean published = false;
+            boolean found = false;
+            for (int minutes = 0; minutes < 13; minutes++) {
+                later = later.plusMinutes(1);
+                Report report = ok(macs.run());
+                published |= report.published();
+                found |= why(report).contains(Status.DAMAGED);
+            }
+            assertTrue(published && found);
         }
 
         @Test
