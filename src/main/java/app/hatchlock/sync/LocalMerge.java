@@ -11,6 +11,7 @@ import app.hatchlock.vault.JsonValue.Obj;
 import java.security.SecureRandom;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -142,9 +143,11 @@ public final class LocalMerge {
      * @param device    this device's id
      * @param now       the clock, an instant
      * @param newSyncId 32 random bytes: the sync id if the live vault has none yet
+     * @param index     what the sync index knows of entries purged without sync; or null
      */
     public static MergeResult mergeCopy(Snapshot live, Snapshot copy, String copyIdent, VaultParams vault,
-                                        String device, String now, byte[] newSyncId) {
+                                        String device, String now, byte[] newSyncId,
+                                        SyncModel.SyncIndex index) {
         Obj liveState = live.state();
         String syncId;
         if (SyncState.valid(liveState)) {
@@ -176,7 +179,7 @@ public final class LocalMerge {
                 live.tombstones(), live.secrets(), live.attachments(), live.slots(), live.keyring(), liveState);
         Snapshot copyIn = new Snapshot(copyDevice, copy.epoch(), 1, copyIdent, 0, copy.entries(), copy.tombstones(),
                 copy.secrets(), copy.attachments(), copy.slots(), copy.keyring(), copyState);
-        MergeInput in = new MergeInput(HEX.parseHex(syncId), device, now, vault, liveIn, null, List.of(copyIn));
+        MergeInput in = new MergeInput(HEX.parseHex(syncId), device, now, vault, liveIn, index, List.of(copyIn));
         MergeResult result = SyncMerge.merge(in);
         if (result.refused() != null) {
             return result;
@@ -401,12 +404,13 @@ public final class LocalMerge {
      * @param live   the live vault, with a valid {@code sync}
      * @param peers  the snapshots with device, sequence number and ident of their headers; may be empty
      * @param device this device's id
+     * @param index  as for {@link #mergeCopy}
      */
     public static SnapshotMerge mergeSnapshots(Snapshot live, List<Snapshot> peers, VaultParams vault, String device,
-                                               String now) {
+                                               String now, SyncModel.SyncIndex index) {
         MergeInput in = new MergeInput(HEX.parseHex(SyncState.of(live.state()).vault()), device, now, vault,
                 new Snapshot(device, live.epoch(), 0, null, live.generation(), live.entries(), live.tombstones(),
-                        live.secrets(), live.attachments(), live.slots(), live.keyring(), live.state()), null, peers);
+                        live.secrets(), live.attachments(), live.slots(), live.keyring(), live.state()), index, peers);
         MergeResult result = SyncMerge.merge(in);
         if (result.refused() != null) {
             return new SnapshotMerge(result, false);
@@ -417,10 +421,50 @@ public final class LocalMerge {
                 || !withoutPublisher(result.state()).equals(withoutPublisher(alone.state())));
     }
 
-    /** The slot outcome of two merges one after the other ({@link SyncMerge#joined}). */
-    public static SyncModel.SlotOutcome joinedSlots(SyncModel.SlotOutcome first, SyncModel.SlotOutcome second,
-                                                    java.util.Map<String, Integer> live) {
-        return SyncMerge.joined(first, second, live);
+    /** The slot outcome of everything that is held ({@link SyncMerge#held}). */
+    public static SyncModel.SlotOutcome heldSlots(Map<String, Integer> live, Obj state,
+                                                  List<SyncModel.PendingSlot> brought) {
+        return SyncMerge.held(live, removedSlots(state), brought);
+    }
+
+    /** The ids that a state record with a valid {@code sync} records as removed. */
+    public static Set<String> removedSlots(Obj state) {
+        return Set.copyOf(SyncState.of(state).removedSlots());
+    }
+
+    /** When the snapshot with this state record was made; null if it does not say. */
+    public static String publishedAt(Obj state) {
+        return SyncState.of(state).pub().at();
+    }
+
+    // ------------------------------------------------------------------ the sync index (concept 5.5)
+
+    /**
+     * The vector of an entry as the other devices see it in a snapshot of this one: with the edits of a version without
+     * sync counted to it.
+     *
+     * @param entry the entry JSON, which only an entry without an up-to-date vector needs
+     * @return an {@code ext.sync} for {@link #vector}
+     */
+    public static byte[] effectiveVector(Obj ext, long rev, java.util.function.Supplier<Obj> entry, String device) {
+        return ext.get("sync") instanceof Obj stored && Json.integer(stored.get("rev")) == rev ? stored.canonical()
+                : SyncMerge.effective(entry.get(), device).toJson().canonical();
+    }
+
+    /** The vector of an {@code ext.sync}; null if it is none. */
+    public static SyncMeta vector(byte[] json) {
+        return SyncMeta.read(Json.parse(new String(json, UTF_8)));
+    }
+
+    /** Whether a tombstone was written by a version without sync, so that only the index can give it a vector. */
+    public static boolean lacksVector(Obj tombstone) {
+        return SyncMerge.tombstoneMeta(tombstone) == null;
+    }
+
+    /** These vectors for a merge of the vault with this state record; null if there are none. */
+    public static SyncModel.SyncIndex index(Obj state, long generation, Map<String, SyncMeta> vectors) {
+        return vectors.isEmpty() || !SyncState.valid(state) ? null
+                : new SyncModel.SyncIndex(SyncState.of(state).pub().seq(), generation, vectors);
     }
 
     /** The state record with an empty publisher block. */

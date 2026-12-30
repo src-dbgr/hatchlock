@@ -20,6 +20,7 @@ import app.hatchlock.vault.JsonValue.Obj;
 import app.hatchlock.vault.JsonValue.Str;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -107,8 +108,8 @@ public final class SyncMerge {
             SyncMeta meta = tombstoneMeta(t);
             if (meta == null && indexApplies && in.index().entries().containsKey(id)) {
                 SyncMeta indexed = in.index().entries().get(id);
-                meta = new SyncMeta(indexed.vv(), indexed.base(), EntryRefs.rev(t), indexed.of(), indexed.why(),
-                        indexed.rekey()).plus(local, 1);
+                SyncMeta counted = indexed.plus(local, 1);
+                meta = (counted.vv().size() <= SyncMeta.MAX_MEMBERS ? counted : indexed).withRev(EntryRefs.rev(t));
                 t = withMeta(t, meta);
             }
             tombstones.put(id, t);
@@ -848,24 +849,27 @@ public final class SyncMerge {
     }
 
     /**
-     * The slot outcome of two merges one after the other, as if they had been one: what the first one's files added is
-     * pending unless a file of the second one removed it (removal always wins). What the vault's slots have become since
-     * is not pending any more.
+     * The slot outcome of everything that is held, whichever merge brought it.
      *
-     * @param live the kinds of the live vault's slots by id
+     * @param live    the kinds of the live vault's slots by id
+     * @param removed the live vault's {@code removedSlots}
+     * @param brought pending changes as single devices brought them; what is live or removed by now does not count
      */
-    static SlotOutcome joined(SlotOutcome first, SlotOutcome second, Map<String, Integer> live) {
+    static SlotOutcome held(Map<String, Integer> live, Collection<String> removed, List<PendingSlot> brought) {
         TreeMap<String, PendingSlot> pending = new TreeMap<>();
-        for (SlotOutcome outcome : List.of(first, second)) {
-            for (PendingSlot slot : outcome.pending()) {
-                if (slot.change().equals("remove") ? live.containsKey(slot.id())
-                        : !live.containsKey(slot.id()) && !second.removedSlots().contains(slot.id())) {
-                    pending.merge(slot.id(), slot, (a, b) -> {
-                        TreeSet<String> from = new TreeSet<>(a.from());
-                        from.addAll(b.from());
-                        return new PendingSlot(b.change(), b.id(), b.kind(), List.copyOf(from));
-                    });
-                }
+        live.forEach((id, kind) -> {
+            if (removed.contains(id)) {
+                pending.put(id, new PendingSlot("remove", id, kind, List.of()));
+            }
+        });
+        for (PendingSlot slot : brought) {
+            if (slot.change().equals("remove") ? pending.containsKey(slot.id())
+                    : !live.containsKey(slot.id()) && !removed.contains(slot.id())) {
+                pending.merge(slot.id(), slot, (a, b) -> {
+                    TreeSet<String> from = new TreeSet<>(a.from());
+                    from.addAll(b.from());
+                    return new PendingSlot(a.change(), a.id(), a.kind(), List.copyOf(from));
+                });
             }
         }
         List<Integer> kinds = new ArrayList<>();
@@ -875,8 +879,8 @@ public final class SyncMerge {
             }
         });
         pending.values().stream().filter(slot -> slot.change().equals("add")).forEach(slot -> kinds.add(slot.kind()));
-        return new SlotOutcome(second.live(), second.removedSlots(), List.copyOf(pending.values()),
-                pending.isEmpty() ? null : decision(kinds));
+        return new SlotOutcome(live.keySet().stream().sorted().toList(), removed.stream().sorted().toList(),
+                List.copyOf(pending.values()), pending.isEmpty() ? null : decision(kinds));
     }
 
     // ------------------------------------------------------------------ the state record (section 9)

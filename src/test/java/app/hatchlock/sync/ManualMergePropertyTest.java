@@ -134,8 +134,8 @@ class ManualMergePropertyTest {
         Snapshot sb = b.snapshot();
         String identA = SyncFixtures.hex("property/" + seed + "/a", 32);
         String identB = SyncFixtures.hex("property/" + seed + "/b", 32);
-        MergeResult ra = LocalMerge.mergeCopy(sa, sb, identB, VAULT, A, SyncFixtures.NOW, NEW_SYNC_ID);
-        MergeResult rb = LocalMerge.mergeCopy(sb, sa, identA, VAULT, B, SyncFixtures.NOW, NEW_SYNC_ID);
+        MergeResult ra = LocalMerge.mergeCopy(sa, sb, identB, VAULT, A, SyncFixtures.NOW, NEW_SYNC_ID, null);
+        MergeResult rb = LocalMerge.mergeCopy(sb, sa, identA, VAULT, B, SyncFixtures.NOW, NEW_SYNC_ID, null);
         assertNull(ra.refused(), "A refused " + ra.refused());
         assertNull(rb.refused(), "B refused " + rb.refused());
         assertTrue(ra.excluded().isEmpty() && rb.excluded().isEmpty(), "nothing excluded");
@@ -144,13 +144,13 @@ class ManualMergePropertyTest {
         assertNothingLost(b, a, rb);
         // the same copy merged again into the result changes nothing
         Snapshot la = live(A, ra);
-        MergeResult again = LocalMerge.mergeCopy(la, sb, identB, VAULT, A, SyncFixtures.NOW, NEW_SYNC_ID);
+        MergeResult again = LocalMerge.mergeCopy(la, sb, identB, VAULT, A, SyncFixtures.NOW, NEW_SYNC_ID, null);
         assertNull(again.refused());
         assertEquals(text(la.entries()), text(again.entries()), "a second merge of the copy changes no entry");
         assertEquals(text(la.tombstones()), text(again.tombstones()));
         assertEquals(Json.text(la.state()), Json.text(again.state()), "nor the state");
         // and so does merging the copy's original after the other's result (an old file)
-        MergeResult old = LocalMerge.mergeCopy(la, live(B, rb), identA + "", VAULT, A, SyncFixtures.NOW, NEW_SYNC_ID);
+        MergeResult old = LocalMerge.mergeCopy(la, live(B, rb), identA + "", VAULT, A, SyncFixtures.NOW, NEW_SYNC_ID, null);
         assertNull(old.refused());
         assertEquals(content(ra), content(old), "the other side's result adds nothing");
     }
@@ -321,7 +321,7 @@ class ManualMergePropertyTest {
                 fail("a counter that was never given out");
             }
             MergeResult r = LocalMerge.mergeCopy(v.snapshot(), copy.vault().snapshot(), copy.ident(), VAULT, v.device,
-                    SyncFixtures.NOW, NEW_SYNC_ID);
+                    SyncFixtures.NOW, NEW_SYNC_ID, null);
             if (r.refused() != null) {
                 assertEquals("vector-full", r.refused());
                 return false;

@@ -290,18 +290,40 @@ class SnapshotTest {
                 vault.add(draft("site-" + i + ".example", "n".repeat(i * 10)), PasswordPolicy.DEFAULT);
             }
             deleted(vault.makeSnapshot()); // classes and native libraries are loaded
-            com.sun.management.ThreadMXBean threads =
-                    (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
-            VaultRepository.Records records = new VaultRepository(file, true).records();
-            long before = threads.getCurrentThreadAllocatedBytes();
-            SqliteVault.SnapshotFile snapshot = vault.makeSnapshot();
-            long allocated = threads.getCurrentThreadAllocatedBytes() - before;
-            deleted(snapshot);
-            long asked = SqliteVault.snapshotCost(records.count(), records.bytes());
-            System.out.printf("snapshot of %d records, %d KiB: %d KiB allocated, %d KiB asked for%n", records.count(),
-                    records.bytes() / 1024, allocated / 1024, asked / 1024);
-            assertTrue(allocated < asked, allocated + " of " + asked);
+            requireAllocationAsAskedFor(vault);
+            for (Entry entry : vault.entries()) {
+                vault.rewriteEntryForTest(entry.id(), v2 -> v2.withExt(longVector(v2.rev())));
+            }
+            requireAllocationAsAskedFor(vault);
+            List<ImportItem> many = new java.util.ArrayList<>();
+            for (int i = 0; i < 2_000; i++) {
+                many.add(new ImportItem(draft("import-" + i + ".example", ""), ("stored " + i).toCharArray()));
+            }
+            vault.importAll(many);
+            requireAllocationAsAskedFor(vault);
+            vault.mergeSnapshots(List.of()); // now every entry has a vector
+            requireAllocationAsAskedFor(vault);
         }
+    }
+
+    /** An {@code ext} with the longest vector, of 32 devices. */
+    static JsonValue.Obj longVector(long rev) {
+        String vv = java.util.stream.IntStream.range(0, 32).mapToObj(n -> String.format("\"%08x\":%d", n, 1_000_000 + n))
+                .collect(java.util.stream.Collectors.joining(","));
+        return JsonValue.parse(("{\"sync\":{\"vv\":{" + vv + "},\"base\":[\"0123456789abcdef\"],\"rev\":" + rev + "}}")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8), 8);
+    }
+
+    private void requireAllocationAsAskedFor(SqliteVault vault) throws Exception {
+        VaultRepository.Records records = new VaultRepository(file, true).records();
+        long before = HostIndexMemoryTest.allocated();
+        SqliteVault.SnapshotFile snapshot = vault.makeSnapshot();
+        long allocated = HostIndexMemoryTest.allocated() - before;
+        deleted(snapshot);
+        long asked = SqliteVault.snapshotCost(records.count(), records.bytes());
+        System.out.printf("snapshot of %d records, %d KiB: %d KiB allocated, %d KiB asked for%n", records.count(),
+                records.bytes() / 1024, allocated / 1024, asked / 1024);
+        assertTrue(allocated < asked, allocated + " of " + asked);
     }
 
     @Test

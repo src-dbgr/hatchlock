@@ -309,8 +309,13 @@ live vault's `sync.pub.seq` (after 13.2), the live vault's generation is not sma
 and materialisation found no re-key (13.2).
 
 For every tombstone of the live vault without an effective `ext.sync` whose id the applying index knows,
-`ext.sync` is set to `{"vv": index vv with this device's member + 1, "base": index bases, "rev": t.rev}`.
+`ext.sync` is set to `{"vv": index vv with this device's member + 1, "base": index bases, "rev": t.rev}`; if that makes
+more than 32 members, `vv` is the index's as it is (3.2).
 Others stay fallback tombstones.
+
+**Engine scope.** The engine passes an index only for a vault that certainly comes from the commit it was written with,
+and leaves out entries for which this device gave out a higher counter since (FS 5.5). A vector that claims more than the
+purge had seen would delete an edit; a missing one only leaves the fallback.
 
 ### 7.5 Secrets and attachments
 
@@ -483,11 +488,9 @@ ids. (Not after a re-key found by 13.2.)
 The result's slot outcome: the live slot ids (unchanged), `candidate`, `removed` and the pending changes
 with the decision. `sync.slots` and the live slots stay as they are.
 
-**Engine scope.** Keeping pending changes between merges is the engine's (phase 2, in the sync index):
-per bringing device at most one pending master, one pending recovery slot and 16 others; a newer change
-of the same kind from the same device replaces the older one; the oldest beyond the bound are dropped
-with a notice (FS 5.8 step 4). The merge itself recomputes the pending changes from its inputs every
-time.
+**Engine scope.** Keeping pending changes between merges is the engine's (in the sync index, FS 5.8 step 4): per device
+that brought them, replaced by its next merged snapshot, until a change is applied, an added slot is in `removedSlots`,
+or the epoch ends. The merge itself recomputes the pending changes from its inputs every time.
 
 ### 10.3 Confirmation
 

@@ -59,6 +59,11 @@ public final class DeviceCounters {
         return device;
     }
 
+    /** The highest counter given out for an entry; 0 if none. */
+    public long given(String id) {
+        return counters.getOrDefault(key(id), 0L);
+    }
+
     /** Whether the vault with these entries and tombstones holds exactly these counters under this device's id. */
     public boolean agreeWith(Iterable<Held> vault) {
         Set<String> found = new HashSet<>();

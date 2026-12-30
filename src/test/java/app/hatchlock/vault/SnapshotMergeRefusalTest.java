@@ -378,6 +378,44 @@ class SnapshotMergeRefusalTest {
     }
 
     /**
+     * Such a file is read again and again, and the vault stays as it is. The unlock methods it brings are held; the index
+     * must not take this occasion to describe edits that came after the state record it names.
+     */
+    @Test
+    void anIndexWrittenAloneKeepsItsVectors() throws Exception {
+        long far = (1L << 20) + 2;
+        java.util.function.UnaryOperator<String> number = json -> json.replaceFirst("\"seq\":1,\"at\"", "\"seq\":" + far + ",\"at\"");
+        Pulled first = crafted((payload, header) -> {
+            header.seq = far;
+            state(number).change(payload, header);
+        });
+        mac.mergeSnapshots(List.of(first));
+        SyncIndexFile.Index before = mac.syncIndexForTest();
+        assertEquals(0, before.held().size());
+        edit(mac, "b.example", "after the index");
+        long generation = mac.generationForTest();
+        Slot passkey = mac.slotForTest(SlotKind.PASSKEY, new SlotParams.Passkey(new byte[] {1}, new byte[32]).encode());
+        Pulled second = crafted((payload, header) -> {
+            header.seq = far;
+            state(number).change(payload, header);
+            asAVault(payload, header, vault -> vault.changeSlotsForTest(List.of(), List.of(passkey)));
+            header.unlock = new Envelope.Unlock(header.unlock.tokenSalt(), header.unlock.m(), header.unlock.t(), header.unlock.p(),
+                    new VaultRepository(payload, true).loadMetadata().orElseThrow().slots().stream()
+                            .filter(s -> s.kind() != SlotKind.RECOVERY.code()).sorted(java.util.Comparator.comparing(Slot::idHex))
+                            .map(s -> new Envelope.UnlockSlot(s.id(), s.kind(), s.params(), s.wrapped())).toList());
+        });
+        SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(second));
+        assertEquals(List.of(Verdict.MERGED_IMPLAUSIBLE), verdicts(outcome), outcome.files().getFirst().reason());
+        assertEquals(1, outcome.slots().pending().size());
+        assertEquals(generation, mac.generationForTest(), "the vault was not written");
+        SyncIndexFile.Index after = mac.syncIndexForTest();
+        assertEquals(List.of(passkey), after.held().get(device(pc)).added());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(before.state(), after.state());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(before.vectors(), after.vectors());
+        assertEquals(1, mac.mergeSnapshots(List.of()).slots().pending().size());
+    }
+
+    /**
      * The vault and the local files of this computer went back together, so they agree; another device still has the later
      * edits. The counters of those edits must not be given out again.
      */
