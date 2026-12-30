@@ -84,14 +84,7 @@ public final class SyncMerge {
                 }
             }
         }
-        for (String key : lwwKeys(sync.merge())) { // settings changed by a writer without sync (section 9.3)
-            Obj entry = lww.get(key);
-            String v = SyncHashes.valueHash(state.get(key));
-            if (entry != null && !v.equals(Json.str(entry.get("v")))) {
-                lww.put(key, SyncState.lwwEntry(Math.min(Json.integer(entry.get("n")) + 1, Json.MAX_INTEGER), local, v,
-                        in.now()));
-            }
-        }
+        countSettings(state, lww, sync.merge(), local, in.now());
         String forgot = sync.forgot();
         Obj rotation = Json.obj(state.get("rotation"));
         if (rotation != null) {
@@ -121,6 +114,18 @@ public final class SyncMerge {
             tombstones.put(id, t);
         });
         return live.withRecords(entries, tombstones, newState);
+    }
+
+    /** Counts to {@code device} every setting that a writer changed without recording it in {@code lww} (section 9.3). */
+    static void countSettings(Obj state, TreeMap<String, Obj> lww, Map<String, String> merge, String device, String now) {
+        for (String key : lwwKeys(merge)) {
+            Obj entry = lww.get(key);
+            String v = SyncHashes.valueHash(state.get(key));
+            if (entry != null && !v.equals(Json.str(entry.get("v")))) {
+                lww.put(key, SyncState.lwwEntry(Math.min(Json.integer(entry.get("n")) + 1, Json.MAX_INTEGER), device, v,
+                        now));
+            }
+        }
     }
 
     /** The keys merged as last writer wins: the two of format 7 and unknown keys declared {@code lww}. */

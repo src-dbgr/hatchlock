@@ -2719,7 +2719,8 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   concurrently changed version as a copy. The vault's sync id (`sync.vault`, made at the first
   merge) is used for derived ids, also if the copy names another one. Slots are never taken
   from the copy (the differences are reported); settings merge by docs/sync-1.md 9.2 and the
-  outcome names any that changed. No sequence number is recorded.
+  outcome names any that changed. Once a vault has the key `sync`, changing a setting records it there
+  (`LocalMerge.settingChanged`), so that a merge keeps it against a copy that did not change it. No sequence number is recorded.
 * **All or nothing.** Only what differs is written, in one transaction (`BEGIN IMMEDIATE`, the
   manifest compared). Before the commit the vault as the write would leave it is read back and
   verified as an unlock verifies it. Any refusal (damage, an unfinished transaction, another key, a secret id with other

@@ -158,11 +158,14 @@ public final class LocalMerge {
         String copyDevice = copyDevice(copyIdent, device);
         Obj copyState = copy.state();
         if (SyncState.valid(copyState)) {
-            SyncState s = SyncState.of(copyState);
+            // the merge brings only the live vault's settings up to date: both sides must count alike
+            SyncState s = SyncState.of(epochRecorded(copyState, copy.epoch(), slotIds(copy), copyDevice));
+            TreeMap<String, Obj> lww = new TreeMap<>(s.lww());
+            SyncMerge.countSettings(copyState, lww, SyncState.of(liveState).merge(), copyDevice, now);
             // devices that sync under another id are none of this vault's: a registry tells whose files a folder holds
             TreeMap<String, Obj> devices = s.vault().equals(syncId) ? s.devices() : new TreeMap<>();
             copyState = withSyncState(copyState, new SyncState(syncId, s.chain(), s.since(), devices, s.slots(),
-                    s.removedSlots(), s.lww(), s.merge(), s.forgot(), new SyncState.Pub(copyDevice, copy.epoch(), 0, null,
+                    s.removedSlots(), lww, s.merge(), s.forgot(), new SyncState.Pub(copyDevice, copy.epoch(), 0, null,
                     new TreeMap<>())));
         } else {
             copyState = withSyncState(copyState, new SyncState(syncId, List.of(copy.epoch()), null, new TreeMap<>(),
@@ -207,6 +210,54 @@ public final class LocalMerge {
 
     private static List<String> slotIds(Snapshot vault) {
         return vault.slots().stream().map(SyncModel.Slot::id).sorted().toList();
+    }
+
+    // ------------------------------------------------------------------ settings (docs/sync-1.md 9.2)
+
+    /**
+     * {@code after} with the record that this device changed a setting that is on or off, absent meaning on: a merge then
+     * keeps it against a copy that did not change it. Left as it is if nothing changed or it cannot be recorded (no valid
+     * {@code sync}, no device id, no room): changing a setting never fails for it.
+     *
+     * @param before  the state record as it is stored
+     * @param after   the same with the setting's new value
+     * @param epoch   the vault's epoch
+     * @param slotIds the vault's slots
+     */
+    public static Obj settingChanged(Obj before, Obj after, String key, String epoch, List<String> slotIds, String device,
+                                     String now) {
+        if (device == null || isOn(before, key) == isOn(after, key) || !SyncState.valid(before)) {
+            return after;
+        }
+        SyncState s = SyncState.of(epochRecorded(before, epoch, slotIds, device));
+        TreeMap<String, Obj> lww = new TreeMap<>(s.lww());
+        SyncMerge.countSettings(before, lww, s.merge(), device, now);
+        long n = lww.containsKey(key) ? Json.integer(lww.get(key).get("n")) : 0;
+        lww.put(key, SyncState.lwwEntry(Math.min(n + 1, Json.MAX_INTEGER), device, SyncHashes.valueHash(after.get(key)), now));
+        Obj next = withSyncState(after, s.with(s.chain(), s.since(), s.devices(), s.slots(), s.removedSlots(), lww,
+                s.merge(), s.forgot(), s.pub()));
+        return fits(next) ? next : after;
+    }
+
+    private static boolean isOn(Obj state, String key) {
+        return !(state.get(key) instanceof JsonValue.Bool(boolean on)) || on;
+    }
+
+    /**
+     * The state record after a re-key that its epoch chain does not hold yet (docs/sync-1.md 13.2): a re-key does not
+     * write the chain, and every count of a setting starts again with it.
+     */
+    private static Obj epochRecorded(Obj state, String epoch, List<String> slotIds, String device) {
+        SyncState s = SyncState.of(state);
+        if (s.chain().getLast().equals(epoch)) {
+            return state;
+        }
+        Obj rotation = Json.obj(state.get("rotation"));
+        TreeMap<String, Obj> lww = new TreeMap<>(s.lww());
+        lww.replaceAll((key, item) -> Json.with(item, "n", JsonValue.Num.of(0)));
+        return withSyncState(state, s.with(SyncState.append(s.chain(), epoch),
+                rotation == null ? s.since() : Json.str(rotation.get("since")), s.devices(), slotIds, new TreeSet<>(), lww,
+                s.merge(), s.forgot(), new SyncState.Pub(device, epoch, 0, null, new TreeMap<>())));
     }
 
     // ------------------------------------------------------------------ set-up and device registry (concept 4.2, 8.1)
@@ -317,8 +368,8 @@ public final class LocalMerge {
      * The state record with the publisher block of this device's next snapshot (docs/sync-1.md 8.1, concept 4.2). What
      * was seen of the others stays within an epoch and is forgotten in the next.
      *
-     * @throws IllegalStateException if the vault cannot be published as it is: no valid {@code sync}, a re-key that no
-     *                               merge has recorded yet, this device not in the registry or removed, or no
+     * @throws IllegalStateException if the vault cannot be published as it is: no valid {@code sync}, a re-key that
+     *                               neither a merge nor a changed setting has recorded yet, this device not in the registry or removed, or no
      *                               room in the record
      */
     public static Obj published(Obj state, String epoch, String device, long sequence, String now) {

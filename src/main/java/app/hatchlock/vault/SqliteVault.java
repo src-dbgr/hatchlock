@@ -1859,12 +1859,20 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return state == null || state.browserAccess();
     }
 
+    /** A changed setting with the record that lets a merge keep it ({@link LocalMerge#settingChanged}). */
+    private VaultState recorded(VaultState before, VaultState after, String key, Instant now) {
+        JsonValue.Obj next = LocalMerge.settingChanged(before.json(), after.json(), key,
+                LocalMerge.epoch(metadata.tokenSalt()), slots.stream().map(Slot::idHex).toList(), device(), now.toString());
+        return next == after.json() ? after : VaultState.parse(next.canonical());
+    }
+
     @Override
     public synchronized void setBrowserAccess(boolean enabled) {
         requireUnlocked();
         requireWritable();
         Change change = new Change();
-        change.setState((state == null ? VaultState.empty() : state).withBrowserAccess(enabled));
+        VaultState before = state == null ? VaultState.empty() : state;
+        change.setState(recorded(before, before.withBrowserAccess(enabled), VaultState.BROWSER_ACCESS, Instant.now()));
         change.commit();
     }
 
@@ -2776,10 +2784,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         requireWritable();
         Change change = new Change();
-        change.setState(state.withCardNumberHint(enabled));
+        Instant now = Instant.now();
+        change.setState(recorded(state, state.withCardNumberHint(enabled), VaultState.CARD_NUMBER_HINT, now));
         List<String> skipped = new ArrayList<>();
         int changed = 0;
-        Instant now = Instant.now();
         List<StoredEntry> all = new ArrayList<>(entries.values());
         all.sort(Comparator.comparing(StoredEntry::entry, ORDER));
         for (StoredEntry entry : all) {
