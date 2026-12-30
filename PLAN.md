@@ -1,3 +1,5 @@
+Approved: 2026-12-30 (reviewer)
+
 # Plan: merge the other devices' snapshots into the open vault
 
 ## Task
