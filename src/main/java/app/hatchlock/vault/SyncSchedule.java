@@ -16,7 +16,7 @@ import java.util.function.IntSupplier;
 
 /**
  * Runs the sync cycles of one open vault by themselves (concept folder-sync 3.4, "When"), on a thread of its own that
- * starts only when a vault that syncs is unlocked.
+ * starts only when an unlocked vault names devices.
  * <p>
  * The vault tells it, under the vault's monitor, what happened ({@link SqliteVault.SyncEvents}): that only sets fields.
  * This object's lock is taken after the vault's and never held while the vault is called. The thread is never
@@ -88,6 +88,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private long edits;
     private long takenUp;
     private long out;
+    /** Since the unlock no cycle found out yet whether the vault holds edits of an earlier session that are not out. */
+    private boolean unsure;
     private long firstEditAt;
     private long lastEditAt;
 
@@ -133,6 +135,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     public synchronized void unlocked() {
         reset();
         unlocked = true;
+        unsure = true;
         askMode = true;
         wake();
     }
@@ -191,7 +194,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
                 : running && mode == SqliteVault.SyncMode.ON ? SyncStatus.State.SYNCING
                 : problem != null ? SyncStatus.State.PAUSED
                 : complete == null ? SyncStatus.State.SYNCING : SyncStatus.State.SYNCED;
-        return new SyncStatus(state, problem, detail, complete, mode == SqliteVault.SyncMode.ON && out < edits,
+        return new SyncStatus(state, problem, detail, complete, mode == SqliteVault.SyncMode.ON && (unsure || out < edits),
                 List.copyOf(refused), last);
     }
 
@@ -374,7 +377,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private SqliteVault.SyncMode ask() {
         try {
             return work.mode();
-        } catch (RuntimeException e) { // the cycle finds the same and says so
+        } catch (RuntimeException | Error e) { // the cycle finds the same and says so
             return SqliteVault.SyncMode.ON;
         }
     }
@@ -395,7 +398,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         } catch (VaultReadOnlyException e) {
             failed = Problem.READ_ONLY;
             why = e.getMessage();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) { // without this thread nothing would sync, and nobody would be told
             failed = Problem.UNEXPECTED;
             why = e.toString();
         }
@@ -409,6 +412,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
                 record(report, failed, why, stopped);
                 if (allOut) {
                     out = Math.max(out, taken);
+                    unsure = false;
                 }
             }
             notifyAll();

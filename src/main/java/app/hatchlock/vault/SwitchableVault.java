@@ -138,7 +138,13 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
      * @throws IllegalArgumentException if a name is invalid or both are the same
      */
     public void rename(String from, String to) {
-        SyncSchedule paused = from != null && from.equals(currentName) ? schedule : null;
+        VaultDirectory.requireValidName(from);
+        VaultDirectory.requireNewName(to);
+        if (from.equals(to)) {
+            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.SAME_NAME,
+                    "The new name is the old name");
+        }
+        SyncSchedule paused = from.equals(currentName) ? schedule : null;
         // without the monitor: a lock must get through meanwhile
         if (paused != null && !paused.suspend(BEFORE_RENAME)) {
             throw new VaultInUseException();
@@ -153,12 +159,6 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     private synchronized void renameNow(String from, String to, SyncSchedule paused) {
-        VaultDirectory.requireValidName(from);
-        VaultDirectory.requireNewName(to);
-        if (from.equals(to)) {
-            throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.SAME_NAME,
-                    "The new name is the old name");
-        }
         if (to.equals(currentName)) {
             throw new VaultExistsException(to);
         }

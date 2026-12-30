@@ -752,6 +752,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private void install(Secret dk, Secret rk, Loaded loaded) {
         this.dataKey = dk;
         this.recordKey = rk;
+        this.lockAnnounced = false; // of a lock that came before this unlock
         this.open = true;
         this.unlockSerial = UNLOCKS.incrementAndGet();
         this.manifest = loaded.manifest();

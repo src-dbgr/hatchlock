@@ -254,6 +254,11 @@ class SyncScheduleTest {
             };
             schedule.unlocked();
             until("the status", () -> schedule.status().problem() == Problem.UNEXPECTED);
+            cycle = () -> {
+                throw new StackOverflowError("an error, not an exception");
+            };
+            until("the error", () -> schedule.status().detail() != null
+                    && schedule.status().detail().contains("an error, not an exception"));
             cycle = () -> report(null, false, false);
             until("the next cycle", () -> schedule.status().state() == SyncStatus.State.SYNCED);
         }
@@ -451,6 +456,10 @@ class SyncScheduleTest {
             edited("nowhere to go");
             until("the problem", () -> app.syncStatus().problem() == Problem.NO_FOLDER);
             assertTrue(millis(() -> app.syncBeforeLock()) < 1000);
+            app.lockVault();
+            app.unlockVault(master());
+            until("the same problem", () -> app.syncStatus().problem() == Problem.NO_FOLDER);
+            assertTrue(app.syncStatus().waiting(), "the edit is still not out");
             Files.move(away, devices.exchange());
         }
 
@@ -556,6 +565,7 @@ class SyncScheduleTest {
                     refused.set(e);
                 }
             });
+            assertThrows(IllegalArgumentException.class, () -> app.rename("vault", "Not a name"), "said at once");
             Thread.sleep(300);
             assertTrue(rename.isAlive());
             assertTrue(millis(() -> app.lockVault()) < 1500, "the lock on wake waited for the rename");
