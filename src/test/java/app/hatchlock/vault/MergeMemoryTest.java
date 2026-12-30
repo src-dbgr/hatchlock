@@ -72,8 +72,9 @@ class MergeMemoryTest {
             edit(vault, edited, "here" + "z".repeat(notes));
             VaultRepository.Records here = new VaultRepository(live, true).records();
             VaultRepository.Records there = new VaultRepository(copy, true).records();
+            long written = Math.max(entries, 2L * edited); // each its vector, or the entry and its pair
             long asked = SqliteVault.mergeRecordCost(here.count() + there.count(), here.bytes() + there.bytes())
-                    + SqliteVault.mergeWriteCost(2L * edited, 2L * edited * (notes + 400)) // the entry and its pair
+                    + SqliteVault.mergeWriteCost(written, written * (notes + 400))
                     + (long) (SqliteVault.MERGE_CHECK_COST + SqliteVault.MERGE_WRITE_COST) * mebibytes * MIB;
             long start = HostIndexMemoryTest.allocated();
             MergeOutcome outcome = vault.mergeCopy(copy);
