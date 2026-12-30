@@ -124,6 +124,31 @@ describe("secret notes (F3)", () => {
     expect(shown.textContent).toBe("line one\nline two");
   });
 
+  it("keeps all of a long new text when it is no longer to be secret, and says that it is too long for notes", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await screen.findByText("Visa");
+    await user.click(screen.getAllByRole("button", { name: /New entry/ })[0]!);
+    const dialog = await screen.findByRole("dialog", { name: "New entry" });
+    await user.selectOptions(within(dialog).getByLabelText("Kind"), "note");
+    await user.type(within(dialog).getByLabelText("Title"), "Diary");
+    await user.click(within(dialog).getByRole("checkbox", { name: "Secret note" }));
+    const long = "n".repeat(5000);
+    fireEvent.input(within(dialog).getByLabelText("Secret note", { selector: "textarea" }), { target: { value: long } });
+    await user.click(within(dialog).getByRole("checkbox", { name: "Secret note" }));
+    expect((within(dialog).getByLabelText(/^Notes/) as HTMLTextAreaElement).value).toBe(long);
+    await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
+    expect(within(dialog).getByRole("alert").textContent).toContain("Notes can have at most 4,000 characters");
+    expect(mock.callsTo("POST", "/api/entries/kinds")).toHaveLength(0);
+    await user.click(within(dialog).getByRole("checkbox", { name: "Secret note" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const [, secret] = parseSecretFrame(mock.callsTo("POST", "/api/entries/kinds")[0]!.body, 2).map(text);
+    expect(secret).toBe(long);
+  });
+
   it("accepts up to 16 000 bytes in Fields, and refuses more before sending", async () => {
     const mock = installMock();
     const vault = mock.server.dir.current;
