@@ -417,6 +417,12 @@ public final class LocalMerge {
                 || !withoutPublisher(result.state()).equals(withoutPublisher(alone.state())));
     }
 
+    /** The slot outcome of two merges one after the other ({@link SyncMerge#joined}). */
+    public static SyncModel.SlotOutcome joinedSlots(SyncModel.SlotOutcome first, SyncModel.SlotOutcome second,
+                                                    java.util.Map<String, Integer> live) {
+        return SyncMerge.joined(first, second, live);
+    }
+
     /** The state record with an empty publisher block. */
     private static Obj withoutPublisher(Obj state) {
         return Json.with(state, "sync", Json.with(Json.obj(state.get("sync")), "pub", Obj.EMPTY));

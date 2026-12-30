@@ -4949,6 +4949,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /** This device took a new id and no outcome has told the caller yet: a merge may fail after it. */
     private boolean newIdUnreported;
+    /** What merges did that no outcome has told the caller yet: a later file of the same call may fail. */
+    private SnapshotsOutcome unreported;
 
     /**
      * Merges snapshots of the other devices into this vault (concept folder-sync 3.4 step 3, 3.6 steps 4 to 7): decides
@@ -4957,9 +4959,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * one transaction, which is verified before it commits. The slots stay as they are. With no file to merge it still
      * brings the vault's own vectors and state up to date (5.2).
      * <p>
-     * A file that fails is left out, never the others: if they cannot be merged together (a limit, two files that
-     * contradict each other or the vault, too little memory for all), each is merged alone, in a transaction of its own.
-     * That may leave a conflict copy more, never an edit less.
+     * A file that fails is left out, never the others: those that cannot be merged together (a limit, two files that
+     * contradict each other or the vault, too little memory for all) are merged one by one, each in a transaction of its
+     * own. That may leave a conflict copy more. Edits of a device that was
+     * removed from sync are taken as long as the removal is not in this vault yet, and first where that is known.
      *
      * @param pulled files that {@link ExchangeFolder#read} verified, in any order. The payloads stay the caller's
      * @throws SyncSetupException       if this computer was removed on another device; nothing was written
@@ -4986,53 +4989,82 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             }
         }
         each(arrived, files, SqliteVault::openSnapshot);
-        SnapshotsOutcome outcome;
+        List<Arrived> left;
+        RuntimeException why = null;
         try {
-            outcome = mergeTogether(arrived, files);
+            remember(mergeTogether(arrived, files));
+            left = arrived.stream().filter(one -> files[one.index].verdict() == SnapshotsOutcome.Verdict.CONTRADICTS
+                    || files[one.index].verdict() == SnapshotsOutcome.Verdict.NO_ROOM).toList();
         } catch (RefusedException | HeapCheck.Refused e) {
             if (arrived.isEmpty()) {
                 throw e;
             }
-            outcome = mergeOneByOne(arrived, files, e);
+            left = arrived.stream().filter(one -> files[one.index].verdict() != SnapshotsOutcome.Verdict.DAMAGED).toList();
+            why = e;
         }
+        if (left.size() > 1) {
+            mergeOneByOne(left, arrived, files);
+        } else if (why != null && !left.isEmpty()) {
+            files[left.getFirst().index] = leftOut(left.getFirst(), why);
+        }
+        if (unreported == null) { // nothing could be merged: the vault alone
+            remember(mergeTogether(List.of(), files));
+        }
+        SnapshotsOutcome outcome = unreported.with(files);
+        unreported = null;
         newIdUnreported = false;
         return outcome;
+    }
+
+    private void remember(SnapshotsOutcome next) {
+        Map<String, Integer> kinds = new HashMap<>();
+        slots.forEach(slot -> kinds.put(slot.idHex(), slot.kind()));
+        unreported = unreported == null ? next : unreported.and(next, kinds);
     }
 
     /** Gives a file the verdict of its header; true if it is to be merged. */
     private boolean toMerge(Arrived one, SnapshotsOutcome.File[] files) {
         SnapshotsOutcome.Verdict verdict = verdict(one.header());
         files[one.index] = new SnapshotsOutcome.File(one.pulled, verdict, null);
-        return verdict == SnapshotsOutcome.Verdict.MERGED || verdict == SnapshotsOutcome.Verdict.MERGED_IMPLAUSIBLE;
+        return isMerged(verdict);
     }
 
     /**
-     * The files that cannot be merged together, each alone: of one device the smaller number first, of one number the
-     * smaller ident, as if they were merged together.
+     * The files that cannot be merged together, each alone. First those of devices that another file marks as removed,
+     * since nothing of a removed device is taken; of one device the smaller number, of one number the smaller ident.
      */
-    private SnapshotsOutcome mergeOneByOne(List<Arrived> arrived, SnapshotsOutcome.File[] files, RuntimeException why) {
-        List<Arrived> order = new ArrayList<>(arrived);
-        order.sort(java.util.Comparator.comparing((Arrived one) -> one.header().devHex())
+    private void mergeOneByOne(List<Arrived> left, List<Arrived> all, SnapshotsOutcome.File[] files) {
+        Map<String, String> merged = new HashMap<>(); // number → ident, also of numbers that are not recorded
+        all.stream().filter(one -> !left.contains(one) && isMerged(files[one.index].verdict()))
+                .forEach(one -> merged.put(one.number(), one.ident()));
+        List<Arrived> order = new ArrayList<>(left);
+        order.sort(java.util.Comparator.comparing((Arrived one) -> all.stream().noneMatch(other -> other.rows != null
+                        && LocalMerge.isRemoved(other.rows.state().json(), one.header().devHex())))
+                .thenComparing(one -> one.header().devHex())
                 .thenComparingLong(one -> one.header().seq()).thenComparing(Arrived::ident));
-        SnapshotsOutcome sum = null;
         for (Arrived one : order) {
-            SnapshotsOutcome.File before = files[one.index];
-            if (before.verdict() == SnapshotsOutcome.Verdict.DAMAGED || !toMerge(one, files)) {
-                continue; // damaged in itself, or its number was merged with another file by now
+            if (!toMerge(one, files)) {
+                continue; // its number was merged with another file by now
             }
-            RuntimeException refused = why;
-            if (order.size() > 1) {
-                try {
-                    SnapshotsOutcome next = mergeTogether(List.of(one), files);
-                    sum = sum == null ? next : sum.and(next);
-                    continue;
-                } catch (RefusedException | HeapCheck.Refused e) {
-                    refused = e;
+            String ident = merged.get(one.number());
+            if (ident != null) {
+                files[one.index] = new SnapshotsOutcome.File(one.pulled, ident.equals(one.ident())
+                        ? SnapshotsOutcome.Verdict.KNOWN : SnapshotsOutcome.Verdict.REUSED_NUMBER, null);
+                continue;
+            }
+            try {
+                remember(mergeTogether(List.of(one), files));
+                if (isMerged(files[one.index].verdict())) {
+                    merged.put(one.number(), one.ident());
                 }
+            } catch (RefusedException | HeapCheck.Refused e) {
+                files[one.index] = leftOut(one, e);
             }
-            files[one.index] = leftOut(one, refused);
         }
-        return sum == null ? mergeTogether(List.of(), files) : sum.with(files);
+    }
+
+    private static boolean isMerged(SnapshotsOutcome.Verdict verdict) {
+        return verdict == SnapshotsOutcome.Verdict.MERGED || verdict == SnapshotsOutcome.Verdict.MERGED_IMPLAUSIBLE;
     }
 
     private static SnapshotsOutcome.File leftOut(Arrived one, RuntimeException refused) {

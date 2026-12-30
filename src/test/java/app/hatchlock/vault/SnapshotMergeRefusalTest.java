@@ -476,20 +476,40 @@ class SnapshotMergeRefusalTest {
         assertKeepsNobodyOut(Verdict.NO_ROOM, "attachment-limit", pull(pc));
     }
 
+    /** Thirty more entries on every device, so that a second file costs clearly more than a merge adds to the vault. */
+    private void fill() throws Exception {
+        for (int i = 0; i < 30; i++) {
+            mac.add(draft("site " + i, ""), PasswordPolicy.DEFAULT);
+        }
+        mac.mergeSnapshots(List.of());
+        String name = devices.publish(mac);
+        for (SqliteVault other : List.of(pc, tablet)) {
+            other.mergeSnapshots(List.of(devices.pull(other, name)));
+            devices.publish(other);
+        }
+    }
+
+    /** Room for one file, not for two. */
+    private long roomForOne(Pulled file) throws Exception {
+        VaultRepository.Records own = new VaultRepository(devices.file("mac"), true).records();
+        VaultRepository.Records one = new VaultRepository(file.payload(), true).records();
+        return (SqliteVault.mergeRecordCost(own.count() + one.count(), own.bytes() + one.bytes()) + 500_000) * 5 / 4;
+    }
+
     /** Too little memory for all at once is not too little for each; each merge is asked for before anything is read. */
     @Test
     void whatDoesNotFitTogetherIsMergedOneByOne() throws Exception {
+        fill();
         List<Pulled> files = List.of(pull(pc), pull(tablet));
-        VaultRepository.Records own = new VaultRepository(devices.file("mac"), true).records();
-        VaultRepository.Records first = new VaultRepository(files.get(0).payload(), true).records();
-        long one = SqliteVault.mergeRecordCost(own.count() + first.count(), own.bytes() + first.bytes());
-        // the vault after the first merge is a little larger: room for one file with that, not for two
-        HeapCheck.setForTest(() -> 0, () -> (one + 200_000) * 5 / 4);
+        long room = roomForOne(files.getFirst());
+        long generation = mac.generationForTest();
+        HeapCheck.setForTest(() -> 0, () -> room);
         try {
             SnapshotsOutcome outcome = mac.mergeSnapshots(files);
             assertEquals(List.of(Verdict.MERGED, Verdict.MERGED), verdicts(outcome));
             assertEquals(2, outcome.updated());
             assertEquals(2, outcome.newDevices().size());
+            assertEquals(generation + 2, mac.generationForTest(), "two transactions");
         } finally {
             HeapCheck.resetForTest();
         }
@@ -513,6 +533,131 @@ class SnapshotMergeRefusalTest {
             HeapCheck.resetForTest();
         }
         assertEquals(before, NewerFormats.sha256(devices.file("mac")));
+    }
+
+    /** A secret that all three devices hold, for {@link #refused}. */
+    private void shareSecret() throws Exception {
+        mac.addStored(draft("s.example", ""), "the stored password".toCharArray());
+        mac.mergeSnapshots(List.of());
+        pc.mergeSnapshots(List.of(devices.pull(pc, devices.publish(mac))));
+        devices.publish(pc);
+    }
+
+    /** A file of a fourth device that lets every merge with it fail, so that the others are merged one by one. */
+    private Pulled refused() throws Exception {
+        return crafted((payload, header) -> {
+            header.dev = HexFormat.of().parseHex("ffffffff");
+            asAVault(payload, header, vault -> {
+                vault.moveEntryForTest(id(vault, "s.example"));
+                vault.rewriteStateForTest(VaultState.parse(new String(vault.stateForTest().json().canonical(), UTF_8)
+                        .replace("\"dev\":\"" + device(pc), "\"dev\":\"ffffffff").getBytes(UTF_8)));
+            });
+        });
+    }
+
+    private static Craft otherSecret(String site) {
+        return (payload, header) -> asAVault(payload, header, vault -> vault.replaceSecretForTest(
+                vault.secretIdsForTest(id(vault, site)).getFirst(), "another".getBytes(UTF_8)));
+    }
+
+    /** Which of the two is right cannot be told: one of them is merged, and the vault is not kept waiting for ever. */
+    @Test
+    void ofTwoFilesThatContradictEachOtherOneIsMerged() throws Exception {
+        pc.addStored(draft("n.example", ""), "the pc's password".toCharArray());
+        devices.publish(pc);
+        tablet.mergeSnapshots(List.of(devices.pull(tablet, device(pc) + ".hlsync")));
+        devices.publish(tablet);
+        SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(crafted(otherSecret("n.example")), pull(tablet)));
+        assertEquals(Set.of(Verdict.CONTRADICTS, Verdict.MERGED), Set.copyOf(verdicts(outcome)));
+        assertTrue(outcome.news());
+    }
+
+    @Test
+    void aFileThatContradictsTheVaultDoesNotTakeTheNumberOfAGoodOne() throws Exception {
+        shareSecret();
+        Pulled good = pull(pc);
+        Pulled bad;
+        do {
+            bad = crafted(otherSecret("s.example"));
+        } while (java.util.Arrays.compareUnsigned(bad.header().ident(), good.header().ident()) > 0);
+        assertEquals(List.of(Verdict.CONTRADICTS, Verdict.MERGED), verdicts(mac.mergeSnapshots(List.of(bad, good))));
+        assertEquals("[by the pc]", notes(mac, "a.example"));
+    }
+
+    /** Together, the file of a device that another one removed is still merged; so it is one by one, whatever the ids. */
+    @Test
+    void aRemovalLearnedInTheSameCallDropsNoEdit() throws Exception {
+        shareSecret();
+        tablet.rewriteStateForTest(VaultState.parse(LocalMerge.registered(tablet.stateForTest().json(), device(tablet), "x",
+                Set.of(device(pc)), "2026-12-30T08:00:00Z").canonical()));
+        tablet.rewriteStateForTest(VaultState.parse(LocalMerge.registered(tablet.stateForTest().json(), "00000000", "x",
+                Set.of(), "2026-12-30T08:00:00Z").canonical()));
+        devices.publish(tablet);
+        // the same file under the smallest device id, which would come first by its id
+        Pulled remover = crafted((payload, header) -> {
+            Pulled genuine = pull(tablet);
+            Files.copy(genuine.payload(), payload, StandardCopyOption.REPLACE_EXISTING);
+            header.dev = new byte[4];
+            header.seq = genuine.header().seq();
+            asAVault(payload, header, vault -> vault.rewriteStateForTest(VaultState.parse(
+                    new String(vault.stateForTest().json().canonical(), UTF_8)
+                            .replace("\"dev\":\"" + device(tablet), "\"dev\":\"00000000").getBytes(UTF_8))));
+        });
+        SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(remover, pull(pc), refused()));
+        assertEquals(List.of(Verdict.MERGED, Verdict.MERGED, Verdict.CONTRADICTS), verdicts(outcome));
+        assertEquals("[by the pc]", notes(mac, "a.example"));
+        assertEquals(List.of(Verdict.REMOVED_DEVICE), verdicts(mac.mergeSnapshots(List.of(pull(pc)))));
+    }
+
+    /** What the first file brought is told by the next call if a later one could not be read. */
+    @Test
+    void whatWasMergedBeforeAFailureIsToldLater() throws Exception {
+        fill();
+        List<Pulled> files = new java.util.ArrayList<>(List.of(pull(pc), pull(tablet)));
+        files.sort(java.util.Comparator.comparing(file -> file.header().devHex()));
+        long room = roomForOne(pull(pc));
+        long generation = mac.generationForTest();
+        HeapCheck.setForTest(() -> {
+            if (mac.generationForTest() > generation) { // the first one is merged
+                try {
+                    Files.deleteIfExists(files.get(1).payload());
+                } catch (java.io.IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            }
+            return 0;
+        }, () -> room);
+        try {
+            assertThrows(VaultStorageException.class, () -> mac.mergeSnapshots(files));
+        } finally {
+            HeapCheck.resetForTest();
+        }
+        SnapshotsOutcome next = mac.mergeSnapshots(List.of(files.get(0)));
+        assertEquals(List.of(Verdict.KNOWN), verdicts(next));
+        assertTrue(next.news() && next.changed());
+        assertEquals(1, next.updated());
+        assertFalse(mac.mergeSnapshots(List.of()).news(), "told once");
+    }
+
+    /** An implausible number is not recorded, but it stands for one content within the call. */
+    @Test
+    void oneImplausibleNumberIsMergedOnce() throws Exception {
+        shareSecret();
+        long far = (1L << 20) + 9;
+        List<Pulled> two = new java.util.ArrayList<>();
+        for (String site : List.of("far.example", "away.example")) {
+            two.add(crafted((payload, header) -> {
+                header.seq = far;
+                asAVault(payload, header, vault -> {
+                    vault.add(draft(site, ""), PasswordPolicy.DEFAULT);
+                    vault.rewriteStateForTest(VaultState.parse(new String(vault.stateForTest().json().canonical(), UTF_8)
+                            .replaceFirst("\"seq\":[0-9]+,\"at\"", "\"seq\":" + far + ",\"at\"").getBytes(UTF_8)));
+                });
+            }));
+        }
+        SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(two.get(0), two.get(1), refused()));
+        assertEquals(Set.of(Verdict.MERGED_IMPLAUSIBLE, Verdict.REUSED_NUMBER),
+                Set.copyOf(verdicts(outcome).subList(0, 2)));
     }
 
     // ------------------------------------------------------------------ a new id

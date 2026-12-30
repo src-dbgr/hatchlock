@@ -885,7 +885,10 @@ In the same transaction, after the records are merged:
 
 If a merge of several snapshots is refused, each is merged alone, in a transaction of its own (of one device the
 smaller number first): one file that breaks a limit or contradicts the vault never keeps the others out. This can leave
-a conflict copy more, never an edit less. A file refused alone is reported and read again in later cycles.
+a conflict copy more. The same goes for files that a merge of several excluded (docs/sync-1.md 5.2: a contradiction,
+capacity), so that of two files that contradict each other one still gets in. Files of devices that another file marks as
+removed come first, as a merge of all would still take them. A file refused alone is reported and read again in later
+cycles, with a back-off: every attempt costs memory that is not freed.
 
 A refusal of the live vault itself, without any snapshot, leaves it as it was and pauses sync for this vault with the reason; the
 local vault stays fully usable. The next cycle tries again; most reasons need an action of the

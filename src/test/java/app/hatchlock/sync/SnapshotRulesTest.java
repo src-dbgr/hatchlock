@@ -112,4 +112,26 @@ class SnapshotRulesTest {
         removed.state.removed.add("ab".repeat(16));
         assertTrue(news(with(A, 0, ""), removed), "a slot removed elsewhere travels on");
     }
+
+    // ------------------------------------------------------------------ slots of two merges
+
+    private static SyncModel.SlotOutcome slots(List<String> removed, SyncModel.PendingSlot... pending) {
+        return new SyncModel.SlotOutcome(List.of("m", "r"), removed, List.of(pending), null);
+    }
+
+    @Test
+    void aSlotThatTheSecondMergeRemovedIsNotPending() {
+        java.util.Map<String, Integer> live = java.util.Map.of("m", 1, "r", 3);
+        SyncModel.PendingSlot byB = new SyncModel.PendingSlot("add", "p", 2, List.of(B));
+        SyncModel.PendingSlot byA = new SyncModel.PendingSlot("add", "p", 2, List.of(A));
+        assertEquals(List.of(), SyncMerge.joined(slots(List.of(), byB), slots(List.of("p")), live).pending());
+        SyncModel.SlotOutcome both = SyncMerge.joined(slots(List.of(), byB), slots(List.of(), byA), live);
+        assertEquals(List.of(new SyncModel.PendingSlot("add", "p", 2, List.of(A, B))), both.pending(), "once");
+        assertNull(both.decision());
+        SyncModel.PendingSlot master = new SyncModel.PendingSlot("add", "m2", 1, List.of(B));
+        SyncModel.PendingSlot gone = new SyncModel.PendingSlot("remove", "m", 1, List.of(B));
+        assertEquals("two-masters", SyncMerge.joined(slots(List.of(), master), slots(List.of()), live).decision());
+        assertNull(SyncMerge.joined(slots(List.of("m"), master, gone), slots(List.of("m"), gone), live).decision());
+        assertEquals("slot-set", SyncMerge.joined(slots(List.of()), slots(List.of("m"), gone), live).decision());
+    }
 }

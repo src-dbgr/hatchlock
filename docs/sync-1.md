@@ -164,7 +164,8 @@ or a slot whose id the live vault also holds with other content (secrets: other 
 canonical bytes; slots: another kind, `params` or `created`), or an id that the live vault does not hold
 and that another of these peers holds with other content (then every peer that holds that id is
 excluded). Secrets and attachments are immutable (F7 §10, §14.2): one id with two contents is damage
-(FS 5.6).
+(FS 5.6). An engine may merge excluded peers afterwards, one by one: a merge with fewer peers is a valid merge
+(FS 5.11).
 
 Then **capacity**, peer by peer in the order of step 2, starting from the live vault's slots, its
 `removedSlots` and the ids of its registry; a peer that passes adds its slots, its `removedSlots` and its

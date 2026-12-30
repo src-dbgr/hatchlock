@@ -1,15 +1,18 @@
 package app.hatchlock.vault;
 
 import app.hatchlock.sync.ExchangeFolder;
+import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.sync.SyncModel;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
 /**
  * What became of the snapshots of the other devices (concept folder-sync 3.4 step 3, 3.6 steps 4 to 7).
+ * If a call failed after it had merged some files, what those did is part of the next outcome.
  *
  * @param files         one item per file, in the order they were given
  * @param changed       whether the vault was written
@@ -40,15 +43,12 @@ record SnapshotsOutcome(List<File> files, boolean changed, boolean news, int add
         newDevices = List.copyOf(newDevices);
     }
 
-    /** This outcome and then {@code next}, a merge after it; the files are those of {@link #with}. */
-    SnapshotsOutcome and(SnapshotsOutcome next) {
-        List<SyncModel.PendingSlot> pending = new ArrayList<>(slots.pending());
-        next.slots.pending().stream().filter(slot -> !pending.contains(slot)).forEach(pending::add);
-        return new SnapshotsOutcome(files, changed || next.changed, news || next.news, added + next.added,
+    /** This outcome and then {@code next}, a merge after it; {@code live}: the kinds of the vault's slots by id. */
+    SnapshotsOutcome and(SnapshotsOutcome next, Map<String, Integer> live) {
+        return new SnapshotsOutcome(next.files, changed || next.changed, news || next.news, added + next.added,
                 updated + next.updated, removed + next.removed, joined(copies, next.copies), joined(settings, next.settings),
-                new SyncModel.SlotOutcome(next.slots.live(), next.slots.removedSlots(), pending,
-                        slots.decision() != null ? slots.decision() : next.slots.decision()),
-                joined(newDevices, next.newDevices), removedHere || next.removedHere, newId || next.newId);
+                LocalMerge.joinedSlots(slots, next.slots, live), joined(newDevices, next.newDevices),
+                removedHere || next.removedHere, newId || next.newId);
     }
 
     private static <T> List<T> joined(List<T> a, List<T> b) {
@@ -66,7 +66,7 @@ record SnapshotsOutcome(List<File> files, boolean changed, boolean news, int add
 
     /**
      * {@code CONTRADICTS}, {@code NO_ROOM} and {@code NO_MEMORY} depend on the vault and on the other files of the call:
-     * such a file is to be read again later. The other verdicts stay as long as the file, this device's id and the key
+     * such a file is to be read again later, unless a larger number of its device was merged by then. The other verdicts stay as long as the file, this device's id and the key
      * epoch do.
      */
     enum Verdict {
