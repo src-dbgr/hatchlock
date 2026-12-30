@@ -1,0 +1,455 @@
+package app.hatchlock.vault;
+
+import app.hatchlock.message.RefusedException;
+import app.hatchlock.vault.SyncCycle.Problem;
+import app.hatchlock.vault.SyncCycle.Refused;
+import app.hatchlock.vault.SyncCycle.Report;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.function.IntSupplier;
+
+/**
+ * Runs the sync cycles of one open vault by themselves (concept folder-sync 3.4, "When"), on a thread of its own that
+ * starts only when a vault that syncs is unlocked.
+ * <p>
+ * The vault tells it, under the vault's monitor, what happened ({@link SqliteVault.SyncEvents}): that only sets fields.
+ * This object's lock is taken after the vault's and never held while the vault is called. The thread is never
+ * interrupted, which would close the files it works with.
+ */
+final class SyncSchedule implements SqliteVault.SyncEvents {
+
+    /** What the schedule runs; tests replace it. */
+    interface Work {
+        SqliteVault.SyncMode mode();
+
+        Report cycle();
+
+        /** Whether the vault holds anything that is not in the last snapshot. */
+        boolean unpublished();
+    }
+
+    /**
+     * @param quiet      an edit waits this long for the next one
+     * @param longest    but no edit waits longer for that
+     * @param every      between two cycles without a reason
+     * @param soon       after a cycle that could not take everything in
+     * @param retry      after a cycle that an announced lock ended, if no lock followed
+     * @param afterLittle between a published snapshot and the next cycle, while less than a quarter of the heap is used
+     * @param afterMuch  the same from a quarter on
+     * @param afterMost  the same from half on
+     */
+    record Times(Duration quiet, Duration longest, Duration every, Duration soon, Duration retry,
+                 Duration afterLittle, Duration afterMuch, Duration afterMost) {
+        static final Times NORMAL = new Times(Duration.ofSeconds(5), Duration.ofSeconds(30), Duration.ofSeconds(30),
+                Duration.ofSeconds(1), Duration.ofSeconds(5), Duration.ofSeconds(30), Duration.ofMinutes(2),
+                Duration.ofMinutes(4)); // below the idle lock, which waits for no edit
+    }
+
+    /** Cycles within an hour that follow another one early. */
+    static final int EARLY_PER_HOUR = 20;
+    private static final long HOUR = TimeUnit.HOURS.toNanos(1);
+    private static final long NEVER = Long.MAX_VALUE;
+    private static final int REFUSED_KEPT = 32;
+
+    private final Work work;
+    private final Times times;
+    /** How much of the heap is used, in percent. */
+    private final IntSupplier heapUsed;
+    private final InstantSource clock;
+    private final long origin = System.nanoTime();
+
+    private Thread thread;
+    private boolean unlocked;
+    /** Counts the locks and unlocks: a cycle that began before says nothing about the vault as it is now. */
+    private long session;
+    private SqliteVault.SyncMode mode = SqliteVault.SyncMode.OFF;
+    private boolean askMode;
+    private boolean running;
+    private int suspended;
+    private boolean closing;
+    private boolean ended;
+    private Runnable afterEnd;
+
+    private boolean atOnce;
+    /** A cycle that follows early, or {@link #NEVER}. */
+    private long earlyAt = NEVER;
+    private final Deque<Long> early = new ArrayDeque<>();
+    private long endedAt;
+    /** Null until a cycle published in this process: the memory it took is not freed by a lock. */
+    private Long publishedAt;
+
+    /** Edits so far; those that a cycle began after; those that are certainly out. */
+    private long edits;
+    private long takenUp;
+    private long out;
+    private long firstEditAt;
+    private long lastEditAt;
+
+    private Problem problem;
+    private String detail;
+    private Instant complete;
+    private Report last;
+    private final Deque<Refused> refused = new ArrayDeque<>();
+
+    SyncSchedule(SqliteVault vault) {
+        this(work(vault, new SyncCycle(vault, InstantSource.system())), Times.NORMAL, HeapCheck::usedPercent, InstantSource.system());
+    }
+
+    SyncSchedule(Work work, Times times, IntSupplier heapUsed, InstantSource clock) {
+        this.work = work;
+        this.times = times;
+        this.heapUsed = heapUsed;
+        this.clock = clock;
+    }
+
+    static Work work(SqliteVault vault, SyncCycle cycle) {
+        return new Work() {
+            @Override
+            public SqliteVault.SyncMode mode() {
+                return vault.syncMode();
+            }
+
+            @Override
+            public Report cycle() {
+                return cycle.run();
+            }
+
+            @Override
+            public boolean unpublished() {
+                return vault.syncView().unpublished();
+            }
+        };
+    }
+
+    // ------------------------------------------------------------------ what the vault tells
+
+    @Override
+    public synchronized void unlocked() {
+        reset();
+        unlocked = true;
+        askMode = true;
+        wake();
+    }
+
+    @Override
+    public synchronized void committed() {
+        if (Thread.currentThread() == thread) {
+            return; // what a cycle writes is no edit
+        }
+        unlocked = true; // a new vault is open without an unlock
+        askMode |= mode != SqliteVault.SyncMode.ON;
+        lastEditAt = now();
+        if (edits == takenUp) {
+            firstEditAt = lastEditAt;
+        }
+        edits++;
+        wake();
+    }
+
+    @Override
+    public synchronized void locked() {
+        if (unlocked) {
+            reset();
+            notifyAll();
+        }
+    }
+
+    private void reset() {
+        session++;
+        unlocked = false;
+        mode = SqliteVault.SyncMode.OFF;
+        askMode = false;
+        atOnce = false;
+        earlyAt = NEVER;
+        takenUp = edits;
+        out = edits;
+        problem = null;
+        detail = null;
+        complete = null;
+        last = null;
+        refused.clear();
+    }
+
+    private void wake() {
+        if (thread == null && !closing) {
+            thread = Thread.ofPlatform().daemon().name("hatchlock-sync").start(this::run);
+        }
+        notifyAll();
+    }
+
+    // ------------------------------------------------------------------ what the app asks
+
+    /** Never waits for the vault or for a cycle. */
+    synchronized SyncStatus status() {
+        SyncStatus.State state = mode == SqliteVault.SyncMode.OFF ? SyncStatus.State.OFF
+                : running && mode == SqliteVault.SyncMode.ON ? SyncStatus.State.SYNCING
+                : problem != null ? SyncStatus.State.PAUSED
+                : complete == null ? SyncStatus.State.SYNCING : SyncStatus.State.SYNCED;
+        return new SyncStatus(state, problem, detail, complete, mode == SqliteVault.SyncMode.ON && out < edits,
+                List.copyOf(refused), last);
+    }
+
+    /**
+     * Before the user locks: waits until the edits made so far are in the folder, unless there are none, a cycle has a
+     * problem, or it takes too long. What does not get out goes out after the next unlock. Must not be called under the
+     * vault's monitor.
+     */
+    synchronized void finish(Duration longest) {
+        long wanted = edits;
+        if (mode != SqliteVault.SyncMode.ON || out >= wanted || problem != null || suspended > 0 || closing) {
+            return;
+        }
+        long mine = session;
+        if (takenUp < wanted) {
+            atOnce = true;
+            notifyAll();
+        }
+        await(longest, () -> session != mine || out >= wanted || !running && takenUp >= wanted);
+    }
+
+    /**
+     * Lets a running cycle end and starts none until {@link #resume}.
+     *
+     * @return false if the cycle did not end in time: then nothing is suspended
+     */
+    synchronized boolean suspend(Duration longest) {
+        suspended++;
+        if (await(longest, () -> !running)) {
+            return true;
+        }
+        resume();
+        return false;
+    }
+
+    synchronized void resume() {
+        suspended--;
+        notifyAll();
+    }
+
+    /**
+     * Ends the schedule for good; the vault is locked already, so a running cycle ends as soon as its folder answers.
+     *
+     * @param release runs once, after the cycle ended: here, or on the schedule's thread if that takes longer
+     */
+    void close(Duration longest, Runnable release) {
+        synchronized (this) {
+            closing = true;
+            notifyAll();
+            if (!await(longest, () -> thread == null || ended)) {
+                afterEnd = release;
+                return;
+            }
+        }
+        release.run();
+    }
+
+    private boolean await(Duration longest, java.util.function.BooleanSupplier condition) {
+        long until = now() + longest.toNanos();
+        boolean interrupted = false;
+        try {
+            while (!condition.getAsBoolean()) {
+                long left = until - now();
+                if (left <= 0 || interrupted) {
+                    return false;
+                }
+                try {
+                    TimeUnit.NANOSECONDS.timedWait(this, Math.max(left, 1_000_000));
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            return true;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ the thread
+
+    private long now() {
+        return System.nanoTime() - origin;
+    }
+
+    private void run() {
+        try {
+            while (step()) {
+                // until the vault is closed
+            }
+        } finally {
+            Runnable release;
+            synchronized (this) {
+                running = false;
+                ended = true;
+                release = afterEnd;
+                notifyAll();
+            }
+            if (release != null) {
+                release.run();
+            }
+        }
+    }
+
+    /** Waits for the next thing to do and does it; false at the end. */
+    private boolean step() {
+        boolean ask;
+        long mine;
+        long taken;
+        synchronized (this) {
+            while (!closing && !isDue()) {
+                try {
+                    long at = unlocked && suspended == 0 && mode == SqliteVault.SyncMode.ON ? next() : NEVER;
+                    if (at == NEVER) {
+                        wait();
+                    } else {
+                        TimeUnit.NANOSECONDS.timedWait(this, Math.max(at - now(), 1_000_000));
+                    }
+                } catch (InterruptedException e) {
+                    // nobody interrupts it; if so, there is nothing to end
+                }
+            }
+            if (closing) {
+                return false;
+            }
+            running = true;
+            ask = askMode;
+            mine = session;
+            askMode = false;
+            taken = edits;
+            if (!ask) {
+                atOnce = false;
+                earlyAt = NEVER;
+                takenUp = taken;
+            }
+        }
+        if (ask) {
+            SqliteVault.SyncMode answer = ask();
+            synchronized (this) {
+                running = false;
+                if (mine == session) {
+                    mode = answer;
+                    atOnce = answer == SqliteVault.SyncMode.ON; // the first cycle follows an unlock or a set-up at once
+                    problem = answer == SqliteVault.SyncMode.READ_ONLY ? Problem.READ_ONLY : null;
+                }
+                notifyAll();
+            }
+        } else {
+            cycle(mine, taken);
+        }
+        return true;
+    }
+
+    private boolean isDue() {
+        return unlocked && suspended == 0
+                && (askMode || mode == SqliteVault.SyncMode.ON && next() <= now());
+    }
+
+    /** When the next cycle is due. */
+    private long next() {
+        if (atOnce) {
+            return 0;
+        }
+        long at = endedAt + times.every.toNanos();
+        if (edits > takenUp) {
+            at = Math.min(at, Math.min(lastEditAt + times.quiet.toNanos(), firstEditAt + times.longest.toNanos()));
+        }
+        if (publishedAt != null) { // a snapshot costs memory that is not freed, whoever's edit it was
+            at = Math.max(at, publishedAt + distance().toNanos());
+        }
+        return Math.min(at, earlyAt);
+    }
+
+    private Duration distance() {
+        int used = heapUsed.getAsInt();
+        return used < 25 ? times.afterLittle : used < 50 ? times.afterMuch : times.afterMost;
+    }
+
+    private SqliteVault.SyncMode ask() {
+        try {
+            return work.mode();
+        } catch (RuntimeException e) { // the cycle finds the same and says so
+            return SqliteVault.SyncMode.ON;
+        }
+    }
+
+    private void cycle(long mine, long taken) {
+        Report report = null;
+        Problem failed = null;
+        String why = null;
+        boolean stopped = false;
+        boolean allOut = false;
+        try {
+            report = work.cycle();
+            failed = report.problem();
+            why = report.detail();
+            allOut = report.published() || failed == null && !report.more() && !work.unpublished();
+        } catch (RefusedException e) {
+            stopped = true; // the vault is locked, or is about to be
+        } catch (VaultReadOnlyException e) {
+            failed = Problem.READ_ONLY;
+            why = e.getMessage();
+        } catch (RuntimeException e) {
+            failed = Problem.UNEXPECTED;
+            why = e.toString();
+        }
+        synchronized (this) {
+            running = false;
+            endedAt = now();
+            if (report != null && report.published()) {
+                publishedAt = endedAt;
+            }
+            if (mine == session) {
+                record(report, failed, why, stopped);
+                if (allOut) {
+                    out = Math.max(out, taken);
+                }
+            }
+            notifyAll();
+        }
+    }
+
+    private void record(Report report, Problem failed, String why, boolean stopped) {
+        if (stopped) {
+            followEarly(times.retry);
+            return;
+        }
+        last = report;
+        problem = failed;
+        detail = failed == null ? null : why;
+        if (failed == Problem.READ_ONLY) {
+            mode = SqliteVault.SyncMode.READ_ONLY;
+        }
+        if (report == null) {
+            return;
+        }
+        report.refused().forEach(file -> {
+            if (refused.size() == REFUSED_KEPT) {
+                refused.removeFirst();
+            }
+            refused.addLast(file);
+        });
+        if (report.more()) {
+            followEarly(times.soon);
+        } else if (failed == null) {
+            complete = clock.instant();
+        }
+    }
+
+    /** The next cycle comes early, unless many did within the hour. */
+    private void followEarly(Duration delay) {
+        while (!early.isEmpty() && early.getFirst() < endedAt - HOUR) {
+            early.removeFirst();
+        }
+        if (early.size() < EARLY_PER_HOUR) {
+            early.addLast(endedAt);
+            earlyAt = endedAt + delay.toNanos();
+        }
+    }
+}

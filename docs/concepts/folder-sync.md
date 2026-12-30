@@ -352,11 +352,22 @@ vault is unlocked and writable, because it needs `RK` and writes the live vault.
 * **An id that this computer gave up** is not marked as removed by a cycle (3.3), though its file may be merged: that a
   later one is still on its way cannot be ruled out here, and the others would ignore it for ever.
 
-**When.** At every unlock (after the purge of F7 §13.2), after every local write (debounced:
-5 s without a further write, and at once when the vault locks), and while the vault is unlocked
-when the exchange folder changes (a file-system watch where available, otherwise a scan every
-30 s; a scan reads only names and attributes). A watch must not start cycles more often than that: whoever touches
-the files before every cycle makes each cost some 150 KB that are not freed. A cycle never runs on a vault that is read-only
+**When** (`SyncSchedule`). At every unlock (after the purge of F7 §13.2), after every local write (debounced:
+5 s without a further write, 30 s at most), and every 30 s while the vault is unlocked; a scan reads only names and
+attributes. There is no file-system watch: on macOS Java polls for it as well, and a network share reports nothing.
+
+* **Distances.** A cycle that publishes allocates about 50 KB per entry (96 MB with 2 000), which the JVM never frees; an
+  idle one 0.12 MB. After a cycle that published, the next one therefore waits 30 s, 2 minutes once a quarter of
+  the heap is used, and 4 minutes from half of it on. A cycle that could not take everything in is followed by the next after 1 s,
+  at most 20 times an hour.
+* **A lock comes first.** It is announced before it waits for the vault, and a merge or snapshot in progress ends before
+  its next file or commit; nothing is half written. No lock waits for the folder, except that the user's own *Lock* and
+  *Quit* first let the edits made so far go out, for at most 2 s, and not at all if none waits or sync has a problem. The
+  idle lock and the lock on wake never wait. What did not get out goes out after the next unlock.
+* **Closing.** The lock of the vault file is released only when the cycle has ended. If it hangs in a dead folder,
+  a switch to another vault goes on and the old one counts as in use until then; a rename is refused.
+
+A cycle never runs on a vault that is read-only
 for this version (F7 §19 rule 2): such a device shows "sync paused: this vault uses a feature
 of a newer Hatchlock".
 
@@ -366,8 +377,9 @@ interactive session. `hatch sync now` runs one cycle in a terminal.
 
 **Local temporary files** live in the owner-only folder `sync/tmp/` beside the configuration. The
 engine deletes its copies at the end of every cycle, and before it reads the next file whatever an earlier run
-left there (a crash leaves at most the files of one cycle, all of them copies of encrypted data). Doing so when the app
-starts is still missing.
+left there (a crash leaves at most the files of one cycle, all of them copies of encrypted data). When the app opens a
+vault, it deletes what is left of this vault, and of others what is older than a day (their merge may be running in another
+process).
 
 ### 3.5 Writing to the exchange folder
 

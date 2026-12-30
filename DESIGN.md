@@ -2710,6 +2710,12 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   another device holds edits counted under this device's id that the vault lacks, this device takes a new id first.
   Slots are never taken over, only listed. The heap check counts all files together, about 36 KiB per record and 60
   bytes per byte (`SnapshotMergeMemoryTest`): in the app's heap of 3 GiB some eight devices with 2 000 entries fit at once.
+* **When cycles run.** `SwitchableVault` gives each vault the web app opens a `SyncSchedule`: a daemon thread that starts
+  only if the unlocked vault names devices, and runs `SyncCycle` after an unlock, after edits and every 30 s (concept 3.4,
+  "When"). `hatch` runs none. Locks are taken in the order `SwitchableVault`, vault, schedule; the schedule never calls the vault under
+  its own. `VaultService.announceLock` makes a merge or snapshot give way to a lock; `syncBeforeLock` (only *Lock* and *Quit*
+  of the user, at most 2 s, outside every monitor) lets the last edits out. The file lock is released only after the
+  cycle ended, if need be on the schedule's thread. No vault can be set up to sync in the app yet, so no cycle runs.
 * **`ext.sync` on every edit.** Every write that changes an entry's content (a new `rev`) sets
   the entry's `ext.sync` (F7 §12.3): its version vector with one more edit of this device, its
   bases, and `rev`. Edits of a version without sync since (a `rev` above `ext.sync.rev`) are
