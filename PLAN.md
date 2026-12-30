@@ -30,7 +30,8 @@ marks; per bringing device the unlock methods held (slot rows, `sync.pub.at`, id
 it certainly did not commit. That commit always seals the state record anew. If the index cannot be written,
 `mergeSnapshots` commits nothing, since what it records as seen would lack its held slots. A manual merge (visible to
 users today) and a publish go on: they bring no held slots, and the old index then names another state record. If a merge
-writes nothing to the vault but the held list changed, the index alone is written.
+writes nothing to the vault but the held list changed, the index alone is written: with the new list and the old
+index's device id, state hash and vectors unchanged (none if there was no index), never with vectors of a later moment.
 
 **When vectors apply** — stricter than docs/sync-1.md 7.4, each doubt ends in the fallback:
 1. The same device id, and the vault holds **byte for byte the state record** that the index was written with. Its nonce
@@ -41,11 +42,13 @@ writes nothing to the vault but the held list changed, the index alone is writte
    index. Otherwise this device edited it after the index; the purge may have been made on a file without that edit,
    and that counter plus one would claim it. (Not checking would use a counter twice.)
 
-The index is read before a device takes a new id in the same merge, so rule 1 and 2 speak of the id it was made under.
+A merge in which this device takes a new id uses no vectors: the id changed because its counters may stand for two
+contents. The held list is read whatever these rules say.
 If the indexed vector has 32 members and no room for this device, it is taken as it is (as `LocalMerge.tombstoneExt`).
 
-**Held unlock methods.** Only from `mergeSnapshots`; a manual merge reports differences as today and stores none. Per
-device the latest merged snapshot replaces what that device brought before: a valid vault holds at most 1 + 1 + 16 + 16
+**Held unlock methods.** Only from `mergeSnapshots`; a manual merge reports differences as today and stores none. It
+is carried over by every index written; if the old index cannot be read (an I/O error), a publish and a manual merge
+write none, and `mergeSnapshots` commits nothing. Per device the latest merged snapshot replaces what that device brought before: a valid vault holds at most 1 + 1 + 16 + 16
 slots and the registry 32 ids, which bounds it (the concept's "16 others" with a notice is simplified). Dropped only
 when live, in `removedSlots`, or with the epoch: **not** when the bringing device is removed, since a computer that
 came back under a new id marks its old one, which may have brought the only copy of a new recovery slot. The outcome of
@@ -63,8 +66,8 @@ came back under a new id marks its old one, which may have brought the only copy
 | # | Slice (runs on its own) | Check command | expected |
 |---|---|---|---|
 | 1 | File: round trip, several pieces, every damaged byte, wrong key or vault, follows a rename | `mvn -B -q test -Dtest='SyncIndexFileTest,DeviceIdentityTest'` | exit 0 |
-| 2 | Vectors: a purge without sync gets the indexed vector and a concurrent edit survives. Fallback after: a restored vault with a raised generation, a crash between index and commit, another fork of the file, an own edit after the index, a changed state. Full vector. Manual merge with an unwritable folder still works, `mergeSnapshots` commits nothing | `mvn -B -q test -Dtest='SyncIndexTest,SnapshotTest,MergeCopyTest'` | exit 0 |
-| 3 | Held unlock methods survive later merges, a publish, lock and unlock and the removal of their device; go when removed or live; outcome lists all; a repeated implausible file stores them | `mvn -B -q test -Dtest='SyncIndexTest,SnapshotMerge*Test,SnapshotRulesTest'` | exit 0 |
+| 2 | Vectors: a purge without sync gets the indexed vector and a concurrent edit survives. Fallback after: a restored vault with a raised generation, a crash between index and commit, another fork of the file, an own edit after the index (also when the held list alone was written since), a new id in the merge, a changed state. Full vector. Manual merge with an unwritable folder still works, `mergeSnapshots` commits nothing | `mvn -B -q test -Dtest='SyncIndexTest,SnapshotTest,MergeCopyTest'` | exit 0 |
+| 3 | Held unlock methods survive later merges, a publish, lock and unlock and the removal of their device; go when removed or live; outcome lists all; a repeated implausible file stores them; an unreadable index is not replaced | `mvn -B -q test -Dtest='SyncIndexTest,SnapshotMerge*Test,SnapshotRulesTest'` | exit 0 |
 | 4 | Memory: `snapshotCost` and `mergeRecordCost` include the index; new cases with 2 000 entries and long vectors in `SnapshotTest` and `SnapshotMergeMemoryTest`; documents | `mvn -B -q test -Dtest='SnapshotTest,SnapshotMergeMemoryTest,MergeMemoryTest'` | exit 0 |
 
 ## Way back
