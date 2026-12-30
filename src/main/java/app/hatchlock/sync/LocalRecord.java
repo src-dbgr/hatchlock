@@ -97,12 +97,26 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
 
     // ------------------------------------------------------------------ folder sync
 
+    /** Whether this device syncs this vault through a folder; not if the setup was made for another sync id. */
+    public boolean syncs(LiveState live) {
+        return folder != null && belongsTo(live);
+    }
+
+    /**
+     * Whether everything published under this device's id is certainly in the vault: it still holds the publisher block of
+     * the last snapshot, or there was none. The counters alone do not say so, since a new entry has none.
+     */
+    public boolean holdsLastPublish(LiveState live) {
+        return syncs(live) && (folder.publishes().isEmpty() || folder.epoch().equals(live.epoch())
+                && live.sequenceOf(device()) == folder.lastSequence(live.epoch()));
+    }
+
     /**
      * With folder sync turned on for a vault that has a sync id, always under a new device id: the old one may have
      * published before, which a record without a setup does not know.
      */
-    public LocalRecord syncingThrough(String device, String syncFolder, String exchange, LiveState live) {
-        FolderSetup setup = new FolderSetup(FolderSetup.mark(live.syncId()), syncFolder, exchange, live.epoch(),
+    public LocalRecord syncingThrough(String device, String syncFolder, String exchange, String label, LiveState live) {
+        FolderSetup setup = new FolderSetup(FolderSetup.mark(live.syncId()), syncFolder, exchange, label, live.epoch(),
                 folder == null || !belongsTo(live) ? List.of() : folder.publishes(),
                 folder == null || !belongsTo(live) ? List.of() : folder.retire());
         return new LocalRecord(DeviceCounters.none(device), setup.renewed(device(), live));

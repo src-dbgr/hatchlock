@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -50,7 +51,7 @@ class DeviceIdentityTest {
     }
 
     private LiveState live() {
-        return new LiveState(SYNC_ID, EPOCH, List.of(EPOCH), publisher, sequence, generation);
+        return new LiveState(SYNC_ID, EPOCH, List.of(EPOCH), publisher, sequence, generation, Set.of());
     }
 
     private List<Held> vault(String device) {
@@ -79,8 +80,12 @@ class DeviceIdentityTest {
         me.publishing(live(), IDENT);
     }
 
+    private DeviceIdentity syncThrough(DeviceIdentity me, List<Held> vault) {
+        return me.syncThrough(me.newId(vault, live(), random), "/home/me/Dropbox", "vault", "Mac", live());
+    }
+
     private DeviceIdentity syncing() {
-        DeviceIdentity me = unlock("00000000").syncThrough("/home/me/Dropbox", "vault", vault("00000000"), live(), random);
+        DeviceIdentity me = syncThrough(unlock("00000000"), vault("00000000"));
         counter = 0;
         edit(me);
         publish(me);
@@ -244,7 +249,7 @@ class DeviceIdentityTest {
         DeviceIdentity me = unlock("00000000");
         edit(me);
         byte[] old = Files.readAllBytes(config);
-        DeviceIdentity synced = me.syncThrough("/home/me/Dropbox", "vault", vault(me.device()), live(), random);
+        DeviceIdentity synced = syncThrough(me, vault(me.device()));
         assertNotEquals(me.device(), synced.device());
         Files.write(config, old);
         DeviceIdentity found = unlock(me.device());
@@ -339,6 +344,19 @@ class DeviceIdentityTest {
         assertEquals("77c0de12", DeviceIdentity.of(config, List.of(), live(), fixed).device(), "a retired one neither");
     }
 
+    @Test
+    void aNewIdIsNoneOfTheRegistry() {
+        java.util.Iterator<String> drawn = List.of("77c0de11", "77c0de12").iterator();
+        SecureRandom fixed = new SecureRandom() {
+            @Override
+            public void nextBytes(byte[] bytes) {
+                System.arraycopy(java.util.HexFormat.of().parseHex(drawn.next()), 0, bytes, 0, 4);
+            }
+        };
+        LiveState live = new LiveState(SYNC_ID, EPOCH, List.of(EPOCH), publisher, sequence, generation, Set.of("77c0de11"));
+        assertEquals("77c0de12", DeviceIdentity.of(config, List.of(), live, fixed).device());
+    }
+
     private Path blockHighFile() throws Exception {
         Files.delete(highFile);
         return highFile.resolve("in the way");
@@ -398,7 +416,7 @@ class DeviceIdentityTest {
         config = dir.resolve("other").resolve("vault.json");
         highFile = config.resolveSibling("vault.hw");
         DeviceIdentity b = DeviceIdentity.of(config, List.of(), live(), random);
-        b = b.syncThrough("/home/me/Dropbox", "vault", List.of(), live(), random);
+        b = syncThrough(b, List.of());
         for (int i = 0; i < 3; i++) {
             publish(b);
             long numberOfB = sequence;
@@ -426,7 +444,7 @@ class DeviceIdentityTest {
     void anotherVaultUnderTheSameNameDoesNotInheritTheFolder() {
         String first = syncing().device();
         counter = 0;
-        LiveState other = new LiveState("cd".repeat(32), EPOCH, List.of(EPOCH), publisher, sequence, generation);
+        LiveState other = new LiveState("cd".repeat(32), EPOCH, List.of(EPOCH), publisher, sequence, generation, Set.of());
         DeviceIdentity found = DeviceIdentity.of(config, List.of(), other, random);
         assertNull(found.record().folder());
         assertNotEquals(first, found.device());
@@ -487,7 +505,7 @@ class DeviceIdentityTest {
         DeviceIdentity before = unlock("00000000");
         edit(before);
         String old = Files.readString(config);
-        before.syncThrough("/home/me/Dropbox", "vault", vault(before.device()), live(), random);
+        syncThrough(before, vault(before.device()));
         Files.writeString(config, old);
         String high = Files.readString(highFile);
         Path to = config.resolveSibling("renamed.json");

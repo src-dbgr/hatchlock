@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
@@ -148,6 +149,16 @@ public final class ExchangeFolder implements Closeable {
             }
         }
         return new Scan(List.copyOf(files), excess, more, List.copyOf(placeholders), unusable);
+    }
+
+    /**
+     * Whether there may be snapshots in the folder, of any device: a name like one or like a sync tool's copy of one, a
+     * file that is not downloaded, or more names than were looked at.
+     */
+    public boolean mayHoldSnapshots() throws IOException {
+        Scan scan = scan(Set.of());
+        return scan.more() || scan.excess() > 0 || !scan.notDownloaded().isEmpty()
+                || scan.files().stream().anyMatch(file -> file.name().toLowerCase(Locale.ROOT).contains(SUFFIX));
     }
 
     /** Adds a name and keeps the first {@link #MAX_FILES}. */

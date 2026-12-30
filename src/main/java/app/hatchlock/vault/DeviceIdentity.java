@@ -131,7 +131,7 @@ final class DeviceIdentity {
         do {
             device = LocalMerge.newDeviceId(random);
         } while (DeviceCounters.none(device).usedElsewhere(vault) || device.equals(live.publisher())
-                || recorded != null && (device.equals(recorded.device())
+                || live.devices().contains(device) || recorded != null && (device.equals(recorded.device())
                 || recorded.folder() != null && recorded.folder().retire().contains(device)));
         return device;
     }
@@ -259,15 +259,23 @@ final class DeviceIdentity {
 
     // ------------------------------------------------------------------ folder sync
 
+    /** An id for this device that neither the vault nor this computer has ever used. */
+    String newId(Iterable<Held> vault, LiveState live, SecureRandom random) {
+        return newDevice(record, vault, live, random);
+    }
+
     /**
      * Turns folder sync on for this vault, which has a sync id, or leads it through another folder.
      *
+     * @param device a {@link #newId}
+     * @param label  the name of this device
+     * @param live   the vault with its sync id, also if that is not saved yet: until it is, the next unlock finds a setup
+     *               that is not this vault's and drops it
      * @return this device under its new id
      * @throws VaultStorageException if that cannot be recorded; folder sync is not on
      */
-    DeviceIdentity syncThrough(String syncFolder, String exchange, Iterable<Held> vault, LiveState live,
-                               SecureRandom random) {
-        LocalRecord next = record.syncingThrough(newDevice(record, vault, live, random), syncFolder, exchange, live);
+    DeviceIdentity syncThrough(String device, String syncFolder, String exchange, String label, LiveState live) {
+        LocalRecord next = record.syncingThrough(device, syncFolder, exchange, label, live);
         try {
             return written(config, next, live);
         } catch (IOException | SecurityException | java.io.UncheckedIOException e) {

@@ -4,6 +4,7 @@ import app.hatchlock.vault.JsonValue.Obj;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * What the open vault says of folder sync, to compare with what this computer remembers ({@link LocalRecord}).
@@ -14,12 +15,14 @@ import java.util.List;
  * @param publisher  the device that the publisher block names; null if there is none
  * @param sequence   that device's last sequence number in the current epoch, 0 if none
  * @param generation the generation of the manifest
+ * @param devices    the ids in the device registry, removed ones included
  */
-public record LiveState(String syncId, String epoch, List<String> chain, String publisher, long sequence, long generation) {
+public record LiveState(String syncId, String epoch, List<String> chain, String publisher, long sequence, long generation,
+                        Set<String> devices) {
 
     public static LiveState of(Obj state, String epoch, long generation) {
         if (!SyncState.valid(state)) {
-            return new LiveState(null, epoch, List.of(epoch), null, 0, generation);
+            return new LiveState(null, epoch, List.of(epoch), null, 0, generation, Set.of());
         }
         SyncState sync = SyncState.of(state);
         List<String> chain = new ArrayList<>(sync.chain());
@@ -27,7 +30,7 @@ public record LiveState(String syncId, String epoch, List<String> chain, String 
             chain.add(epoch);
         }
         return new LiveState(sync.vault(), epoch, List.copyOf(chain), sync.pub().dev(),
-                sync.pub().epoch().equals(epoch) ? sync.pub().seq() : 0, generation);
+                sync.pub().epoch().equals(epoch) ? sync.pub().seq() : 0, generation, Set.copyOf(sync.devices().keySet()));
     }
 
     /** The last number that the vault holds for this device. */

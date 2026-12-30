@@ -7,9 +7,10 @@ open high or critical finding. Phase 0 (specification) and phase 1 (merge engine
 section 14) are built; of folder sync (phase 2) only listing, reading and writing the exchange
 folder is (3.4 step 1, 3.5 steps 3 to 5, 3.6 steps 0 to 3), making this device's snapshot (3.4 step 4, 3.5 steps 1
 and 2), and what a device remembers of it (3.3: the
-configuration, the high-water file, the sequence numbers, the new device id), none of it yet
+configuration, the high-water file, the sequence numbers, the new device id) with the set-up and the device
+registry (8.1, 4.2, the checks of 3.1 but for the warning about a vault folder that looks synced), none of it yet
 used by the app; of 3.4 step 2 the byte budgets, the cache of verdicts and the back-off are still
-missing, of 3.3 the registry and the messages. Section numbers of the form "DESIGN 9.4" refer to
+missing, of 3.3 the messages. Section numbers of the form "DESIGN 9.4" refer to
 [DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
 [docs/vault-format-7.md](../vault-format-7.md), "EM2 9.1" to the concept
 [entry-model-2.md](entry-model-2.md) and "UR 15.5" to the concept
@@ -113,14 +114,16 @@ never goes backwards (section 5.1).
   it is in plain text but what format 7 has in plain text (the `vault` row's salt and parameters,
   the slot parameters, row ids). The device id in the file name is random (3.3). The vault's name
   appears only as the exchange name, as it does today as the file name.
-* The live vault stays where it is (`~/.hatchlock/<name>.db` by default). Setting up sync refuses
-  a live vault inside the sync folder (compared by real path), and warns when the live vault's
+* The live vault stays where it is (`~/.hatchlock/<name>.db` by default). Setting up sync refuses a sync folder inside the local `sync/`
+  folder, and
+  a live vault, or the local `sync/` folder below, inside the sync folder or the exchange folder (compared by real path, and
+  each folder above by file identity, since a mount gives a folder a second path), and warns when the live vault's
   folder looks synced: under `~/Library/Mobile Documents`, `~/Library/CloudStorage`, a folder with
   `.stfolder` (Syncthing), `.dropbox` or a `desktop.ini` of OneDrive, or a network mount. The
   warning offers to move the vault (`hatch vaults move`, the move rules of DESIGN 9.4).
 * Per device and vault, a small **sync configuration** lives in the per-user, local, never-synced
   folder beside `locks` and `instances` (DESIGN 9.4): `sync/<sha256>.json` (owner-only; `<sha256>`
-  as for the lock file), holding the sync folder's path, the exchange name, the device id, and
+  as for the lock file), holding the sync folder's path, the exchange name, the device id, this device's label, and
   the sequence numbers and `ident`s of the last 16 snapshots it published (3.3). It holds no
   secret. Beside it: the **high-water file** `sync/<sha256>.hw` (3.3, kept out of backups), the
   **sync index** `sync/<sha256>.idx` (5.5, sealed under `RK`), and the folder `sync/tmp/` for
@@ -228,7 +231,14 @@ never mistakes one for a vault or for a conflict copy of one.
   with that file; so does a configuration without folder sync beside a high-water file). The device then takes a **new device id** without asking, marks the old id as a
   removed stub in the registry (4.2), merges the old id's snapshot in the folder like a peer's,
   deletes it after the merge, and tells the user ("This computer syncs as a new device, because
-  its vault was restored"). Its new component starts at 0, so no counter is ever reused. A
+  its vault was restored"). **The mark waits for the merge:** the others ignore the files of a removed device, so an id is
+  marked only once its snapshot was merged, never because its file is missing: it may only not have arrived yet, and
+  hold the only copy of the edits made after the backup. Until then the old id stays in the list of devices, which
+  costs a stale line, never an edit. An id given up by a set-up through another folder (8.1) is marked at once if
+  the vault still holds the publisher block of its last snapshot, or it published none: the vault then holds all that
+  the snapshot does. The counters do not tell, since a new entry has none. (A cloned computer that still uses that id then stops as
+  removed.) A new id does not bring a computer back whose last id is marked as removed (7.4; after a restore of
+  the local files this can be its own mark): it registers only after a new set-up. The new component starts at 0, so no counter is ever reused. A
   generation that only grew (a writer without sync wrote) is normal and changes nothing.
 * **The counters given out (every edit, with or without a sync folder).** All of 5.2 rests on one
   rule: a pair (device, counter) in the vector of one entry id stands for one content, for ever.
@@ -271,7 +281,8 @@ never mistakes one for a vault or for a conflict copy of one.
   configuration and the high-water file, in the current epoch. A peer's `seen` entry for this
   device never moves it (a holder of `DK` could write any number there).
 * **Labels** ("MacBook") are kept in the device registry (4.2), sealed. They are what the user
-  sees; the ids are for the files.
+  sees; the local configuration keeps this device's own as well, in plain text, for the time before it is registered
+  under a new id; the ids are for the files.
 * **Removed.** A device that finds its own id as a removed stub in a merged registry (7.4) stops
   syncing and says "This computer was removed from sync on <device> on <date>"; it can join again
   as a new device (8.2).
@@ -1128,7 +1139,12 @@ former epoch and ignored (7.2).
 
 Settings → Sync → *Sync this vault through a folder*: choose the sync folder and the exchange
 name; the checks of 3.1; a label for this device. The vault gets `sync.vault`, `sync.epoch`, the
-registry with this device; every entry is materialised (5.2); the first snapshot is published.
+registry with this device; the first cycle, which follows at once, materialises every entry (5.2) and publishes the
+first snapshot. A vault that already has the key `sync` (a manual merge made it, 15) keeps it and gets the registry
+only. An exchange folder that may hold snapshots is refused ("join instead", 8.2) unless the vault's registry names
+devices already: a sync id alone does not say that the files are this vault's, since a manual merge draws another one on
+each computer (and takes no registry over from a copy with another sync id). The local configuration is written before the vault, under a new device id: after a crash in
+between, a first set-up is dropped at the next unlock, and a move to another folder is completed by the next cycle.
 The dialog says what the folder will hold (a complete encrypted copy of the vault, as a backup
 would), that the sync service's version history will keep copies that open with the master
 passphrase of their time (UR 9.4), and that whoever can read the folder can guess the master

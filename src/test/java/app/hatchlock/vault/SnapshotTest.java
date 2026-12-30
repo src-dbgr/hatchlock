@@ -62,7 +62,7 @@ class SnapshotTest {
     /** A vault with two entries and a sync id that syncs through a folder. */
     @BeforeEach
     void syncedVault() throws Exception {
-        exchange = Files.createDirectory(dir.resolve("exchange"));
+        exchange = Files.createDirectories(dir.resolve("cloud").resolve("exchange"));
         file = dir.resolve("vault.db");
         try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), RANDOM)) {
             TestVaults.create(vault, master());
@@ -75,7 +75,7 @@ class SnapshotTest {
         }
         try (SqliteVault vault = open(file)) {
             vault.mergeCopy(copy);
-            vault.syncThrough(dir.toString(), "exchange");
+            vault.setUpSync(dir.resolve("cloud"), "exchange", "Mac");
         }
         try (VaultLock lock = VaultLock.acquire(file)) {
             config = lock.syncConfig();
@@ -200,6 +200,8 @@ class SnapshotTest {
         }
         Files.delete(config.resolveSibling(config.getFileName().toString().replace(".json", ".hw")));
         try (SqliteVault vault = open(file)) {
+            assertThrows(IllegalStateException.class, vault::makeSnapshot, "not in the registry");
+            vault.registerDevice(java.util.Set.of());
             SqliteVault.SnapshotFile renewed = vault.makeSnapshot();
             assertNotEquals(first, renewed.device());
             assertEquals(1, renewed.sequence());
@@ -233,7 +235,7 @@ class SnapshotTest {
         Path there = Files.createDirectory(dir.resolve("there")).resolve("vault.db");
         Files.copy(file, there);
         try (SqliteVault vault = open(there)) {
-            vault.syncThrough(dir.toString(), "exchange");
+            vault.setUpSync(dir.resolve("cloud"), "exchange", "Mac");
             SqliteVault.SnapshotFile other = deleted(vault.makeSnapshot());
             assertNotEquals(first, other.device());
             assertEquals(1, other.sequence());
@@ -359,7 +361,7 @@ class SnapshotTest {
 
     private static final String SYNC = "{\"other\":1,\"sync\":{\"vault\":\"" + "ab".repeat(32)
             + "\",\"epoch\":{\"chain\":[\"00000000000000aa\",\"00000000000000bb\"]},\"devices\":{\"3f9c01ab\":"
-            + "{\"removed\":\"2026-12-15T08:00:00Z\"}},\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":null,"
+            + "{\"removed\":\"2026-12-15T08:00:00Z\"},\"a07e55d2\":{\"label\":\"iMac\",\"labelAt\":\"2026-12-14T09:20:00Z\",\"added\":\"2026-12-14T09:20:00Z\"}},\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":null,"
             + "\"pub\":{\"dev\":\"a07e55d2\",\"epoch\":\"EPOCH\",\"seq\":9,"
             + "\"seen\":{\"77c0de11\":{\"seq\":3,\"ident\":\"00000000000000cc\"}}}}}";
 
@@ -382,5 +384,6 @@ class SnapshotTest {
     void aRemovedDeviceAndAnUnrecordedEpochAreNotPublished() {
         assertThrows(IllegalStateException.class, () -> published("00000000000000bb", "00000000000000bb", "3f9c01ab"));
         assertThrows(IllegalStateException.class, () -> published("00000000000000bb", "00000000000000aa", "a07e55d2"));
+        assertThrows(IllegalStateException.class, () -> published("00000000000000bb", "00000000000000bb", "77c0de11"));
     }
 }

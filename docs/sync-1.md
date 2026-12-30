@@ -766,7 +766,8 @@ The merge of a conflict copy of a live vault is section 5 with two inputs, the l
    "seq": 0, "seen": {}}}`, written with the result. A live `sync` that breaks 8.1 refuses
    (`damaged-state`).
 2. **The copy's `sync`:** without one (or one that breaks 8.1) it gets the same form with its own
-   slots; with one, it is kept. In both cases its `vault` is replaced by the live vault's and its `pub`
+   slots; with one, it is kept, but with an empty
+   `devices` if its `vault` is not the live vault's (its devices sync another vault). In both cases its `vault` is replaced by the live vault's and its `pub`
    by `{"dev": D, "epoch": <its epoch>, "seq": 0, "seen": {}}`.
 3. **The copy as a peer:** device `D` = the first 4 bytes, as hex, of SHA-256 of the ASCII bytes
    `seed-perm-pw-mgr/v1/sync/manual-copy\0` followed by the copy's `ident` (64 hex digits of the SHA-256

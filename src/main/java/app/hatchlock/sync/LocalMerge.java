@@ -4,16 +4,19 @@ import app.hatchlock.sync.SyncModel.MergeInput;
 import app.hatchlock.sync.SyncModel.MergeResult;
 import app.hatchlock.sync.SyncModel.Snapshot;
 import app.hatchlock.sync.SyncModel.VaultParams;
+import app.hatchlock.sync.SyncSetupException.Problem;
 import app.hatchlock.vault.JsonValue;
 import app.hatchlock.vault.JsonValue.Obj;
 
 import java.security.SecureRandom;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
  * What the vault itself uses of the sync (concept folder-sync, phase 1): {@code ext.sync} written by
@@ -150,18 +153,20 @@ public final class LocalMerge {
             return refusedDamagedState();
         } else {
             syncId = HEX.formatHex(newSyncId);
-            liveState = withSyncState(liveState, initialState(syncId, live, device));
+            liveState = setUp(liveState, live.epoch(), slotIds(live), syncId, device);
         }
         String copyDevice = copyDevice(copyIdent, device);
         Obj copyState = copy.state();
         if (SyncState.valid(copyState)) {
             SyncState s = SyncState.of(copyState);
-            copyState = withSyncState(copyState, new SyncState(syncId, s.chain(), s.since(), s.devices(), s.slots(),
+            // devices that sync under another id are none of this vault's: a registry tells whose files a folder holds
+            TreeMap<String, Obj> devices = s.vault().equals(syncId) ? s.devices() : new TreeMap<>();
+            copyState = withSyncState(copyState, new SyncState(syncId, s.chain(), s.since(), devices, s.slots(),
                     s.removedSlots(), s.lww(), s.merge(), s.forgot(), new SyncState.Pub(copyDevice, copy.epoch(), 0, null,
                     new TreeMap<>())));
         } else {
             copyState = withSyncState(copyState, new SyncState(syncId, List.of(copy.epoch()), null, new TreeMap<>(),
-                    copy.slots().stream().map(SyncModel.Slot::id).sorted().toList(), new TreeSet<>(), new TreeMap<>(),
+                    slotIds(copy), new TreeSet<>(), new TreeMap<>(),
                     new TreeMap<>(), null, new SyncState.Pub(copyDevice, copy.epoch(), 0, null, new TreeMap<>())).toJson());
         }
         Snapshot liveIn = new Snapshot(device, live.epoch(), 0, null, live.generation(), live.entries(),
@@ -192,13 +197,112 @@ public final class LocalMerge {
      * removed, no setting recorded (a setting then merges by the tie of docs/sync-1.md 9.2, the same on every
      * device), the forget step not run, and a publisher block of this device with nothing published.
      */
-    static SyncState initialState(String syncId, Snapshot live, String device) {
-        String epoch = live.epoch();
-        Obj rotation = Json.obj(live.state().get("rotation"));
+    private static SyncState initialState(Obj state, String epoch, List<String> slotIds, String syncId, String device) {
+        Obj rotation = Json.obj(state.get("rotation"));
         String since = rotation == null ? null : Json.str(rotation.get("since"));
         return new SyncState(syncId, List.of(epoch), since, new TreeMap<>(),
-                live.slots().stream().map(SyncModel.Slot::id).sorted().toList(), new TreeSet<>(), new TreeMap<>(),
+                slotIds.stream().sorted().toList(), new TreeSet<>(), new TreeMap<>(),
                 new TreeMap<>(), null, new SyncState.Pub(device, epoch, 0, null, new TreeMap<>()));
+    }
+
+    private static List<String> slotIds(Snapshot vault) {
+        return vault.slots().stream().map(SyncModel.Slot::id).sorted().toList();
+    }
+
+    // ------------------------------------------------------------------ set-up and device registry (concept 4.2, 8.1)
+
+    /**
+     * The state record of a vault that is to sync: with the key {@code sync} if it has none. An existing one stays as it
+     * is, also where it differs from the vault, which is how a merge notices a re-key or a removed slot
+     * (docs/sync-1.md 10.1, 13.2).
+     */
+    public static Obj setUp(Obj state, String epoch, List<String> slotIds, String syncId, String device) {
+        if (!state.has("sync")) {
+            return withSyncState(state, initialState(state, epoch, slotIds, syncId, device));
+        }
+        requireValid(state);
+        return state;
+    }
+
+    private static void requireValid(Obj state) {
+        if (!SyncState.valid(state)) {
+            throw new SyncSetupException(Problem.DAMAGED_STATE, "The vault's sync state is damaged");
+        }
+    }
+
+    /** @throws SyncSetupException if the registry cannot hold this name of a device */
+    public static void requireLabel(String label) {
+        if (label == null || label.isBlank() || !UTF_8.newEncoder().canEncode(label)
+                || new JsonValue.Str(label).canonical().length - 2 > SyncState.MAX_LABEL) {
+            throw new SyncSetupException(Problem.LABEL, "The name of this computer must have 1 to " + SyncState.MAX_LABEL
+                    + " bytes");
+        }
+    }
+
+    /**
+     * The state record with this device in the registry, and with {@code merged} marked as removed. The others ignore the
+     * files of a removed device: an id may only be marked once the vault holds everything that was published under it.
+     *
+     * @param label the name of this device if it is not in the registry yet
+     * @return {@code state} itself if nothing changes
+     */
+    public static Obj registered(Obj state, String device, String label, Set<String> merged, String now) {
+        requireValid(state);
+        SyncState s = SyncState.of(state);
+        TreeMap<String, Obj> devices = new TreeMap<>(s.devices());
+        for (String id : merged) {
+            if (!isRemoved(s, id)) {
+                devices.put(id, Json.object("removed", new JsonValue.Str(now)));
+            }
+        }
+        if (isRemoved(s, device)) {
+            throw new SyncSetupException(Problem.REMOVED, "This computer was removed from sync");
+        }
+        devices.putIfAbsent(device, Json.object("label", new JsonValue.Str(label), "labelAt", new JsonValue.Str(now),
+                "added", new JsonValue.Str(now)));
+        if (devices.equals(s.devices())) {
+            return state;
+        }
+        if (devices.size() > SyncMerge.MAX_DEVICES) {
+            throw new SyncSetupException(Problem.REGISTRY_FULL, "The vault already had " + SyncMerge.MAX_DEVICES
+                    + " devices, the removed ones included");
+        }
+        Obj next = withSyncState(state, s.with(s.chain(), s.since(), devices, s.slots(), s.removedSlots(), s.lww(),
+                s.merge(), s.forgot(), s.pub()));
+        if (!fits(next)) {
+            throw new SyncSetupException(Problem.NO_ROOM, "The vault's state record has no room for another device");
+        }
+        return next;
+    }
+
+    private static boolean fits(Obj state) {
+        return state.get("sync").canonical().length <= SyncMerge.MAX_SYNC_STATE
+                && state.canonical().length <= SyncMerge.RECORD_LIMIT;
+    }
+
+    private static boolean isRemoved(SyncState sync, String device) {
+        Obj record = sync.devices().get(device);
+        return record != null && record.has("removed");
+    }
+
+    /** Whether the registry of a state record marks the device as removed. */
+    public static boolean isRemoved(Obj state, String device) {
+        return SyncState.valid(state) && isRemoved(SyncState.of(state), device);
+    }
+
+    /**
+     * The name for a device that got a new id: the one that the registry has for the latest of its earlier ids, since
+     * the user may have changed it on any device.
+     */
+    public static String labelOf(Obj state, List<String> earlier, String otherwise) {
+        SyncState s = SyncState.of(state);
+        for (String id : earlier.reversed()) {
+            Obj record = s.devices().get(id);
+            if (record != null && record.has("label")) {
+                return Json.str(record.get("label"));
+            }
+        }
+        return otherwise;
     }
 
     private static Obj withSyncState(Obj state, SyncState sync) {
@@ -214,7 +318,8 @@ public final class LocalMerge {
      * was seen of the others stays within an epoch and is forgotten in the next.
      *
      * @throws IllegalStateException if the vault cannot be published as it is: no valid {@code sync}, a re-key that no
-     *                               merge has recorded yet, this device removed, or no room in the record
+     *                               merge has recorded yet, this device not in the registry or removed, or no
+     *                               room in the record
      */
     public static Obj published(Obj state, String epoch, String device, long sequence, String now) {
         if (!SyncState.valid(state)) {
@@ -224,14 +329,16 @@ public final class LocalMerge {
         if (!s.chain().getLast().equals(epoch)) {
             throw new IllegalStateException("The epoch of the vault is not recorded yet");
         }
-        if (s.devices().containsKey(device) && s.devices().get(device).has("removed")) {
+        if (!s.devices().containsKey(device)) {
+            throw new IllegalStateException("This device is not in the registry");
+        }
+        if (isRemoved(s, device)) {
             throw new IllegalStateException("This device was removed from sync");
         }
         TreeMap<String, SyncState.Seen> seen = s.pub().epoch().equals(epoch) ? s.pub().seen() : new TreeMap<>();
         Obj next = withSyncState(state, s.with(s.chain(), s.since(), s.devices(), s.slots(), s.removedSlots(), s.lww(),
                 s.merge(), s.forgot(), new SyncState.Pub(device, epoch, sequence, now, seen)));
-        if (next.get("sync").canonical().length > SyncMerge.MAX_SYNC_STATE
-                || next.canonical().length > SyncMerge.RECORD_LIMIT) {
+        if (!fits(next)) {
             throw new IllegalStateException("The state record has no room for the publisher block");
         }
         return next;
