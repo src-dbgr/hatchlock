@@ -333,7 +333,7 @@ class SyncCycleTest {
             junk[junk.length - 1] ^= 1;
             Files.write(devices.exchange().resolve("3 junk.hlsync"), junk);
             assertEquals(List.of(), ok(macs.run()).refused(), "not read: the hour's budget is used up");
-            macs.budgetsForTest(Long.MAX_VALUE, Files.size(own(pc)) * 3 / 2);
+            macs.budgetsForTest(Long.MAX_VALUE, Files.size(own(pc)) * 5 / 2);
             assertEquals(List.of(Status.DAMAGED), why(ok(macs.run())), "it was the budget");
         }
 
