@@ -1040,4 +1040,32 @@ class MergeCopyTest {
             assertThrows(RuntimeException.class, () -> vault.mergeCopy(copy));
         }
     }
+
+    /** Hints are off in the copy and on here, where they were changed last: a card taken from the copy has its hint. */
+    @Test
+    void aCardFromACopyWithoutHintsGetsItsHint() throws Exception {
+        Path live = newVault(v -> v.add(draft("a.example", "one"), PasswordPolicy.DEFAULT));
+        Path first = dir.resolve("first.db");
+        Files.copy(live, first);
+        with(first, v -> v.add(draft("b.example", "there"), PasswordPolicy.DEFAULT));
+        with(live, v -> v.mergeCopy(first)); // makes the sync id: settings are counted from here on
+        Path copy = copyOf(live);
+        UUID card = UUID.randomUUID();
+        with(live, v -> {
+            v.setCardNumberHint(false);
+            v.setCardNumberHint(true);
+        });
+        with(copy, v -> {
+            v.setCardNumberHint(false);
+            TestVaults.insertRawEntry(v, "card", "Visa", "[{\"id\":\"" + UUID.randomUUID() + "\",\"kind\":\"hidden\","
+                    + "\"label\":\"Number\",\"role\":\"card.number\",\"secret\":\"" + card + "\",\"hint\":\"\",\"ext\":{},"
+                    + "\"crit\":[]}]", Map.of(card, "4111 1111 1111 4242".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        });
+        with(live, v -> {
+            v.mergeCopy(copy);
+            assertTrue(v.cardNumberHint());
+            assertTrue(v.logicalEntriesForTest().values().stream().anyMatch(json -> json.contains("\"hint\":\"4242\"")));
+            assertFalse(v.mergeCopy(copy).changed());
+        });
+    }
 }

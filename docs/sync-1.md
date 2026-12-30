@@ -432,14 +432,14 @@ the `entries` of the inputs' rotations with that `since`. Otherwise the result h
 
 ### 9.5 Settings re-applied
 
-After 9.2, with the merged `cardNumberHint` (absent means `true`) and the live vault's before the merge:
+After 9.2, with the merged `cardNumberHint` (absent means `true`):
 
 * merged `false`: in every resulting entry that is not read-only, every field with a non-empty `hint`
   gets `hint = ""`;
-* merged `true` and the live vault's `false`: in every resulting entry that is not read-only, every field
+* merged `true`: in every resulting entry that is not read-only, every field
   with a `hint` and role `card.number` gets the hint of F7 §9.3.1 computed from its secret (the last four
-  ASCII digits of the value, or `""`);
-* otherwise nothing.
+  ASCII digits of the value, or `""`), whatever the live vault had: an entry may come from a vault without
+  hints (vector T11).
 
 An entry changed so gets `rev + 1`, `updated` = the later of its `updated` and the `at` of the merged
 `lww.cardNumberHint` item (its `updated` if there is no item), and `ext.sync` with this device's member
@@ -709,7 +709,7 @@ Declared merge classes (`merge`) are not bounded by this text; each costs its ke
 | Group | Cases (FS 13.1) |
 |---|---|
 | `derivedIds`, `contentHashes`, `valueHashes` | D1; `H` with and without `ext.sync`, number literals; `V` |
-| `merge` | M1–M24 (M13 in the tombstone group; M23 invalid instants, M24 saturation), M21a–d (index, fallback, index of a later generation); MAT1–4 (materialisation); X1–X5 (exclusions, malformed `sync` in a snapshot and in the live vault); Q1; L2 (attachment limit); L3a, L3b (the fallback after a join); S1–S6, S8, S9a, S9b, S10; T1–T10 (T8, T9: a setting re-applied on two devices, and their results merged without a copy; T10: local keys); K1, K2 |
+| `merge` | M1–M24 (M13 in the tombstone group; M23 invalid instants, M24 saturation), M21a–d (index, fallback, index of a later generation); MAT1–4 (materialisation); X1–X5 (exclusions, malformed `sync` in a snapshot and in the live vault); Q1; L2 (attachment limit); L3a, L3b (the fallback after a join); S1–S6, S8, S9a, S9b, S10; T1–T11 (T8, T9: a setting re-applied on two devices, and their results merged without a copy; T10: local keys); K1, K2 |
 | `catchUp` | E4, E5, E8, E9 and a carried entry |
 | `epochs`, `epochAppend` | E1, E2, E3, E6, E7, same and former epochs |
 | `sequences` | Q1 and every verdict of 11.1 and 11.2 |

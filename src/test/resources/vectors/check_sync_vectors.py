@@ -849,11 +849,8 @@ def card_hint(value):
     return "".join(digits[-4:]) if len(digits) >= 4 else ""
 
 
-def apply_settings(inp, live_state, state, entries, secrets):
-    was = live_state.get("cardNumberHint") is not False
+def apply_settings(inp, state, entries, secrets):
     on = state.get("cardNumberHint") is not False
-    if on and was:
-        return
     item = state.get("sync").get("lww").get("cardNumberHint")
     at = item.get("at") if item is not None else None
     for k in list(entries):
@@ -978,7 +975,7 @@ def merge(inp):
         for i in sorted(ids):
             merge_id(i, inputs, entries, tombstones, maker)
         state = merge_state(inp, live, ls, accepted, notices)
-        apply_settings(inp, live["state"], state, entries, secrets)
+        apply_settings(inp, state, entries, secrets)
         size = sum(integer(headers[a].get("size")) for e in entries.values() for a in attachment_refs(e))
         keyring = merge_keyring(inp, inputs, entries)
         slots = merge_slots(live, ls, accepted)
