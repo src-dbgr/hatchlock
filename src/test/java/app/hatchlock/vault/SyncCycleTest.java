@@ -377,6 +377,34 @@ class SyncCycleTest {
             }
         }
 
+        /** All files of a cycle together were too much for the disk: one at a time, then together again. */
+        @Test
+        void afterALocalFailureFilesComeOneAtATime() throws Exception {
+            try (SqliteVault tablet = devices.join("tablet", "pc")) {
+                SyncCycle tablets = cycle(tablet);
+                ok(tablets.run());
+                ok(macs.run());
+                edit(tablet, "a.example", "by the tablet");
+                ok(tablets.run());
+                edit(pc, "b.example", "by pc");
+                ok(pcs.run());
+                macs.beforeMergeForTest(files -> files.forEach(file -> file.payload().toFile().delete()));
+                assertEquals(Problem.LOCAL_FILES, macs.run().problem());
+                List<Integer> sizes = new ArrayList<>();
+                macs.beforeMergeForTest(files -> sizes.add(files.size()));
+                later = later.plusSeconds(61);
+                assertTrue(ok(macs.run()).more());
+                assertFalse(ok(macs.run()).more());
+                assertEquals(List.of(1, 1), sizes);
+                edit(tablet, "a.example", "again");
+                ok(tablets.run());
+                edit(pc, "b.example", "again");
+                ok(pcs.run());
+                ok(macs.run());
+                assertEquals(2, sizes.getLast());
+            }
+        }
+
         @Test
         void aCopyIsMergedOnce() throws Exception {
             edit(pc, "b.example", "by pc");
@@ -517,20 +545,66 @@ class SyncCycleTest {
             assertTrue(published > 0 && published < 10, published + " publishes in less than two hours");
         }
 
-        @Test
-        void aDamagedOwnFileWithItsHeaderIsReplaced() throws Exception {
-            ok(macs.run());
-            byte[] good = Files.readAllBytes(own(mac));
-            byte[] bad = good.clone();
+        private void damage(Path file) throws Exception {
+            byte[] bad = Files.readAllBytes(file);
             bad[bad.length - 1] ^= 1;
-            Files.write(own(mac), bad);
-            Files.setLastModifiedTime(own(mac), FileTime.fromMillis(1_000_000L));
+            Files.write(file, bad);
+        }
+
+        /** By a sync tool, right after it was written: the header is what this device wrote. */
+        @Test
+        void anOwnFileDamagedRightAfterThePublishIsReplaced() throws Exception {
+            for (int i = 0; i < 3; i++) {
+                edit(mac, "a.example", "by mac " + i);
+                assertTrue(ok(macs.run()).published());
+                damage(own(mac));
+                boolean published = false;
+                for (int minutes = 0; minutes < 12 && !published; minutes++) {
+                    later = later.plusMinutes(1);
+                    published = ok(macs.run()).published();
+                }
+                assertTrue(published);
+                ok(pcs.run());
+                later = later.plusMinutes(61);
+                ok(pcs.run());
+                assertEquals("[by mac " + i + "]", notes(pc, "a.example"));
+                later = later.plusHours(1);
+                ok(macs.run());
+            }
+        }
+
+        @Test
+        void damageIsNotForgottenWhileTheRepairWaits() throws Exception {
+            later = later.plusMinutes(11);
+            ok(macs.run());
+            for (int i = 0; i < 4; i++) { // the back-off is 8 minutes by now
+                Files.delete(own(mac));
+                assertTrue(ok(macs.run()).published());
+                later = later.plusMinutes(1L << i).plusSeconds(1);
+            }
+            Files.delete(own(mac));
+            assertTrue(ok(macs.run()).published()); // 16 minutes
+            later = later.plusMinutes(11);
+            damage(own(mac));
             Report report = ok(macs.run());
             assertEquals(List.of(Status.DAMAGED), why(report));
-            assertTrue(report.published());
-            Files.write(own(mac), Files.readAllBytes(own(mac)));
-            Files.setLastModifiedTime(own(mac), FileTime.fromMillis(2_000_000L));
-            assertFalse(ok(macs.run()).published());
+            assertFalse(report.published());
+            int minutes = 0;
+            while (!ok(macs.run()).published()) {
+                assertTrue(++minutes < 20, "forgotten");
+                later = later.plusMinutes(1);
+            }
+        }
+
+        @Test
+        void anOwnFileThatOnlyWasTouchedIsNotPublishedAgain() throws Exception {
+            for (int i = 0; i < 30; i++) {
+                Files.setLastModifiedTime(own(mac), FileTime.fromMillis(1_000_000L + i));
+                later = later.plusMinutes(1);
+                Report report = ok(macs.run());
+                assertFalse(report.published());
+                assertNull(report.merged());
+            }
         }
 
         /** The pc has edits of a clone under the mac's id: found out by a merge in the middle of a cycle. */
@@ -547,6 +621,7 @@ class SyncCycleTest {
             Report report = ok(macs.run());
             assertNotEquals(before, device(mac));
             assertTrue(report.merged().newId());
+            assertEquals(List.of(), report.refused(), "what was said of files under the old id no longer holds");
             assertTrue(report.published());
             assertEquals("[by the clone]", notes(mac, "b.example"));
             ok(pcs.run());

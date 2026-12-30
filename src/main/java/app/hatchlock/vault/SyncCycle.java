@@ -193,9 +193,7 @@ final class SyncCycle {
     private long wrongTagBytes;
     private int othersOpened;
     private Instant ownUnreadSince;
-    /** Whether the own file was not looked at since this device wrote it: then its header is enough. */
-    private boolean ownWritten;
-    /** Whether the own file changed and only its header was read since. */
+    /** Whether the own file was written or changed since it was last read in full: its header may be right and the rest not. */
     private boolean ownUnverified;
     private Instant ownVerifiedAt;
     /** Since files could not be taken in: all of a cycle together may have been too much for the disk. */
@@ -355,6 +353,7 @@ final class SyncCycle {
                     if (outcome.newId() || !view.device().equals(device)) {
                         // the verdicts were about the old id, whose files are another device's now
                         about(view);
+                        progress.refused.removeIf(file -> file.why() instanceof Verdict why && why.name().startsWith("OWN"));
                         if (pass == 1) {
                             continue;
                         }
@@ -367,6 +366,7 @@ final class SyncCycle {
                 }
                 if (progress.problem == null && progress.bytesRead > 0) {
                     pulling.reset();
+                    oneAtATime &= progress.more;
                 }
             } finally {
                 pulled.forEach(file -> delete(file.payload()));
@@ -461,9 +461,13 @@ final class SyncCycle {
                 boolean isOwn = file.name().equals(own);
                 boolean mayVerify = ownVerifiedAt == null || now.isBefore(ownVerifiedAt)
                         || !now.isBefore(ownVerifiedAt.plus(OWN_VERIFIED));
-                boolean replaced = isOwn && (!file.equals(name.file) || ownUnverified && mayVerify); // judged as it is now, or nothing is published
+                boolean replaced = isOwn && (!file.equals(name.file) || ownUnverified && mayVerify && name.settled != null); // judged as it is now, or nothing is published
                 if (name.waits(file, now) && !replaced) {
                     continue;
+                }
+                ownUnverified |= isOwn && !file.equals(name.file);
+                if (isOwn && !mayVerify && name.status == ExchangeFolder.Status.DAMAGED && file.equals(name.file)) {
+                    continue; // its header would not tell
                 }
                 if (!canonical.contains(file.name()) && othersOpened >= OTHERS_OPENED) {
                     continue; // until the hour is over
@@ -480,17 +484,24 @@ final class SyncCycle {
                     progress.more = true;
                     continue;
                 }
-                boolean inFull = isOwn && replaced && !ownWritten && mayVerify; // its header may be right and the rest not
+                boolean inFull = isOwn && ownUnverified && mayVerify;
                 if (local == null) {
                     local = vault.pullFolder();
                     key = vault.snapshotKey();
                 }
                 Key[] header = {null};
-                Pulled one = folder.read(file.name(), view.epoch(), key, local, h -> {
-                    header[0] = Key.of(h);
-                    Backoff retry = waiting.get(header[0]);
-                    return verdicts.containsKey(header[0]) && !inFull || taken.contains(header[0]) || retry != null && retry.waits(now);
-                });
+                Pulled one;
+                try {
+                    one = folder.read(file.name(), view.epoch(), key, local, h -> {
+                        header[0] = Key.of(h);
+                        Backoff retry = waiting.get(header[0]);
+                        return verdicts.containsKey(header[0]) && !inFull || taken.contains(header[0])
+                                || retry != null && retry.waits(now);
+                    });
+                } catch (IOException e) { // too large for the disk, maybe: the next attempt starts with another one
+                    name.failures.failed(now);
+                    throw e;
+                }
                 progress.bytesRead += one.bytesRead();
                 othersOpened += canonical.contains(file.name()) ? 0 : 1;
                 name.file = file;
@@ -498,10 +509,9 @@ final class SyncCycle {
                 name.status = one.status();
                 name.settled = null;
                 name.claimed = null;
-                if (isOwn) {
-                    ownUnverified = one.status() == ExchangeFolder.Status.KNOWN && !ownWritten && (replaced || ownUnverified);
-                    ownWritten = false;
-                    ownVerifiedAt = inFull ? now : ownVerifiedAt;
+                if (isOwn && (one.status() == ExchangeFolder.Status.VERIFIED || one.status() == ExchangeFolder.Status.DAMAGED)) {
+                    ownUnverified = one.status() != ExchangeFolder.Status.VERIFIED;
+                    ownVerifiedAt = now;
                 }
                 switch (one.status()) {
                     case VERIFIED -> {
@@ -710,8 +720,7 @@ final class SyncCycle {
         progress.published = true;
         unconfirmed = false;
         publishing.reset();
-        ownWritten = true;
-        ownUnverified = false;
+        ownUnverified = true;
         Publish last = view().last();
         verdicts.put(new Key(device, epoch, last.seq(), last.ident()), Verdict.OWN);
         return progress.report(progress.problem, progress.detail);

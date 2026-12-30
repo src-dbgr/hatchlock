@@ -331,7 +331,7 @@ vault is unlocked and writable, because it needs `RK` and writes the live vault.
   same, or an evicted file would hold every edit; a clone's file can then be replaced unseen. On a computer that cannot
   take files in (a full disk) the header decides, though anyone may have written it: a number that this device did not
   give out holds the publish. A file under this id of another epoch is replaced: whether a clone re-keyed is for 7.2.
-  If its size or time changed, the own file is checked in full, at most every 10 minutes.
+  After a publish, or if its size or time changed, the own file is checked in full, at most every 10 minutes.
 * **What is unpublished.** The vault's manifest record is compared with that of the last snapshot made, which is on
   record on this computer; a merge that brought nothing leaves nothing to publish. A snapshot that was made but did not
   get into the folder is made anew: the own file is compared with the last one made in every cycle. (If it is not
@@ -346,7 +346,8 @@ vault is unlocked and writable, because it needs `RK` and writes the live vault.
   still read if it has not failed yet. Under any other name at most 256 files are opened in an hour. A folder with more
   names than a cycle takes is listed once an hour; the registered devices' names are looked up every time.
 * **Trouble with the others' files** (a full disk) does not hold this device's edits: the vault is brought up to date
-  alone and published. From then on it takes one file per cycle. Pulling and publishing wait on their own; only trouble with the vault itself, and too little
+  alone and published. It then takes one file per cycle until all are in, and starts with
+  another one than the one that failed. Pulling and publishing wait on their own; only trouble with the vault itself, and too little
   memory, pause the whole cycle.
 * **An id that this computer gave up** is not marked as removed by a cycle (3.3), though its file may be merged: that a
   later one is still on its way cannot be ruled out here, and the others would ignore it for ever.
