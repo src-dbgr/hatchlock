@@ -854,6 +854,31 @@ class ExchangeFolderTest {
     }
 
     @Test
+    void aPublishThatIsNoLongerWantedKeepsThePreviousSnapshot() throws Exception {
+        byte[] old = snapshot(A, 1, payload("old", 1000));
+        plant(A + ".hlsync", old);
+        assertFalse(folder.publish(A, prepared(snapshot(A, 2, payload("new", 1000))), () -> false));
+        assertEquals(Set.of(A + ".hlsync"), names(exchange));
+        assertArrayEquals(old, Files.readAllBytes(exchange.resolve(A + ".hlsync")));
+    }
+
+    @Test
+    void theOwnFileComesFirstAndIsToldApart() throws Exception {
+        plant(A + ".hlsync", snapshot(A, 1, payload("a", 1000)));
+        assertEquals(ExchangeFolder.Presence.ABSENT, folder.scan(B, Set.of(A, B), true).first());
+        plant("." + B + ".hlsync.icloud", new byte[0]);
+        assertEquals(ExchangeFolder.Presence.NOT_DOWNLOADED, folder.scan(B, Set.of(A), true).first());
+        plant(B + ".hlsync", snapshot(B, 1, payload("b", 1000)));
+        plant("other.hlsync", new byte[1]);
+        Scan scan = folder.scan(B, Set.of(A, B), false);
+        assertEquals(ExchangeFolder.Presence.FILE, scan.first());
+        assertEquals(List.of(B + ".hlsync", A + ".hlsync"), names(scan), "without a listing: only the devices'");
+        Files.delete(exchange.resolve(B + ".hlsync"));
+        Files.createDirectory(exchange.resolve(B + ".hlsync"));
+        assertEquals(ExchangeFolder.Presence.SOMETHING_ELSE, folder.scan(B, Set.of(A), true).first());
+    }
+
+    @Test
     void aFolderAtTheSnapshotNameFailsThePublishAndNothingStays() throws Exception {
         Files.createDirectory(exchange.resolve(A + ".hlsync"));
         assertThrows(IOException.class, () -> folder.publish(A, prepared(snapshot(A, 1, payload("mine", 1000)))));

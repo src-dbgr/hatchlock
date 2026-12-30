@@ -31,11 +31,11 @@ public final class Envelope {
     public static final byte[] MAGIC = "hlsync2\0".getBytes(US_ASCII);
     /** Bytes before the {@code unlock} block: magic, epoch, dev, seq, ident, unlock length. */
     static final int FIXED = 8 + 8 + 4 + 8 + 32 + 4;
-    static final int TAG = 64;
+    public static final int TAG = 64;
     public static final int MAX_UNLOCK = 32 * 1024;
     public static final long MAX_PAYLOAD = 128L * 1024 * 1024;
     /** The longest header: a file is never longer than this, the tag and {@link #MAX_PAYLOAD}. */
-    static final int MAX_HEADER = FIXED + MAX_UNLOCK + 8;
+    public static final int MAX_HEADER = FIXED + MAX_UNLOCK + 8;
     static final int WRAPPED = 161;
     static final long MAX_SEQ = Json.MAX_INTEGER;
     private static final HexFormat HEX = HexFormat.of();

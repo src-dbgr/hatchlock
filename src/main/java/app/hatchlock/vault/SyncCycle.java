@@ -1,0 +1,743 @@
+package app.hatchlock.vault;
+
+import app.hatchlock.message.Code;
+import app.hatchlock.message.RefusedException;
+import app.hatchlock.sync.Envelope;
+import app.hatchlock.sync.ExchangeFolder;
+import app.hatchlock.sync.ExchangeFolder.Pulled;
+import app.hatchlock.sync.Sequences;
+import app.hatchlock.sync.Sequences.Publish;
+import app.hatchlock.sync.SyncSetupException;
+import app.hatchlock.vault.SnapshotsOutcome.Verdict;
+import app.hatchlock.vault.SqliteVault.SyncView;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.DateTimeException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Syncs one vault through its exchange folder, a cycle at a time (concept folder-sync 3.4): takes the new snapshots of
+ * the other devices, merges them, then publishes this device's own if the others may lack anything. The order is a rule:
+ * merge, bring the registry up to date, publish.
+ * <p>
+ * Between cycles it remembers, in memory only, what became of each file. The app's JVM never frees memory and anyone who
+ * can write the folder can fill it, so a cycle that finds nothing new must cost next to nothing: a name whose size and
+ * time stayed the same is not opened, whatever failed waits longer each time, and every table is bounded. A restart
+ * forgets it all, which costs reading each file once more.
+ * <p>
+ * One per vault, used by one thread at a time. The folder may be slow: it is never used under the vault's monitor. The
+ * caller lets the cycle end before it closes the vault, whose lock keeps another process from publishing meanwhile (if
+ * it does not, nothing more is put into the folder once the vault is locked). A lock of the vault during a cycle ends it with the {@link RefusedException} of the vault's state, and nothing is lost.
+ */
+final class SyncCycle {
+
+    /** Read from the folder in one cycle; the rest waits for the next. */
+    static final long CYCLE_BYTES = 512L << 20;
+    /** Read within an hour of files that turned out to have a wrong tag. */
+    static final long WRONG_TAG_BYTES = 1L << 30;
+    /** Files opened within an hour that are not under a registered device's name: even a header costs memory. */
+    static final int OTHERS_OPENED = 256;
+    /** How long this device's own file may stay unread before an edit is published all the same. */
+    static final Duration OWN_UNREAD = Duration.ofMinutes(2);
+    private static final long LARGEST_FILE = Envelope.MAX_PAYLOAD + Envelope.MAX_HEADER + Envelope.TAG;
+    /** What a cycle that finds nothing new allocates at most, far from exactly. */
+    private static final long IDLE_COST = 4L << 20;
+    private static final Duration HOUR = Duration.ofHours(1);
+    static final Duration HEARTBEAT = Duration.ofHours(24);
+    /** Verdicts and reports kept; more only if a holder of the key makes ever new files. */
+    private static final int REMEMBERED = 1024;
+
+    /** Why a cycle did not do everything. */
+    enum Problem {
+        /** The exchange folder cannot be opened or listed. */
+        NO_FOLDER,
+        /** This computer was removed from sync on another device. */
+        REMOVED,
+        /** Another computer publishes under this one's id: nothing is published until the user decides (3.3). */
+        SPLIT,
+        /**
+         * This device's own file in the folder could not be read yet, or seems to be another computer's under this id
+         * while this computer cannot check it: nothing is published over it.
+         */
+        OWN_FILE_UNREAD,
+        /** The app has too little free memory until it is started again. */
+        NO_MEMORY,
+        /** The vault itself, without any snapshot, breaks a limit or is damaged. */
+        VAULT_REFUSED,
+        /** The registry has no room for this computer, or the vault's sync state is damaged. */
+        REGISTRY,
+        /** This device's snapshot is larger than the others accept. */
+        TOO_LARGE,
+        /** This device's snapshot cannot be made or written into the folder. */
+        CANNOT_PUBLISH,
+        /** A file on this computer cannot be read or written. */
+        LOCAL_FILES
+    }
+
+    /**
+     * A file that was not merged and that has not been reported before.
+     *
+     * @param device the publisher, null unless the file's tag was right: a name or a header can be forged
+     * @param why    a {@link ExchangeFolder.Status} or a {@link Verdict}
+     */
+    record Refused(String name, String device, Enum<?> why, String reason) {
+    }
+
+    /**
+     * @param problem       null if the cycle did everything
+     * @param detail        for the log; null without a problem
+     * @param refused       files that were not merged, each content once
+     * @param merged        what the merge did; null if there was none
+     * @param published     whether this device's snapshot is in the folder anew
+     * @param more          whether a further cycle has work at once
+     * @param notDownloaded names that the sync client shows but has not downloaded
+     * @param tooMany       whether the folder holds more files than a cycle looks at
+     */
+    record Report(Problem problem, String detail, List<Refused> refused, SnapshotsOutcome merged, boolean published,
+                  boolean more, List<String> notDownloaded, boolean tooMany) {
+    }
+
+    /** What only one snapshot has. Kept only of files whose tag was right. */
+    private record Key(String device, String epoch, long sequence, String ident) {
+        static Key of(Envelope.Header header) {
+            return new Key(header.devHex(), header.epochHex(), header.seq(), HexFormat.of().formatHex(header.ident()));
+        }
+    }
+
+    /** Something that failed is tried again after 1 minute, then twice as long each time, at most an hour. */
+    private static final class Backoff {
+        private static final Duration FIRST = Duration.ofMinutes(1);
+        private Instant until;
+        private Duration delay;
+
+        /** A clock that was put back does not make it longer. */
+        boolean waits(Instant now) {
+            return until != null && now.isBefore(until) && !now.isBefore(until.minus(delay));
+        }
+
+        void failed(Instant now) {
+            boolean anew = until == null || now.isAfter(until.plus(HEARTBEAT));
+            delay = anew ? FIRST : delay.multipliedBy(2).compareTo(HOUR) < 0 ? delay.multipliedBy(2) : HOUR;
+            until = now.plus(delay);
+        }
+
+        void reset() {
+            until = null;
+        }
+    }
+
+    /** What is known of a name in the folder. */
+    private static final class Name {
+        /** The file as it was listed when it was last read; its number and content may be another one's by now. */
+        private ExchangeFolder.Entry file;
+        /** The snapshot with a final verdict that has this name; null if the file failed or waits. */
+        private Key settled;
+        private Instant readAt;
+        private ExchangeFolder.Status status;
+        /** What the header says, of this device's own file only and only while files cannot be read in; anyone may have written it. */
+        private Key claimed;
+        private final Backoff failures = new Backoff();
+
+        /** The time of a file may come from another computer: after an hour the header is read again all the same. */
+        boolean waits(ExchangeFolder.Entry now, Instant at) {
+            return settled == null ? failures.waits(at)
+                    : now.equals(file) && !at.isBefore(readAt) && at.isBefore(readAt.plus(HOUR));
+        }
+    }
+
+    private final SqliteVault vault;
+    private final InstantSource clock;
+
+    /** The unlock, device id and epoch that everything below is about. */
+    private long unlocked;
+    private String device;
+    private String epoch;
+    private final Map<String, Name> names = new HashMap<>();
+    private final Map<Key, Verdict> verdicts = bounded();
+    /** Snapshots with a right tag that could not be merged yet. */
+    private final Map<Key, Backoff> waiting = bounded();
+    private boolean split;
+    /** Whether a snapshot was made that did not get into the folder. After a restart the folder itself tells. */
+    private boolean unconfirmed;
+
+    private final Map<Object, Boolean> reported = bounded();
+    private final Backoff cycles = new Backoff();
+    private final Backoff pulling = new Backoff();
+    private String pullDetail;
+    private final Backoff publishing = new Backoff();
+    /** Publishing again only because the own file is missing or was replaced, which someone may do for ever. */
+    private final Backoff repairs = new Backoff();
+    private Problem lastProblem;
+    private String lastDetail;
+    private Problem publishProblem;
+    private String publishDetail;
+    private Instant crowdedAt;
+    private Instant hourSince;
+    private long wrongTagBytes;
+    private int othersOpened;
+    private Instant ownUnreadSince;
+    private long cycleBytes = CYCLE_BYTES;
+    private long maxWrongTagBytes = WRONG_TAG_BYTES;
+    private Runnable beforePublish = () -> {
+    };
+
+    SyncCycle(SqliteVault vault, InstantSource clock) {
+        this.vault = vault;
+        this.clock = clock;
+    }
+
+    /** Test hook: smaller budgets. */
+    void budgetsForTest(long cycle, long wrongTags) {
+        cycleBytes = cycle;
+        maxWrongTagBytes = wrongTags;
+    }
+
+    /** Test hook: runs between making the snapshot and putting it into the folder. */
+    void beforePublishForTest(Runnable hook) {
+        beforePublish = hook;
+    }
+
+    private static <K, V> Map<K, V> bounded() {
+        return new LinkedHashMap<>() {
+            @java.io.Serial
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+                return size() > REMEMBERED;
+            }
+        };
+    }
+
+    /** What one run has done so far. */
+    private static final class Progress {
+        private final List<Refused> refused = new ArrayList<>();
+        private SnapshotsOutcome merged;
+        private boolean published;
+        private boolean more;
+        private long bytesRead;
+        private ExchangeFolder.Scan scan;
+        /** What kept the others' files out, but not this device's own from being published. */
+        private Problem problem;
+        private String detail;
+
+        Report report(Problem problem, String detail) {
+            return new Report(problem, detail, List.copyOf(refused), merged, published, more,
+                    scan == null ? List.of() : scan.notDownloaded(), scan != null && (scan.more() || scan.excess() > 0));
+        }
+    }
+
+    /** Ends the run with a problem. */
+    private static final class Stop extends Exception {
+        @java.io.Serial
+        private static final long serialVersionUID = 1L;
+        private final Problem problem;
+
+        Stop(Problem problem, Exception cause) {
+            super(cause.getMessage(), cause);
+            this.problem = problem;
+        }
+    }
+
+    /**
+     * One cycle.
+     *
+     * @throws RefusedException       {@link Code#VAULT_STATE} if the vault is or gets locked; its files are cleaned up
+     * @throws VaultReadOnlyException if this version may not write the vault
+     * @throws IllegalStateException  if the vault does not sync through a folder
+     */
+    synchronized Report run() {
+        Instant now = clock.instant();
+        Progress progress = new Progress();
+        if (cycles.waits(now)) {
+            return progress.report(lastProblem, lastDetail);
+        }
+        try {
+            Report report = run(progress, now);
+            cycles.reset();
+            return report;
+        } catch (Stop stop) {
+            // a missing folder costs nothing, and a removal ends with a new set-up: both are looked at every time
+            if (stop.problem != Problem.NO_FOLDER && stop.problem != Problem.REMOVED) {
+                cycles.failed(now);
+                lastProblem = stop.problem;
+                lastDetail = stop.getMessage();
+            }
+            return progress.report(stop.problem, stop.getMessage());
+        }
+    }
+
+    private Report run(Progress progress, Instant now) throws Stop {
+        try {
+            HeapCheck.require(IDLE_COST / HeapCheck.COST_FACTOR);
+        } catch (HeapCheck.Refused e) {
+            throw new Stop(Problem.NO_MEMORY, e);
+        }
+        SyncView view = view();
+        ExchangeFolder folder;
+        try {
+            folder = ExchangeFolder.open(view.exchange());
+        } catch (IOException e) {
+            throw new Stop(Problem.NO_FOLDER, e);
+        }
+        try {
+            return run(folder, view, progress, now);
+        } finally {
+            try {
+                folder.close();
+            } catch (IOException e) {
+                // everything written through it was closed and checked on its own
+            }
+        }
+    }
+
+    private Report run(ExchangeFolder folder, SyncView before, Progress progress, Instant now) throws Stop {
+        SyncView view = before;
+        boolean mayPublish = !publishing.waits(now);
+        for (int pass = 1; ; pass++) {
+            about(view);
+            List<Pulled> pulled = new ArrayList<>();
+            try {
+                try {
+                    pull(folder, view, progress, pulled, now);
+                } catch (IOException | VaultStorageException e) { // a full disk above all
+                    leaveOthers(folder, view, progress, pulled, e, now);
+                }
+                Own own = own(view, progress.scan);
+                boolean ownPulled = pulled.stream().anyMatch(file -> file.name().equals(ExchangeFolder.nameOf(device)));
+                boolean held = !ownPulled && isHeld(own, now);
+                // an unpublished vault is merged alone too: its own vectors, slots and settings must be up to date first
+                if (!pulled.isEmpty() || view.unpublished() && mayPublish && !split && !held) {
+                    SnapshotsOutcome outcome = pulled.isEmpty() ? mergeAlone() : mergeOthers(folder, view, progress, pulled, now);
+                    progress.merged = progress.merged == null ? outcome : progress.merged.and(outcome);
+                    if (outcome.removedHere()) {
+                        return progress.report(Problem.REMOVED, "This computer was removed from sync");
+                    }
+                    view = view();
+                    if (outcome.newId() || !view.device().equals(device)) {
+                        // the verdicts were about the old id, whose files are another device's now
+                        about(view);
+                        if (pass == 1) {
+                            continue;
+                        }
+                        progress.more = true;
+                        return progress.report(null, null);
+                    }
+                    settle(outcome, pulled, progress, now);
+                }
+            } finally {
+                pulled.forEach(file -> delete(file.payload()));
+            }
+            break;
+        }
+        return publish(folder, view, progress, mayPublish, now);
+    }
+
+    /** This computer cannot take the others' files in right now: its own edits must get out all the same. */
+    private void leaveOthers(ExchangeFolder folder, SyncView view, Progress progress, List<Pulled> pulled,
+                             Exception e, Instant now) {
+        for (Pulled file : pulled) {
+            delete(file.payload());
+            names.remove(file.name());
+        }
+        pulled.clear();
+        pulling.failed(now);
+        pullDetail = e.getMessage();
+        try {
+            claimOwn(folder, view, progress.scan, now);
+        } catch (IOException unread) {
+            // it stays unread
+        }
+        progress.problem = Problem.LOCAL_FILES;
+        progress.detail = pullDetail;
+    }
+
+    /** Verdicts count for one id of this device and one key epoch, and for a vault file that nobody can have replaced. */
+    private void about(SyncView view) {
+        if (view.unlocked() != unlocked || !view.device().equals(device) || !view.epoch().equals(epoch)) {
+            unlocked = view.unlocked();
+            device = view.device();
+            epoch = view.epoch();
+            names.clear();
+            verdicts.clear();
+            waiting.clear();
+            split = false;
+        }
+    }
+
+    private SyncView view() throws Stop {
+        try {
+            return vault.syncView();
+        } catch (SyncSetupException e) {
+            throw new Stop(Problem.REMOVED, e);
+        } catch (VaultStorageException e) {
+            throw new Stop(Problem.LOCAL_FILES, e);
+        }
+    }
+
+    // ------------------------------------------------------------------ pull
+
+    private void pull(ExchangeFolder folder, SyncView view, Progress progress, List<Pulled> pulled, Instant now)
+            throws Stop, IOException {
+        boolean listed = crowdedAt == null || now.isBefore(crowdedAt) || !now.isBefore(crowdedAt.plus(HOUR));
+        ExchangeFolder.Scan scan;
+        try {
+            scan = folder.scan(view.device(), view.devices(), listed);
+        } catch (IOException e) {
+            throw new Stop(Problem.NO_FOLDER, e);
+        }
+        progress.scan = scan;
+        if (listed) {
+            crowdedAt = scan.more() || scan.excess() > 0 || scan.unusable() > ExchangeFolder.MAX_FILES ? now : null;
+            Set<String> present = new HashSet<>();
+            scan.files().forEach(file -> present.add(file.name()));
+            names.keySet().retainAll(present);
+        }
+        if (hourSince == null || now.isBefore(hourSince) || !now.isBefore(hourSince.plus(HOUR))) {
+            hourSince = now;
+            wrongTagBytes = 0;
+            othersOpened = 0;
+        }
+        String own = ExchangeFolder.nameOf(view.device());
+        Set<String> canonical = new HashSet<>(Set.of(own));
+        view.devices().forEach(id -> canonical.add(ExchangeFolder.nameOf(id)));
+        if (pulling.waits(now)) {
+            progress.problem = Problem.LOCAL_FILES;
+            progress.detail = pullDetail;
+            claimOwn(folder, view, scan, now);
+            return;
+        }
+        Path local = null;
+        byte[] key = null;
+        Set<Key> taken = new HashSet<>();
+        try {
+            for (ExchangeFolder.Entry file : scan.files()) {
+                Name name = names.computeIfAbsent(file.name(), n -> new Name());
+                boolean replaced = file.name().equals(own) && !file.equals(name.file); // nothing is published before it is judged
+                if (name.waits(file, now) && !replaced) {
+                    continue;
+                }
+                if (!canonical.contains(file.name()) && othersOpened >= OTHERS_OPENED) {
+                    continue; // until the hour is over
+                }
+                if (wrongTagBytes >= maxWrongTagBytes && name.settled == null
+                        && (name.status != null || !canonical.contains(file.name()))) {
+                    continue; // until the hour is over; a registered device's file is read once all the same
+                }
+                if (progress.bytesRead > 0 && progress.bytesRead + Math.min(file.size(), LARGEST_FILE) > cycleBytes) {
+                    progress.more = true;
+                    continue;
+                }
+                if (local == null) {
+                    local = vault.pullFolder();
+                    key = vault.snapshotKey();
+                }
+                Key[] header = {null};
+                Pulled one = folder.read(file.name(), view.epoch(), key, local, h -> {
+                    header[0] = Key.of(h);
+                    Backoff retry = waiting.get(header[0]);
+                    return verdicts.containsKey(header[0]) || taken.contains(header[0]) || retry != null && retry.waits(now);
+                });
+                progress.bytesRead += one.bytesRead();
+                othersOpened += canonical.contains(file.name()) ? 0 : 1;
+                name.file = file;
+                name.readAt = now;
+                name.status = one.status();
+                name.settled = null;
+                name.claimed = null;
+                switch (one.status()) {
+                    case VERIFIED -> {
+                        pulled.add(one);
+                        taken.add(header[0]);
+                    }
+                    case KNOWN -> {
+                        if (verdicts.containsKey(header[0])) {
+                            name.settled = header[0];
+                            name.failures.reset();
+                            if (canonical.contains(file.name()) && isBehind(header[0])) { // put back by someone
+                                report(progress, one, header[0], header[0].device().equals(device)
+                                        ? Verdict.OWN_OLDER : Verdict.OLDER, null);
+                            }
+                        } // else the same snapshot under another name, or one that waits: looked at again next time
+                    }
+                    case GONE -> names.remove(file.name());
+                    default -> {
+                        name.failures.failed(now);
+                        if (one.sha256() != null) {
+                            wrongTagBytes += one.bytesRead();
+                        }
+                        report(progress, one, null, one.status(), one.reason());
+                    }
+                }
+            }
+        } finally {
+            if (key != null) {
+                Arrays.fill(key, (byte) 0);
+            }
+        }
+    }
+
+    private boolean isBehind(Key known) {
+        return verdicts.keySet().stream().anyMatch(key -> key.device().equals(known.device())
+                && key.sequence() > known.sequence());
+    }
+
+    /** Looks at the header of this device's own file, which needs no room on this computer. */
+    private void claimOwn(ExchangeFolder folder, SyncView view, ExchangeFolder.Scan scan, Instant now) throws IOException {
+        Name name = names.get(ExchangeFolder.nameOf(view.device()));
+        ExchangeFolder.Entry file = scan.first() == ExchangeFolder.Presence.FILE ? scan.files().getFirst() : null;
+        if (file == null || name != null && name.settled != null && name.waits(file, now)) {
+            return;
+        }
+        Key[] header = {null};
+        Pulled one = folder.read(ExchangeFolder.nameOf(view.device()), view.epoch(), null, null, h -> {
+            header[0] = Key.of(h);
+            return true;
+        });
+        Name own = names.computeIfAbsent(one.name(), n -> new Name());
+        own.file = file;
+        own.settled = null;
+        own.status = one.status();
+        own.claimed = header[0];
+    }
+
+    /** Each content once: by its hash if the file was read to its end, else by what is wrong under which name. */
+    private void report(Progress progress, Pulled file, Key key, Enum<?> why, String reason) {
+        if (why == ExchangeFolder.Status.CHANGING) {
+            return; // it is on its way
+        }
+        Object content = key != null ? List.of(key, why) : file.sha256() != null ? file.sha256() : List.of(file.name(), why);
+        if (reported.putIfAbsent(content, true) == null) {
+            progress.refused.add(new Refused(file.name(), key == null ? null : key.device(), why, reason));
+        }
+    }
+
+    private static void delete(Path file) {
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) {
+            // the next cycle empties the folder
+        }
+    }
+
+    // ------------------------------------------------------------------ merge
+
+    private SnapshotsOutcome mergeOthers(ExchangeFolder folder, SyncView view, Progress progress, List<Pulled> pulled,
+                                         Instant now) throws Stop {
+        try {
+            return merge(pulled);
+        } catch (VaultStorageException e) { // some of them may be merged by now: the next cycle finds out
+            leaveOthers(folder, view, progress, pulled, e, now);
+            return mergeAlone();
+        }
+    }
+
+    /** Brings the vault's own vectors, slots and settings up to date. */
+    private SnapshotsOutcome mergeAlone() throws Stop {
+        try {
+            return merge(List.of());
+        } catch (VaultStorageException e) {
+            throw new Stop(Problem.LOCAL_FILES, e);
+        }
+    }
+
+    private SnapshotsOutcome merge(List<Pulled> pulled) throws Stop {
+        try {
+            return vault.mergeSnapshots(pulled);
+        } catch (SyncSetupException e) {
+            throw new Stop(Problem.REMOVED, e);
+        } catch (HeapCheck.Refused e) {
+            throw new Stop(Problem.NO_MEMORY, e);
+        } catch (RefusedException e) {
+            if (e.code() != Code.MERGE_REFUSED) {
+                throw e;
+            }
+            throw new Stop(Problem.VAULT_REFUSED, e);
+        }
+    }
+
+    private void settle(SnapshotsOutcome outcome, List<Pulled> pulled, Progress progress, Instant now) {
+        for (int i = 0; i < pulled.size(); i++) {
+            Pulled file = pulled.get(i);
+            Verdict verdict = outcome.files().get(i).verdict();
+            Key key = Key.of(file.header());
+            Name name = names.get(file.name());
+            switch (verdict) {
+                case CONTRADICTS, NO_ROOM, NO_MEMORY -> {
+                    // it depends on the vault and on the other files; every attempt costs memory that is not freed
+                    waiting.computeIfAbsent(key, k -> new Backoff()).failed(now);
+                    name.failures.failed(now);
+                }
+                case OTHER_EPOCH -> name.failures.failed(now);
+                default -> {
+                    waiting.remove(key);
+                    verdicts.put(key, verdict);
+                    name.settled = key;
+                    name.failures.reset();
+                }
+            }
+            split |= verdict == Verdict.OWN_SPLIT;
+            switch (verdict) {
+                case MERGED, KNOWN, OWN, OTHER_EPOCH, REMOVED_DEVICE -> {
+                }
+                default -> report(progress, file, key, verdict, outcome.files().get(i).reason());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ publish
+
+    private Report publish(ExchangeFolder folder, SyncView view, Progress progress, boolean mayPublish, Instant now)
+            throws Stop {
+        Own own = own(view, progress.scan);
+        boolean held = isHeld(own, now);
+        boolean repair = own == Own.NOT_LAST && !repairs.waits(now);
+        boolean needed = view.unpublished() || unconfirmed || isHeartbeatDue(view.publishedAt(), now);
+        if (split) {
+            return progress.report(Problem.SPLIT, "Another computer publishes under this one's id");
+        }
+        if (!needed && !repair) {
+            return progress.report(progress.problem, progress.detail);
+        }
+        if (held) {
+            return progress.report(progress.problem == null ? Problem.OWN_FILE_UNREAD : progress.problem,
+                    "This device's file in the sync folder has not been read yet");
+        }
+        if (!mayPublish) {
+            return progress.report(publishProblem, publishDetail);
+        }
+        try {
+            // An earlier id of this computer is not marked as removed here, though its file may be merged: the others
+            // would ignore a later file of it that has not arrived yet, for ever. An id too many in the list costs nothing.
+            vault.registerDevice(Set.of());
+            unconfirmed = true; // on record as this device's last from here on, whether it gets into the folder or not
+            SqliteVault.SnapshotFile snapshot = vault.makeSnapshot();
+            try {
+                beforePublish.run();
+                if (!folder.publish(snapshot.device(), snapshot.file(), () -> vault.isCurrent(snapshot))) {
+                    vault.syncView(); // locked: says so
+                    progress.more = true;
+                    return progress.report(null, null);
+                }
+            } finally {
+                delete(snapshot.file());
+            }
+        } catch (SyncSetupException e) {
+            return failed(progress, e.problem() == SyncSetupException.Problem.REMOVED ? Problem.REMOVED : Problem.REGISTRY, e, now);
+        } catch (HeapCheck.Refused e) {
+            return failed(progress, Problem.NO_MEMORY, e, now);
+        } catch (ExchangeFolder.TooLargeException e) {
+            return failed(progress, Problem.TOO_LARGE, e, now);
+        } catch (RefusedException | VaultReadOnlyException e) { // locked meanwhile
+            throw e;
+        } catch (IOException | IllegalStateException | VaultStorageException e) {
+            return failed(progress, Problem.CANNOT_PUBLISH, e, now);
+        }
+        progress.published = true;
+        unconfirmed = false;
+        publishing.reset();
+        if (repair && !needed) {
+            repairs.failed(now);
+        }
+        Publish last = view().last();
+        verdicts.put(new Key(device, epoch, last.seq(), last.ident()), Verdict.OWN);
+        return progress.report(progress.problem, progress.detail);
+    }
+
+    private Report failed(Progress progress, Problem problem, Exception e, Instant now) {
+        publishing.failed(now);
+        publishProblem = problem;
+        publishDetail = e.getMessage();
+        return progress.report(problem, publishDetail);
+    }
+
+    /** What the folder holds under this device's own name. */
+    private enum Own {
+        /** The last snapshot that was made. */
+        LAST,
+        /** Certainly not that: nothing, an older one (it was put back, or the app ended before it published), or junk. */
+        NOT_LAST,
+        /** It cannot be read right now. */
+        UNREAD,
+        /** While this computer cannot read files in: by its header a snapshot that this device did not make. */
+        SOMEONES
+    }
+
+    private Own own(SyncView view, ExchangeFolder.Scan scan) {
+        switch (scan.first()) {
+            case ABSENT, SOMETHING_ELSE -> {
+                return Own.NOT_LAST;
+            }
+            case NOT_DOWNLOADED, UNKNOWN -> {
+                return Own.UNREAD;
+            }
+            case FILE -> {
+            }
+        }
+        Name name = names.get(ExchangeFolder.nameOf(view.device()));
+        Key last = view.last() == null ? null
+                : new Key(view.device(), view.epoch(), view.last().seq(), view.last().ident());
+        String listed = ExchangeFolder.nameOf(view.device());
+        if (name == null || name.status == null
+                || scan.files().stream().noneMatch(file -> file.name().equals(listed) && file.equals(name.file))) {
+            return Own.UNREAD; // or it changed since it was judged
+        }
+        if (name.settled != null) {
+            return name.settled.equals(last) ? Own.LAST : Own.NOT_LAST;
+        }
+        if (name.claimed != null && name.status == ExchangeFolder.Status.KNOWN) {
+            if (!name.claimed.device().equals(view.device())) {
+                return Own.NOT_LAST;
+            }
+            return switch (Sequences.classifyOwn(last == null ? 0 : last.sequence(), view.publishes(),
+                    name.claimed.sequence(), name.claimed.ident())) {
+                case OWN_COPY -> Own.LAST;
+                case ROLLBACK -> Own.NOT_LAST;
+                case SPLIT, IMPLAUSIBLE -> Own.SOMEONES;
+            };
+        }
+        return switch (name.status) {
+            case VERIFIED, KNOWN, CHANGING, UNREADABLE, NOT_DOWNLOADED, GONE -> Own.UNREAD;
+            case OTHER_EPOCH, DAMAGED, TOO_LARGE, NOT_A_SNAPSHOT, NOT_REGULAR -> Own.NOT_LAST;
+        };
+    }
+
+    /**
+     * Whether to wait with publishing for what is under this device's name: a snapshot of a cloned computer under this id
+     * must be seen before it is replaced (3.3). A file that stays unread does not keep the edits here for long, though:
+     * a sync client may have evicted it.
+     */
+    private boolean isHeld(Own own, Instant now) {
+        if (own != Own.UNREAD) {
+            ownUnreadSince = null;
+            return own == Own.SOMEONES;
+        }
+        if (ownUnreadSince == null || now.isBefore(ownUnreadSince)) {
+            ownUnreadSince = now;
+        }
+        return now.isBefore(ownUnreadSince.plus(OWN_UNREAD));
+    }
+
+    /** Whether the last snapshot was made a day ago, or at a time that is not known or has not come yet. */
+    private static boolean isHeartbeatDue(String publishedAt, Instant now) {
+        try {
+            return publishedAt == null || Instant.parse(publishedAt).isAfter(now)
+                    || !now.isBefore(Instant.parse(publishedAt).plus(HEARTBEAT));
+        } catch (DateTimeException | ArithmeticException e) {
+            return true;
+        }
+    }
+}
