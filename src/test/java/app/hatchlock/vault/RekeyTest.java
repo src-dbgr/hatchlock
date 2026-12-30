@@ -636,4 +636,65 @@ class RekeyTest {
             readOnly.close();
         }
     }
+
+    /** The other devices would not have the new key. Without the sync, the same vault can be re-keyed. */
+    @Test
+    void aVaultThatSyncsIsNotRekeyed() throws Exception {
+        SyncedDevices devices = new SyncedDevices(dir.resolve("devices"));
+        String master = "a long master passphrase";
+        try (SqliteVault syncing = devices.first("mac", "a.example")) {
+            long generation = syncing.generationForTest();
+            // before the re-entry is checked, so before any key derivation
+            RefusedException refused = assertThrows(RefusedException.class,
+                    () -> rekey(syncing, "a wrong master passphrase", NEW, null, null, false));
+            assertEquals(Code.REKEY_WHILE_SYNCING, refused.code());
+            assertEquals(generation, syncing.generationForTest());
+        }
+        java.nio.file.Path copy = java.nio.file.Files.copy(devices.file("mac"), dir.resolve("copy.db"));
+        try (SqliteVault alone = SyncedDevices.open(copy)) {
+            rekey(alone, master, NEW, null, null, false);
+        }
+    }
+
+    @Test
+    void aSyncSetUpAfterTheOfferStopsTheRekey() throws Exception {
+        try (SqliteVault vault = SqliteVault.open(file(), new FastTestKdf(), RANDOM); // with a lock, so with an id
+             Secret old = master(OLD); Secret fresh = master(NEW)) {
+            TestVaults.create(vault, old);
+            ReEntry.Master reEntry = new ReEntry.Master(old, null);
+            try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, fresh, null, false)) {
+                vault.setUpSync(java.nio.file.Files.createDirectories(dir.resolve("cloud")), "family", "Mac");
+                RefusedException refused = assertThrows(RefusedException.class,
+                        () -> vault.rekey(reEntry, fresh, null, false, TestVaults.confirm(offer)));
+                assertEquals(Code.REKEY_WHILE_SYNCING, refused.code());
+            }
+        }
+    }
+
+    /** A folder in the place of the configuration: this computer has no id, and only the registry names the devices. */
+    @Test
+    void withoutALocalConfigurationTheRegistryDecides() throws Exception {
+        SyncedDevices devices = new SyncedDevices(dir.resolve("devices"));
+        String master = "a long master passphrase";
+        devices.first("mac", "a.example").close();
+        java.nio.file.Path alone = dir.resolve("alone.db");
+        try (SqliteVault vault = SqliteVault.open(alone, new FastTestKdf(), SyncedDevices.RANDOM)) {
+            TestVaults.create(vault, SyncedDevices.master());
+        }
+        for (java.nio.file.Path file : List.of(devices.file("mac"), alone)) {
+            java.nio.file.Path config;
+            try (VaultLock lock = VaultLock.acquire(file)) {
+                config = lock.syncConfig();
+            }
+            java.nio.file.Files.deleteIfExists(config);
+            java.nio.file.Files.createDirectories(config.resolve("in the way"));
+        }
+        try (SqliteVault syncing = SyncedDevices.open(devices.file("mac"))) {
+            assertEquals(Code.REKEY_WHILE_SYNCING, assertThrows(RefusedException.class,
+                    () -> rekey(syncing, master, NEW, null, null, false)).code());
+        }
+        try (SqliteVault vault = SyncedDevices.open(alone)) {
+            rekey(vault, master, NEW, null, null, false);
+        }
+    }
 }

@@ -1343,7 +1343,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /**
      * The checks of a re-key that need no key derivation, in the order the API reports them: the vault unlocked
      * and writable, a new master that is not the re-entry's, the passkey and device slots it would remove
-     * acknowledged, room in the keyring for the former data key.
+     * acknowledged, room in the keyring for the former data key, and no folder sync: a re-key makes a key that the
+     * other devices do not have, and this version cannot hand it to them (concept folder-sync 14, phase 2).
      */
     private ReEntry.Master rekeyPreflight(ReEntry reEntry, Secret newMaster, boolean removeOtherSlots) {
         requireUnlocked();
@@ -1368,6 +1369,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     + " before the re-key: its keyring is full (" + Keyring.MAX_KEYS + " keys). Finish the rotation of"
                     + " the previous re-key (\"Forget passwords from before the re-key\"), or delete entries with tokens"
                     + " made outside the vault, then re-key.", Map.of("max", Keyring.MAX_KEYS));
+        }
+        // without a readable local configuration only the vault can tell, by its device registry
+        if (!rekeyWhileSyncing && (device() == null ? !liveState().devices().isEmpty() : syncIndex() != null)) {
+            throw new RefusedException(Code.REKEY_WHILE_SYNCING, "The vault syncs through a folder, and the other devices"
+                    + " could not open it after a re-key. Stop syncing on every device, re-key, then set up the sync again.");
         }
         return entry;
     }
@@ -1699,6 +1705,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /** Tests only: called after each re-sealed chunk with their number so far (to abort or stop a re-key half-way). */
     private java.util.function.IntConsumer rekeyChunkHook = n -> { };
+
+    private boolean rekeyWhileSyncing;
+
+    /** Test hook: a re-key of a vault that syncs, which its commit and the other parts of the sync must bear. */
+    synchronized void allowRekeyWhileSyncingForTest() {
+        rekeyWhileSyncing = true;
+    }
+
 
     synchronized void rekeyChunkHookForTest(java.util.function.IntConsumer hook) {
         rekeyChunkHook = hook;

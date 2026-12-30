@@ -345,6 +345,7 @@ class SnapshotTest {
                 HeapCheck.resetForTest();
             }
             // a re-key that no merge has recorded in the epoch chain
+            vault.allowRekeyWhileSyncingForTest();
             RekeyTest.rekey(vault, "a long master passphrase", RekeyTest.NEW, null, null, false);
         }
         try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), RANDOM)) {

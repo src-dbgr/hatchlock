@@ -265,9 +265,9 @@ public interface VaultService {
     /**
      * The first step of a re-key (concept unlock-and-recovery, 9.2): checks everything a re-key needs that the user
      * gave (the re-entry, a new master that is not the current one, that passkey and device slots may be removed,
-     * room in the keyring) and offers the new recovery code, which {@link #rekey} needs confirmed. The offer is bound
+     * room in the keyring, no sync through a folder: {@code REKEY_WHILE_SYNCING}) and offers the new recovery code, which {@link #rekey} needs confirmed. The offer is bound
      * to the new master, the new key file and the consent: {@link #rekey} with other ones is refused
-     * ({@code REKEY_OFFER_MISMATCH}). Writes nothing.
+     * ({@code REKEY_OFFER_MISMATCH}). Writes nothing to the vault.
      *
      * @param removeOtherSlots the user agreed that the vault's passkey and device slots are removed (this version
      *                         cannot re-wrap them); needed only if it has some

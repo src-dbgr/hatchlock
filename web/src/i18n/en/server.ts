@@ -204,6 +204,8 @@ export const server = {
   "server.NO_ROTATION": "There is no rotation list: the vault has not been re-keyed, or its list was closed.",
   "server.REKEY_KEYRING_FULL":
     "The vault cannot keep the key of the passwords from before the re-key: its keyring is full ({max} keys). Finish the rotation of the previous re-key (“Forget passwords from before the re-key”), or delete entries with tokens made outside the vault, then re-key.",
+  "server.REKEY_WHILE_SYNCING":
+    "The vault syncs through a folder, and the other devices could not open it after a re-key. Stop syncing on every device, re-key, then set up the sync again.",
   "server.REKEY_REMOVES_SLOTS":
     "A re-key removes the {passkeys} passkey(s) and {devices} device(s) that open this vault; this version cannot keep them. Confirm that they are removed (add them again afterwards).",
   "server.ROTATION_OPEN": "{open} entries are still on the rotation list: change their passwords at the sites and check them off first.",
