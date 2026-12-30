@@ -1,3 +1,5 @@
+Approved: 2026-12-31 (reviewer)
+
 # Plan: the unlock tries a new master passphrase that another device set
 
 ## Task
