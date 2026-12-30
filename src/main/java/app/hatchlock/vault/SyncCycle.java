@@ -87,6 +87,8 @@ final class SyncCycle {
         CANNOT_PUBLISH,
         /** A file on this computer cannot be read or written. */
         LOCAL_FILES,
+        /** This version, or anyone on this computer, may not write the vault. */
+        READ_ONLY,
         /** An error that no rule foresees. */
         UNEXPECTED
     }
