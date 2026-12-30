@@ -874,6 +874,12 @@ service's history with an old slot secret (12.3, H3).
    * **a passkey or device slot added or removed elsewhere:** "Was this you?";
    * **a new device in the registry** (4.2): "New device <label> joined sync. Not you? Re-key now."
 
+   Everything but a new master also needs a re-entry with the master this device has, as every other change of the slots.
+   What is applied is the very slot that was shown: if the device's next snapshot brought another one under the same id
+   meanwhile, the user is asked again. A device never takes over the mere **removal of its master**, since it could not
+   unlock the vault any more: the master leaves only through a new one, whose change includes the removal of the old. Nor
+   does it take over a slot that it does not understand.
+
    *Yes* applies the change. *No* leaves it pending and offers the re-key (7.2), which ends with
    every slot new; a rejected change is never applied. Pending changes are kept per
    device that brought them, and its next merged snapshot replaces them: a valid vault holds at most one master, one
@@ -888,6 +894,11 @@ service's history with an old slot secret (12.3, H3).
    sheet to keep, or "set a master or add a passkey first". The decision is an ordinary local slot
    change (the unchosen slot is removed and recorded), so it travels by step 3. Nothing is decided
    by `created`, a sequence number or a clock, and nothing is put back by rule.
+   * If both devices decide while apart, and both keep their own or both take the other's, `removedSlots` names both slots.
+     Each then holds only the removal of its own one, which it cannot take over. An ordinary new master or recovery code
+     on either device ends it; the other takes that over.
+   * A third device that still has the old slot is offered both new ones. After it took one, the other is a conflict there
+     too, which it can take or reject.
 6. **Limits.** More than 16 passkey or 16 device slots in the candidate: the snapshot that brings
    the excess is excluded from this merge and the user is told.
 7. **Capacity.** `removedSlots` holds at most 64 ids and is never shortened within an epoch before
