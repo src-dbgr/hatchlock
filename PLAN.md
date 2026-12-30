@@ -17,9 +17,11 @@ cloud environment; the CI counts for them.
 - Assumption: nobody can have set folder sync up yet (no API), so `FolderSetup` may get an optional member; refuted if a
   released version writes a `folder` member.
 - Assumption: a waiting master that is one of several, that is a conflict (this device changed its own as well) or that
-  drops the key file is not tried at the unlock screen. The user then opens the vault with the master it has and decides
-  in the open vault, where the choice or the loss is shown (5.8 step 5). Refuted if the concept wants it at the unlock
-  screen: it only describes "a new master replacing the one this device has".
+  drops the key file does not open the vault at the unlock. The user opens it with the master it has and decides in the
+  open vault, where the choice or the loss is shown (5.8 step 5). The concept only describes "a new master replacing the
+  one this device has"; 5.8 and 7.1 will say so.
+- Stricter than the concept: it lets a copy that the index does not hold open the vault and only applies nothing. Here
+  such a copy opens nothing. The old master still does, so nobody is locked out, and the unsealed file decides nothing.
 - Assumption: an unlock without a user (`interactive == false`, scripts) opens with the waiting master but takes nothing
   over, as it purges nothing.
 
@@ -32,32 +34,44 @@ M src/main/java/app/hatchlock/vault/DeviceIdentity.java      (static waitingMast
 M src/main/java/app/hatchlock/vault/SqliteVault.java
 A src/test/java/app/hatchlock/vault/WaitingMasterTest.java
 M src/test/java/app/hatchlock/sync/LocalRecordTest.java
-M docs/concepts/folder-sync.md                               (3.1, 5.8 step 4: which master is tried, when it is dropped)
+M docs/concepts/folder-sync.md                               (3.1, 5.8 step 4, 7.1)
 ```
-- **The copy.** The configuration is a cache of the sync index and never decides anything. It is brought up to date where
-  the held changes are known: after every merge, and after every commit that writes the index. A commit that changes the
-  master slot without the index drops the copy. A write that fails leaves the old copy, and is tried again next time; it
-  never makes a merge or a commit fail. A copy that is out of date can open the vault, but nothing is applied from it.
-- **Unlock.** Before: `unlockVault → requireMatchingKeyFile → unlockSlots(master slot)`. After: if that ends in
-  `WrongMasterException`, `KeyFileRequiredException` or `WrongKeyFileException`, and a copy exists whose key file rule the
-  given key file meets: one Argon2id run on the copy → `DK'` → `RK'`. `RK'` must open the meta record of the vault's own
-  master slot, so a copy with another vault's key counts as a wrong passphrase and never as a damaged vault. Then the
-  usual load and verification of every record. In every other case the first exception is thrown, unchanged. A copy that
-  is malformed counts as none.
-- **Taking over**, in the vault that is now open: read the held changes from the index. Only if the one that may be tried
-  at the unlock is byte for byte the copy (id, params, wrap), the existing `takeOver(token)` runs. If the index holds
-  another one or none, the copy is replaced by what the index says, and nothing is applied. If it cannot be done now (too
-  little memory, read-only, a lock is waiting, a file error), the vault stays open and the change goes on waiting.
-- `MasterAtUnlock atUnlock()`: `TAKEN_OVER`, `WAITS`, `DROPPED` or null, and `boolean`-like `waitingMaster()` for the
-  locked vault (none / waits / waits and needs its key file), for the page and command line to come.
+- **One rule** for which master may open the vault at the unlock, a pure function of the held changes, the vault's slots
+  and its recorded removals: the vault's own master is recorded as removed (else it is a conflict); exactly one added
+  master is held (compared by every byte), whose id is neither live nor recorded as removed; this version understands it;
+  it needs a key file if the own one does.
+- **The copy.** What the rule gives is written to the configuration, a cache of the sync index. It is computed from the
+  `held` map in memory (no further read of the index), at the end of `merge(...)` (which may write the index without a
+  commit) and after every commit that writes the index; written only if it changed. A commit that changes the master slot
+  without the index, and a re-key, drop it. A write that fails leaves the old copy, never makes a merge or commit fail and
+  is tried again next time. `published`, `renewed` and `syncingThrough` (same vault) carry the copy along; the setup of
+  another vault drops it.
+- **Unlock.** Before: `unlockVault -> requireMatchingKeyFile -> unlockSlots(master slot)`. After: if that ends in
+  `WrongMasterException` or `WrongKeyFileException` (not `KeyFileRequiredException`) and there is a copy, the copy is tried:
+  1. not at all if it needs no key file while the vault's own master slot (as it is in the file now) needs one, or if the
+     given key file is not the one that it needs;
+  2. one Argon2id run on the copy gives `DK'`, then `RK'`. `RK'` must open the meta record of the vault's own master slot;
+  3. the usual load and verification of every record, nothing installed yet;
+  4. the configuration's setup is this vault's (`syncs`), and the rule above, applied to the **sealed index** read with
+     `RK'` and to the verified slots and removals, gives exactly the copy (id, params, wrap). An index that is missing or
+     damaged gives none.
+  If 1, 2 or 4 fails, also by a lack of memory in the second run or a file that cannot be read, all keys are closed and the
+  first exception is thrown, unchanged. A former master from a backup, which wraps the same data key, therefore opens
+  nothing: the index does not hold it, or its removal is recorded.
+- **Taking over**, in the vault that is then open: the existing `takeOver(token)` with the row of the index. Whatever
+  `RuntimeException` it throws (too little memory, removed from sync, `removedSlots` full, a lock that waits, a file error),
+  the vault stays open, the unlock succeeds and the change goes on waiting. So it does in a read-only vault and a script.
+  Until it is taken over, every re-entry still asks for the vault's own master (Javadoc and concept say so).
+- For the page and command line to come: `masterAtUnlock()` (null, `TAKEN_OVER`, `WAITS`) in the open vault, and
+  `waitingMaster()` (`NONE`, `WAITS`, `WAITS_WITH_KEY_FILE`) in the locked one.
 
 ## Slices
 | # | Slice (runs on its own) | Check command | expected |
 |---|-------------------------|---------------|----------|
 | 1 | The local configuration keeps a waiting master: round trip, checksum, malformed text, a new id keeps it, another vault's setup drops it | `mvn -B -q test -Dexec.skip=true -Dtest=LocalRecordTest` | exit 0 |
-| 2 | The copy follows the index: set after a merge; not for conflicts, two masters or a dropped key file; gone after the take-over, `keepOwnSlot` and an own new master; kept by a new recovery code and a rename | `mvn -B -q test -Dexec.skip=true -Dtest=WaitingMasterTest,Held*Test,SyncIndexTest` | exit 0 |
-| 3 | The unlock: old and new master, wrong one (two Argon2id runs, one without a copy), key file, planted copy with another key, copy that the index does not hold, damaged and missing index, no take-over in a script or a read-only vault, a take-over that fails leaves the vault open | same as 2, plus `DeviceIdentityTest,SyncCycleTest,SyncScheduleTest,SqliteVault*Test` | exit 0 |
-| 4 | Concept text | `mvn -B -q verify` | exit 0 except the baseline |
+| 2 | The copy follows the index: set after a merge; not for a conflict, two masters or a dropped key file; gone after the take-over, `keepOwnSlot`, an own new master and a re-key; kept by a new recovery code, a publish, a new id and a rename; a configuration that cannot be written fails neither merge nor commit, costs no id and is tried again | `mvn -B -q test -Dexec.skip=true -Dtest='WaitingMasterTest,Held*Test,SyncIndexTest'` | exit 0 |
+| 3 | The unlock. Opens: old and new master, new master with its key file, replaced key file. Refused with the first exception: wrong one (two Argon2id runs, one without a copy), planted copies (another key, a former master, one in a vault without sync, one without the key file: no run), a rejected master whose copy stayed, missing or damaged index. Stays open without a take-over: script, read-only, removed from sync, `removedSlots` full; re-entry then needs the own master. A stop between the commit and the drop of the copy | same as 2, plus `DeviceIdentityTest,SyncCycleTest,SyncScheduleTest,SqliteVault*Test` | exit 0 |
+| 4 | Concept text (3.1, 5.8 step 4, 7.1) | `mvn -B -q verify` | exit 0 except the baseline |
 
 ## Way back
 Door: two-way — nothing writes a `waiting` member until folder sync can be set up; revert the commit.
@@ -66,10 +80,10 @@ Door: two-way — nothing writes a `waiting` member until folder sync can be set
 `PLAN.md` leaves the branch before the merge.
 
 ## Risks
-- A slot from an unsealed file opens the vault: it opens only if it wraps this vault's data key, which nobody can make
-  without having that key. Its Argon2id parameters are checked against the floor and ceiling before the run.
-- A stale copy lets a master open this vault that was replaced meanwhile: only until the next merge or unlock with it;
-  noticed by the tests of slice 3.
-- One more Argon2id run for each wrong passphrase while a change waits, as the concept accepts.
+- The local file is not sealed, and former masters from backups and old snapshots wrap the same data key. Whoever writes
+  one into the file gains nothing: step 4 of the unlock asks the sealed index and the recorded removals.
+- Its Argon2id parameters are checked against the floor and ceiling before the run; at most one more run for each wrong
+  passphrase while a change waits, as the concept accepts.
+- A second planted master (by someone with the data key) switches the convenience off; the old master still opens.
 - Losing the device id by a failed or ill-timed write of the configuration: the copy is written with the counters as they
   are in memory, only after the commit was remembered.
