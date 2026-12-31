@@ -948,6 +948,8 @@ final class ApiHandler implements HttpHandler {
             throws IOException, WrongMasterException, WrongKeyFileException, InvalidTokenException, AgeException,
             WrongRecoveryCodeException {
         String route = method + " " + path;
+        // before anything waits for the vault: a lock from now on ends the join
+        SwitchableVault.Moment asked = vaults != null && route.equals("POST " + JOIN_PATH) ? vaults.moment() : null;
         if (!ALWAYS.contains(route)) {
             VaultService.State current = vault.state();
             if (current == VaultService.State.RECOVERING && !RECOVERING_ROUTES.contains(route)) {
@@ -1101,11 +1103,11 @@ final class ApiHandler implements HttpHandler {
                 Http.sendNoContent(exchange);
             }
             case "POST /api/sync/leave" -> leaveSync(exchange);
-            case "POST /api/sync/join" -> joinSync(exchange);
+            case "POST /api/sync/join" -> joinSync(exchange, asked);
             case "GET /api/sync/join" -> {
                 requireVaults();
                 JoinJob last = join;
-                if (last == null || last.isOver()) {
+                if (last == null) {
                     Http.sendJson(exchange, 200, JoinDto.NONE);
                 } else {
                     sendJoin(exchange, last, java.time.Duration.ZERO);
@@ -1463,10 +1465,9 @@ final class ApiHandler implements HttpHandler {
      * Makes a vault on this computer from the snapshots in a sync folder (concept folder-sync 8.2). The join runs on a thread of
      * its own, which owns the secrets; this waits for a while.
      */
-    private void joinSync(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+    private void joinSync(HttpExchange exchange, SwitchableVault.Moment asked) throws IOException, WrongMasterException, WrongKeyFileException {
         requireVaults();
         JoinJob started;
-        SwitchableVault.Moment asked = vaults.moment(); // a lock from now on ends it
         try (SecretFrame frame = readFrame(exchange, 7)) {
             String name = text(frame, 0);
             Path folder = syncFolder(text(frame, 1));
@@ -1495,7 +1496,7 @@ final class ApiHandler implements HttpHandler {
             };
             synchronized (this) {
                 started = isJoining() ? null : JoinJob.start(() -> vaults.join(name, folder, file, epoch,
-                        label == null ? null : label.strip(), master, keyFile, asked), wipe, vaults::lockCount);
+                        label == null ? null : label.strip(), master, keyFile, asked), wipe, vaults::lockCount, asked.locks());
                 if (started != null) {
                     join = started;
                 }
@@ -1528,6 +1529,10 @@ final class ApiHandler implements HttpHandler {
         try {
             joined = job.outcome(longest);
         } catch (JoinChoiceException e) {
+            if (job.isLockedSince()) {
+                sendJoinLocked(exchange, longest);
+                return;
+            }
             Http.sendError(exchange, 409, e.getMessage(), Code.SYNC_JOIN_CHOICE.name(), Map.of(
                     "choices", e.choices().stream().map(JoinChoiceDto::of).toList(), "unopened", e.unopened(),
                     "unread", e.unread(), "tooMany", e.tooMany()));
@@ -1551,7 +1556,20 @@ final class ApiHandler implements HttpHandler {
             sendError(exchange, 500, "Internal error", Code.INTERNAL_ERROR);
             return;
         }
+        if (joined != null && job.isLockedSince()) {
+            sendJoinLocked(exchange, longest);
+            return;
+        }
         Http.sendJson(exchange, joined == null && !longest.isZero() ? 202 : 200, JoinDto.of(joined));
+    }
+
+    /** Nobody is told what computers a vault has after a lock. */
+    private static void sendJoinLocked(HttpExchange exchange, java.time.Duration longest) throws IOException {
+        if (longest.isZero()) {
+            Http.sendJson(exchange, 200, JoinDto.NONE);
+        } else {
+            sendError(exchange, 409, "The app was locked meanwhile", Code.VAULT_STATE);
+        }
     }
 
     /** Stops the sync on this computer (concept folder-sync 8.3); waits up to 3 s for a last cycle. */

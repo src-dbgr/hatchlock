@@ -299,6 +299,51 @@ class SyncJoinApiTest {
         refused(409, "VAULT_STATE", null, null, join("family", folder, "", "", "PC", MASTER));
     }
 
+    /** The request waits for the vault behind an unlock, and the lock comes after it. */
+    @Test
+    void aLockThatComesWhileTheRequestStillWaitsCounts() throws Exception {
+        String folder = macPublishes();
+        app.lockVault();
+        CountDownLatch deriving = new CountDownLatch(1);
+        CountDownLatch goOn = new CountDownLatch(1);
+        kdf.before = () -> {
+            deriving.countDown();
+            try {
+                goOn.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        Thread unlock = Thread.ofPlatform().start(() -> {
+            try {
+                app.unlockVault(master());
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        deriving.await();
+        java.util.concurrent.FutureTask<HttpResponse<String>> join = new java.util.concurrent.FutureTask<>(
+                () -> join("family", folder, "", "", "PC", MASTER));
+        Thread.ofPlatform().daemon().start(join);
+        Thread.sleep(500); // it waits for the vault by now; if not, the test proves less, but does not fail
+        app.announceLock();
+        goOn.countDown();
+        unlock.join();
+        app.lockVault();
+        refused(409, "VAULT_STATE", null, null, join.get());
+        assertFalse(Files.exists(vaults.resolve("family.db")));
+    }
+
+    @Test
+    void aSwitchThatFailsEndsNothing() throws Exception {
+        try (SqliteVault busy = SqliteVault.open(vaults.resolve("busy.db"), new FastTestKdf(), RANDOM)) {
+            TestVaults.create(busy, master());
+            assertEquals("JOINED", json(meanwhile(() ->
+                    refused(409, "VAULT_IN_USE", null, null, send("POST", "/api/vaults/open", java.util.Map.of("name", "busy")))))
+                    .get("result").asText());
+        }
+    }
+
     @Test
     void anUnlockMeanwhileKeepsThatVault() throws Exception {
         app.lockVault();

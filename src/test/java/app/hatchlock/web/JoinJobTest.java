@@ -32,7 +32,7 @@ class JoinJobTest {
         JoinJob job = JoinJob.start(() -> {
             folder.await();
             return joined;
-        }, wiped::incrementAndGet, locks::get);
+        }, wiped::incrementAndGet, locks::get, 0);
         assertNull(job.outcome(Duration.ofMillis(20)));
         assertTrue(job.isRunning());
         assertEquals(0, wiped.get(), "the join still needs them");
@@ -41,22 +41,33 @@ class JoinJobTest {
         assertSame(joined, job.outcome(Duration.ZERO), "as often as someone asks");
         assertFalse(job.isRunning());
         assertEquals(1, wiped.get());
-        assertFalse(job.isOver());
+        assertFalse(job.isLockedSince());
         locks.incrementAndGet();
-        assertTrue(job.isOver());
+        assertTrue(job.isLockedSince());
     }
 
     @Test
     void whateverFailsIsToldAndTheSecretsAreWiped() {
         JoinJob wrong = JoinJob.start(() -> {
             throw new WrongMasterException();
-        }, wiped::incrementAndGet, locks::get);
+        }, wiped::incrementAndGet, locks::get, 0);
         assertThrows(WrongMasterException.class, () -> wrong.outcome(LONG));
         assertThrows(WrongMasterException.class, () -> wrong.outcome(LONG));
         JoinJob full = JoinJob.start(() -> {
             throw new OutOfMemoryError("full");
-        }, wiped::incrementAndGet, locks::get);
+        }, wiped::incrementAndGet, locks::get, 0);
         assertThrows(ExecutionException.class, () -> full.outcome(LONG));
         assertEquals(2, wiped.get());
+    }
+
+    /** The new vault is there already, and the lock waits for the monitor that the end of the join holds. */
+    @Test
+    void aLockWhileItEndsCounts() throws Exception {
+        JoinJob job = JoinJob.start(() -> {
+            locks.incrementAndGet();
+            return new Joined("Mac", null, false);
+        }, wiped::incrementAndGet, locks::get, 0);
+        job.outcome(LONG);
+        assertTrue(job.isLockedSince());
     }
 }

@@ -122,8 +122,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
             return;
         }
         directory.requireExists(name);
-        visits++;
         switchTo(name);
+        visits.incrementAndGet();
     }
 
     /**
@@ -137,8 +137,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         if (directory.exists(name) || name.equals(currentName)) {
             throw new VaultExistsException(name);
         }
-        visits++;
         switchTo(name);
+        visits.incrementAndGet();
     }
 
     // ------------------------------------------------------------------ setting up the sync (concept folder-sync 8.1)
@@ -299,16 +299,17 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     private SqliteVault reserved;
     /** How often a lock was announced, also one that finds nothing to lock: a join that began before must not leave an open vault behind. */
     private final java.util.concurrent.atomic.AtomicLong locks = new java.util.concurrent.atomic.AtomicLong();
-    /** How often the user went to a vault: opened, created, unlocked or began to recover one. Under this object's monitor. */
-    private long visits;
+    /** How often the user went to a vault: opened, created, unlocked or began to recover one. */
+    private final java.util.concurrent.atomic.AtomicLong visits = new java.util.concurrent.atomic.AtomicLong();
     private boolean closed;
 
     /** What the user has done up to a moment; a join switches to its vault only if nothing was added. */
     public record Moment(long locks, long visits) {
     }
 
-    public synchronized Moment moment() {
-        return new Moment(locks.get(), visits);
+    /** Never waits: a lock or an unlock that a running operation holds up must not count as earlier. */
+    public Moment moment() {
+        return new Moment(locks.get(), visits.get());
     }
 
     /** How often a lock was announced; never waits. */
@@ -477,7 +478,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         if (closed) {
             throw new VaultInUseException(); // the app ends
         }
-        if (visits != asked.visits()) { // what is typed for that vault must not end up in this one
+        if (visits.get() != asked.visits()) { // what is typed for that vault must not end up in this one
             throw new RefusedException(Code.VAULT_STATE, "Another vault was opened meanwhile",
                     java.util.Map.of("state", State.LOCKED.name()));
         }
@@ -487,6 +488,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         use(next);
         currentName = name;
         switched[0] = true;
+        visits.incrementAndGet(); // for another join that was asked for meanwhile
         close(previous, its);
         next.startSync();
     }
@@ -709,7 +711,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     public synchronized void create(Secret master, KeyFile keyFile, RecoveryConfirmation confirmation) {
         requireNotReserved();
         current.create(master, keyFile, confirmation);
-        visits++;
+        visits.incrementAndGet();
     }
 
     @Override
@@ -775,7 +777,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     @Override
     public synchronized RecoveryCodeOffer startRecovery(char[] code) throws WrongRecoveryCodeException {
         RecoveryCodeOffer offer = current.startRecovery(code);
-        visits++;
+        visits.incrementAndGet();
         return offer;
     }
 
@@ -792,7 +794,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     @Override
     public synchronized void unlockVault(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException {
         current.unlockVault(master, keyFile);
-        visits++;
+        visits.incrementAndGet();
     }
 
     @Override

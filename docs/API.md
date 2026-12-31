@@ -1231,17 +1231,18 @@ be looked at. Repeat the request with the `epoch` **and** the `file` of the choi
   - `unopened`: `{ "epoch", "files", "former" }`: states that the passphrase does not open; `former`: a choice says it replaced this one.
   - `unread`: files that are not downloaded, being written or damaged. `tooMany`: there are more files than were looked at.
 
-· `409 SYNC_SETUP_REFUSED` with a `problem` of `POST /api/sync` or `NO_SNAPSHOT` (no synced vault in the folder), `NOT_DOWNLOADED`,
+· `409 SYNC_SETUP_REFUSED` with a `problem` of `POST /api/sync` (`EXCHANGE`: the vault's folder is missing or cannot be read) or `NO_SNAPSHOT` (no synced vault in the folder), `NOT_DOWNLOADED`,
 `DAMAGED_SNAPSHOT`, `NAME_A_FILE` (no file was tried: name one), `NOT_ALL_TRIED` (none opened, but not all were tried: wrong passphrase, missing key
 file, a file not downloaded yet, or name one)
 · `401 WRONG_MASTER` / `WRONG_KEY_FILE` · `400 KEY_FILE_REQUIRED` · `400 VALUE_REQUIRED` · `400 VAULT_NAME_INVALID` (the new name, or the folder's) / `VAULT_NAME_OF_COPY`
 · `400 SYNC_FOLDER_INVALID` · `409 VAULT_EXISTS` / `VAULT_IN_USE` · `409 KDF_MEMORY_LOW` · `409 SYNC_JOINING` another join runs
-· `409 VAULT_STATE` the app was locked or another vault opened meanwhile; nothing was created · `409 VAULT_TOO_NEW` / `MEMORY_LOW` / `VAULT_READ_ONLY`
-the vault cannot be opened by this version or right now · `500 VAULT_STORAGE` a file on this computer cannot be written.
+· `409 VAULT_STATE` the app was locked or another vault opened meanwhile; mostly nothing was created, but a lock at the very end finds the new vault there, locked · `409 VAULT_TOO_NEW` / `MEMORY_LOW` / `VAULT_READ_ONLY`
+the vault cannot be opened by this version or right now · `500 VAULT_STORAGE` a file on this computer cannot be written, or an
+earlier vault of this name left a `-journal` file: another name helps · `400 KEY_FILE_INVALID` / `KEY_FILE_UNREADABLE`.
 
 #### `GET /api/sync/join` – what became of the last join
 → `200 { "result": "NONE" | "RUNNING" | "JOINED", … }`, or the error that `POST /api/sync/join` would have answered. An outcome can be asked for
-until the next join starts or the app is locked. Does not count as activity for the auto-lock, which ends a join that waits for its folder.
+until the next join starts; `JOINED` and `SYNC_JOIN_CHOICE` only until the app is locked. Does not count as activity for the auto-lock, which ends a join that waits for its folder.
 `423 RECOVERING` in that state. `NONE` after `RUNNING` means that the app was locked: ask `GET /api/state`.
 
 #### `POST /api/vaults/open` – switch to another vault

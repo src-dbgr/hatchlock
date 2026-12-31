@@ -24,18 +24,21 @@ final class JoinJob {
     /** Written before {@link #ended}. */
     private Joined joined;
     private Throwable failure;
-    private long locksAtEnd;
+    /** When the user asked for it. */
+    private final long locksBefore;
 
-    private JoinJob(LongSupplier locks) {
+    private JoinJob(LongSupplier locks, long locksBefore) {
         this.locks = locks;
+        this.locksBefore = locksBefore;
     }
 
     /**
      * @param wipe  wipes the secrets of the join; runs once, when it has ended or could not start
-     * @param locks how often the app was locked
+     * @param locks       how often the app was locked
+     * @param locksBefore the same when the user asked for the join
      */
-    static JoinJob start(Join join, Runnable wipe, LongSupplier locks) {
-        JoinJob job = new JoinJob(locks);
+    static JoinJob start(Join join, Runnable wipe, LongSupplier locks, long locksBefore) {
+        JoinJob job = new JoinJob(locks, locksBefore);
         boolean started = false;
         try {
             Thread.ofPlatform().daemon().name("hatchlock-join").start(() -> job.run(join, wipe));
@@ -57,7 +60,6 @@ final class JoinJob {
             try {
                 wipe.run();
             } finally {
-                locksAtEnd = locks.getAsLong();
                 ended.countDown();
             }
         }
@@ -67,9 +69,9 @@ final class JoinJob {
         return ended.getCount() > 0;
     }
 
-    /** Whether the app was locked since it ended: the outcome names computers of the vault, so it is not told any more. */
-    boolean isOver() {
-        return !isRunning() && locks.getAsLong() != locksAtEnd;
+    /** Whether the app was locked since the user asked: an outcome that names computers of the vault is not told any more. */
+    boolean isLockedSince() {
+        return locks.getAsLong() != locksBefore;
     }
 
     /**

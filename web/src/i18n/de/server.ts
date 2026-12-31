@@ -149,7 +149,7 @@ export const server: Translation<typeof source> = {
   "server.SYNC_SETUP_REFUSED.VAULT_IN_FOLDER":
     "Der Tresor selbst darf nicht im Sync-Ordner liegen, und der Sync-Ordner nicht bei den eigenen Dateien von Hatchlock. Wählen Sie einen anderen Ordner, oder verschieben Sie zuerst den Tresor.",
   "server.SYNC_SETUP_REFUSED.EXCHANGE":
-    "Der Ordner des Tresors lässt sich im Sync-Ordner nicht anlegen oder verwenden. Prüfen Sie, ob Sie dort schreiben dürfen, oder wählen Sie einen anderen Namen.",
+    "Der Ordner des Tresors im Sync-Ordner lässt sich nicht verwenden. Prüfen Sie den Pfad und ob Sie dort lesen und schreiben dürfen, oder wählen Sie einen anderen Ordner.",
   "server.SYNC_SETUP_REFUSED.EXCHANGE_TAKEN": "In diesem Ordner liegt bereits ein synchronisierter Tresor. Wählen Sie einen anderen Namen.",
   "server.SYNC_SETUP_REFUSED.REGISTRY_FULL":
     "Der Tresor wurde bereits auf so vielen Computern eingerichtet, wie er aufnehmen kann, frühere eingeschlossen.",
@@ -160,7 +160,7 @@ export const server: Translation<typeof source> = {
   "server.SYNC_SETUP_REFUSED.NOT_DOWNLOADED":
     "Die Dateien in diesem Ordner sind noch nicht heruntergeladen. Warten Sie, bis Ihr Synchronisationsdienst fertig ist, und versuchen Sie es nochmals.",
   "server.SYNC_SETUP_REFUSED.DAMAGED_SNAPSHOT":
-    "Das Master-Passwort stimmt, aber die Datei im Ordner ist beschädigt oder wurde verändert.",
+    "Die Datei im Ordner ist beschädigt oder wurde verändert.",
   "server.SYNC_SETUP_REFUSED.NAME_A_FILE":
     "Hatchlock konnte nicht entscheiden, welche Datei es öffnen soll. Wählen Sie die Datei eines Ihrer Computer.",
   "server.SYNC_SETUP_REFUSED.NOT_ALL_TRIED":
