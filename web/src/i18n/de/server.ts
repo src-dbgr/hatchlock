@@ -155,6 +155,19 @@ export const server: Translation<typeof source> = {
     "Der Tresor wurde bereits auf so vielen Computern eingerichtet, wie er aufnehmen kann, frühere eingeschlossen.",
   "server.SYNC_SETUP_REFUSED.NO_ROOM": "Im Tresor ist kein Platz mehr für die Sync-Einstellungen.",
   "server.SYNC_SETUP_REFUSED.DAMAGED_STATE": "Die Sync-Einstellungen im Tresor sind beschädigt.",
+  "server.SYNC_SETUP_REFUSED.NO_SNAPSHOT":
+    "In diesem Ordner liegt kein synchronisierter Tresor. Wählen Sie den Ordner des Tresors innerhalb des Sync-Ordners.",
+  "server.SYNC_SETUP_REFUSED.NOT_DOWNLOADED":
+    "Die Dateien in diesem Ordner sind noch nicht heruntergeladen. Warten Sie, bis Ihr Synchronisationsdienst fertig ist, und versuchen Sie es nochmals.",
+  "server.SYNC_SETUP_REFUSED.DAMAGED_SNAPSHOT":
+    "Das Master-Passwort stimmt, aber die Datei im Ordner ist beschädigt oder wurde verändert.",
+  "server.SYNC_SETUP_REFUSED.NAME_A_FILE":
+    "Hatchlock konnte nicht entscheiden, welche Datei es öffnen soll. Wählen Sie die Datei eines Ihrer Computer.",
+  "server.SYNC_SETUP_REFUSED.NOT_ALL_TRIED":
+    "Keine Datei liess sich öffnen, es konnten aber nicht alle versucht werden. Prüfen Sie Master-Passwort und Schlüsseldatei, warten Sie, bis Ihr Synchronisationsdienst fertig ist, oder wählen Sie eine Datei.",
+  "server.SYNC_JOINING":
+    "Hatchlock fügt noch einen anderen synchronisierten Tresor hinzu oder wartet auf dessen Ordner. Versuchen Sie es später nochmals, oder starten Sie Hatchlock neu.",
+  "server.SYNC_JOIN_CHOICE": "Der Ordner enthält möglicherweise mehr als einen Stand des Tresors. Wählen Sie, mit welchem Sie weiterarbeiten.",
   "server.FILE_EXISTS": "Die Datei {file} existiert bereits.",
   "server.NOT_A_COPY": "{file} ist keine Kopie dieses Tresors.",
 

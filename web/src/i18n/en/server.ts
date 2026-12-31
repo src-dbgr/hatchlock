@@ -148,6 +148,15 @@ export const server = {
   "server.SYNC_SETUP_REFUSED.REGISTRY_FULL": "The vault has already been set up on as many computers as it can hold, former ones included.",
   "server.SYNC_SETUP_REFUSED.NO_ROOM": "The vault has no room left for the sync settings.",
   "server.SYNC_SETUP_REFUSED.DAMAGED_STATE": "The sync settings in the vault are damaged.",
+  "server.SYNC_SETUP_REFUSED.NO_SNAPSHOT": "This folder holds no synced vault. Choose the vault’s own folder inside the sync folder.",
+  "server.SYNC_SETUP_REFUSED.NOT_DOWNLOADED":
+    "The files in this folder are not downloaded yet. Wait until your sync service has finished, then try again.",
+  "server.SYNC_SETUP_REFUSED.DAMAGED_SNAPSHOT": "The master passphrase is right, but the file in the folder is damaged or was changed.",
+  "server.SYNC_SETUP_REFUSED.NAME_A_FILE": "Hatchlock could not decide which file to open. Choose the file of one of your computers.",
+  "server.SYNC_SETUP_REFUSED.NOT_ALL_TRIED":
+    "No file opened, but not all could be tried. Check the master passphrase and the key file, wait until your sync service has finished, or choose a file.",
+  "server.SYNC_JOINING": "Hatchlock is still adding another synced vault, or waiting for its folder. Try again later, or restart Hatchlock.",
+  "server.SYNC_JOIN_CHOICE": "The folder may hold more than one state of the vault. Choose the one to continue with.",
   "server.FILE_EXISTS": "The file {file} already exists.",
   "server.NOT_A_COPY": "{file} is not a copy of this vault.",
 

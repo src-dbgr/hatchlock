@@ -29,12 +29,14 @@ import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.token.InvalidTokenException;
 import app.hatchlock.token.Token;
 import app.hatchlock.token.TokenCodec;
+import app.hatchlock.sync.SyncSetupException;
 import app.hatchlock.vault.AttachmentDamagedException;
 import app.hatchlock.vault.AttachmentInfo;
 import app.hatchlock.vault.CopyChangedException;
 import app.hatchlock.vault.CopyUnfinishedException;
 import app.hatchlock.vault.CurrentVaultException;
 import app.hatchlock.vault.HeapCheck;
+import app.hatchlock.vault.JoinChoiceException;
 import app.hatchlock.vault.DuplicateMode;
 import app.hatchlock.vault.Entry;
 import app.hatchlock.vault.CardNumberHintChange;
@@ -132,14 +134,14 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * Requests that do not count as activity (DESIGN.md 10, concept 4.1): asking for the state, and
-     * the one-time code that an open code view asks for once per period, so that it does not keep
+     * what became of a join, whose folder may never answer, and the one-time code that an open code view asks for once per period, so that it does not keep
      * the vault unlocked.
      */
     static boolean passive(String method, String path) {
         if (!method.equals("GET")) {
             return false;
         }
-        if (path.equals(WebServer.STATE_PATH)) {
+        if (path.equals(WebServer.STATE_PATH) || path.equals(JOIN_PATH)) {
             return true;
         }
         Matcher fields = FIELD_PATH.matcher(path);
@@ -160,6 +162,16 @@ final class ApiHandler implements HttpHandler {
     private final BridgeService bridge;
     /** the registration of the browser connection (Browsers dialog); created on first use if not given */
     private volatile BrowserHosts hosts;
+    /** The last join of a synced vault, or null; replaced under this object's monitor. */
+    private volatile JoinJob join;
+    private static final String JOIN_PATH = "/api/sync/join";
+    private volatile java.time.Duration joinAnswers = java.time.Duration.ofSeconds(15);
+
+    /** Test hook: how long a request waits for its join. */
+    void joinAnswers(java.time.Duration longest) {
+        joinAnswers = longest;
+    }
+
     /** the Pwned Passwords file of the last check, remembered on this computer */
     private volatile BreachFileStore breachFiles = BreachFileStore.forCurrentUser();
     /** scrypt work factor of encrypted exports; lower only in tests */
@@ -302,6 +314,10 @@ final class ApiHandler implements HttpHandler {
      * it was created (ISO-8601, null if unknown).
      */
     record RecoveryCodeDto(boolean exists, Long sequence, String created) {
+        static RecoveryCodeDto of(app.hatchlock.vault.RecoveryCodeInfo code) {
+            return code == null ? null : new RecoveryCodeDto(true, code.sequence(),
+                    code.created() == null ? null : code.created().toString());
+        }
     }
 
     /** Why the vault is read-only (docs/API.md): the reason, the English message and the values it names. */
@@ -425,6 +441,27 @@ final class ApiHandler implements HttpHandler {
     }
 
     record SyncLeftDto(String result) {
+    }
+
+    /** POST and GET /api/sync/join, unless the join failed; the last three only for {@code JOINED}. */
+    record JoinDto(String result, String device, String publishedAt, Boolean removed) {
+        static final JoinDto NONE = new JoinDto("NONE", null, null, null);
+
+        static JoinDto of(SwitchableVault.Joined joined) {
+            return joined == null ? new JoinDto("RUNNING", null, null, null)
+                    : new JoinDto("JOINED", joined.device(), joined.publishedAt(), joined.removed());
+        }
+    }
+
+    /** What {@code SYNC_JOIN_CHOICE} offers; all of it is what the files say. */
+    record JoinChoiceDto(String epoch, String file, String device, String publishedAt, boolean needsKeyFile,
+                         RecoveryCodeDto recoveryCode, List<SlotDto> slots, boolean removed, Map<String, String> others) {
+        static JoinChoiceDto of(JoinChoiceException.Choice c) {
+            Map<String, String> others = new java.util.TreeMap<>();
+            c.others().forEach((epoch, verdict) -> others.put(epoch, verdict.name()));
+            return new JoinChoiceDto(c.epoch(), c.file(), c.device(), c.publishedAt(), c.needsKeyFile(),
+                    RecoveryCodeDto.of(c.recoveryCode()), c.slots().stream().map(SlotDto::of).toList(), c.removed(), others);
+        }
     }
 
     /** POST /api/vault/merge: a file of {@code conflictCopies} (GET /api/vaults), by its name. */
@@ -814,7 +851,7 @@ final class ApiHandler implements HttpHandler {
             sendCoded(exchange, 409, e.getMessage(), e);
         } catch (CopyChangedException e) {
             sendCoded(exchange, 409, e.getMessage(), e);
-        } catch (app.hatchlock.sync.SyncSetupException e) {
+        } catch (SyncSetupException e) {
             Http.sendError(exchange, 409, "The folder sync cannot be set up", Code.SYNC_SETUP_REFUSED.name(),
                     Map.of("problem", e.problem().name()));
         } catch (VaultStorageException e) {
@@ -1064,6 +1101,16 @@ final class ApiHandler implements HttpHandler {
                 Http.sendNoContent(exchange);
             }
             case "POST /api/sync/leave" -> leaveSync(exchange);
+            case "POST /api/sync/join" -> joinSync(exchange);
+            case "GET /api/sync/join" -> {
+                requireVaults();
+                JoinJob last = join;
+                if (last == null || last.isOver()) {
+                    Http.sendJson(exchange, 200, JoinDto.NONE);
+                } else {
+                    sendJoin(exchange, last, java.time.Duration.ZERO);
+                }
+            }
             case "POST /api/vault/merge" -> mergeCopy(exchange);
             case "POST /api/vault/merge/trash" -> trashConflictCopy(exchange);
             default -> routeEntry(exchange, method, path);
@@ -1142,8 +1189,7 @@ final class ApiHandler implements HttpHandler {
     // ---- handlers ----
 
     private RecoveryCodeDto recoveryCodeDto() {
-        return vault.recoveryCode().map(code -> new RecoveryCodeDto(true, code.sequence(),
-                code.created() == null ? null : code.created().toString())).orElse(null);
+        return RecoveryCodeDto.of(vault.recoveryCode().orElse(null));
     }
 
     private StateDto state() {
@@ -1411,6 +1457,101 @@ final class ApiHandler implements HttpHandler {
         }
         throw new InvalidInputException(Code.SYNC_FOLDER_INVALID, "Not the full path of a folder on this computer",
                 Map.of("problem", problem));
+    }
+
+    /**
+     * Makes a vault on this computer from the snapshots in a sync folder (concept folder-sync 8.2). The join runs on a thread of
+     * its own, which owns the secrets; this waits for a while.
+     */
+    private void joinSync(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireVaults();
+        JoinJob started;
+        SwitchableVault.Moment asked = vaults.moment(); // a lock from now on ends it
+        try (SecretFrame frame = readFrame(exchange, 7)) {
+            String name = text(frame, 0);
+            Path folder = syncFolder(text(frame, 1));
+            String file = text(frame, 2);
+            String epoch = text(frame, 3);
+            String label = text(frame, 4);
+            if (isJoining()) { // before the key file is read, whose folder may hang as well
+                throw joining();
+            }
+            KeyFile keyFile = !frame.isEmpty(5) ? KeyFile.parse(frame.field(5))
+                    : preloadedKeyFile != null ? KeyFile.read(preloadedKeyFile) : null;
+            Secret master;
+            try {
+                master = frame.passphrase(6, "master passphrase");
+            } catch (RuntimeException e) {
+                if (keyFile != null) {
+                    keyFile.close();
+                }
+                throw e;
+            }
+            Runnable wipe = () -> {
+                master.close();
+                if (keyFile != null) {
+                    keyFile.close();
+                }
+            };
+            synchronized (this) {
+                started = isJoining() ? null : JoinJob.start(() -> vaults.join(name, folder, file, epoch,
+                        label == null ? null : label.strip(), master, keyFile, asked), wipe, vaults::lockCount);
+                if (started != null) {
+                    join = started;
+                }
+            }
+            if (started == null) {
+                wipe.run();
+                throw joining();
+            }
+        }
+        sendJoin(exchange, started, joinAnswers);
+    }
+
+    private boolean isJoining() {
+        JoinJob last = join;
+        return last != null && last.isRunning();
+    }
+
+    private static RefusedException joining() {
+        return new RefusedException(Code.SYNC_JOINING, "Another join is still running");
+    }
+
+    /** A field of a frame that is no secret; null if it is empty. */
+    private static String text(SecretFrame frame, int index) {
+        return frame.isEmpty(index) ? null : new String(frame.chars(index));
+    }
+
+    private static void sendJoin(HttpExchange exchange, JoinJob job, java.time.Duration longest)
+            throws IOException, WrongMasterException, WrongKeyFileException {
+        SwitchableVault.Joined joined;
+        try {
+            joined = job.outcome(longest);
+        } catch (JoinChoiceException e) {
+            Http.sendError(exchange, 409, e.getMessage(), Code.SYNC_JOIN_CHOICE.name(), Map.of(
+                    "choices", e.choices().stream().map(JoinChoiceDto::of).toList(), "unopened", e.unopened(),
+                    "unread", e.unread(), "tooMany", e.tooMany()));
+            return;
+        } catch (RefusedException e) {
+            if (e.code() != Code.VAULT_STATE) {
+                throw e;
+            }
+            sendCoded(exchange, 409, e.getMessage(), e); // not by the state of the vault that is open now
+            return;
+        } catch (WrongMasterException | WrongKeyFileException e) {
+            throw e;
+        } catch (Exception e) {
+            // the rest of the dispatcher would read some of these as an answer about the vault that is open now
+            if (e instanceof RuntimeException told && (e instanceof Coded || e instanceof SyncSetupException
+                    || e instanceof KeyFileRequiredException || e instanceof VaultExistsException
+                    || e instanceof VaultInUseException || e instanceof VaultStorageException
+                    || e instanceof HeapCheck.Refused)) {
+                throw told;
+            }
+            sendError(exchange, 500, "Internal error", Code.INTERNAL_ERROR);
+            return;
+        }
+        Http.sendJson(exchange, joined == null && !longest.isZero() ? 202 : 200, JoinDto.of(joined));
     }
 
     /** Stops the sync on this computer (concept folder-sync 8.3); waits up to 3 s for a last cycle. */

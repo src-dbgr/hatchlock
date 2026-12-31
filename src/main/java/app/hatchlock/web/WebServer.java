@@ -280,6 +280,11 @@ public final class WebServer implements AutoCloseable {
         api.breachFiles(store);
     }
 
+    /** Test hook: how long a request waits for a join. */
+    void joinAnswers(java.time.Duration longest) {
+        api.joinAnswers(longest);
+    }
+
     /** The registration of the browser connection that the Browsers dialog shows and changes. */
     public void browserHosts(app.hatchlock.bridge.host.BrowserHosts hosts) {
         api.browserHosts(hosts);

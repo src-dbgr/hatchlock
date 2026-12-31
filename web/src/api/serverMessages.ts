@@ -53,6 +53,11 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
       "REGISTRY_FULL",
       "NO_ROOM",
       "DAMAGED_STATE",
+      "NO_SNAPSHOT",
+      "NOT_DOWNLOADED",
+      "DAMAGED_SNAPSHOT",
+      "NAME_A_FILE",
+      "NOT_ALL_TRIED",
     ],
   },
   MERGE_REFUSED: {

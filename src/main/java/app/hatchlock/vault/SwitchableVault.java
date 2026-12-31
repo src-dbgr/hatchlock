@@ -122,6 +122,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
             return;
         }
         directory.requireExists(name);
+        visits++;
         switchTo(name);
     }
 
@@ -136,6 +137,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         if (directory.exists(name) || name.equals(currentName)) {
             throw new VaultExistsException(name);
         }
+        visits++;
         switchTo(name);
     }
 
@@ -297,7 +299,22 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     private SqliteVault reserved;
     /** How often a lock was announced, also one that finds nothing to lock: a join that began before must not leave an open vault behind. */
     private final java.util.concurrent.atomic.AtomicLong locks = new java.util.concurrent.atomic.AtomicLong();
+    /** How often the user went to a vault: opened, created, unlocked or began to recover one. Under this object's monitor. */
+    private long visits;
     private boolean closed;
+
+    /** What the user has done up to a moment; a join switches to its vault only if nothing was added. */
+    public record Moment(long locks, long visits) {
+    }
+
+    public synchronized Moment moment() {
+        return new Moment(locks.get(), visits);
+    }
+
+    /** How often a lock was announced; never waits. */
+    public long lockCount() {
+        return locks.get();
+    }
 
     /**
      * @param device      the name of the computer whose snapshot the vault started from; null if it has none
@@ -328,11 +345,17 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
      * @throws SyncSetupException       if the folder, the label or the snapshots do not allow it
      * @throws VaultExistsException     if there is a vault with this name
      * @throws VaultInUseException      if another instance holds the name, or another join is running
-     * @throws RefusedException         {@link Code#VAULT_STATE} if the app was locked meanwhile
+     * @throws RefusedException         {@link Code#VAULT_STATE} if the app was locked meanwhile, or the user went to another vault
      */
     public Joined join(String name, Path exchange, String file, String epoch, String label, Secret master, KeyFile keyFile)
             throws WrongMasterException, WrongKeyFileException {
-        return join(name, exchange, file, epoch, label, master, keyFile, new JoinSteps() {
+        return join(name, exchange, file, epoch, label, master, keyFile, moment());
+    }
+
+    /** @param asked {@link #moment} when the user asked for it */
+    public Joined join(String name, Path exchange, String file, String epoch, String label, Secret master, KeyFile keyFile,
+                       Moment asked) throws WrongMasterException, WrongKeyFileException {
+        return join(name, exchange, file, epoch, label, master, keyFile, asked, new JoinSteps() {
         });
     }
 
@@ -350,6 +373,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
 
     Joined join(String name, Path exchange, String file, String epoch, String label, Secret master, KeyFile keyFile,
                 JoinSteps steps) throws WrongMasterException, WrongKeyFileException {
+        return join(name, exchange, file, epoch, label, master, keyFile, moment(), steps);
+    }
+
+    private Joined join(String name, Path exchange, String file, String epoch, String label, Secret master, KeyFile keyFile,
+                        Moment asked, JoinSteps steps) throws WrongMasterException, WrongKeyFileException {
         VaultDirectory.requireNewName(name);
         LocalMerge.requireLabel(label);
         Path chosen = exchange.toAbsolutePath().normalize();
@@ -357,7 +385,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
             throw new SyncSetupException(SyncSetupException.Problem.EXCHANGE, chosen + " cannot be an exchange folder");
         }
         String exchangeName = VaultDirectory.requireValidName(chosen.getFileName().toString());
-        long before = locks.get();
+        requireNoLockSince(asked.locks());
         VaultLock lock = reserve(name);
         Path config = lock.syncConfig();
         SqliteVault next = null;
@@ -369,7 +397,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
             Path syncFolder = SyncFolderCheck.requireSyncFolder(chosen.getParent(), directory.path(), config.getParent());
             try (SqliteVault.Verified verified = SyncJoin.find(syncFolder.resolve(exchangeName), file, epoch, master,
                     keyFile, kdf, temporary, SyncJoin.MAX_BYTES, steps::beforeRead)) {
-                requireNoLockSince(before);
+                requireNoLockSince(asked.locks());
                 directory.putInPlace(verified.payload(), name, () -> {
                 });
                 placed = true;
@@ -379,9 +407,12 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
                 next = SqliteVault.adopt(directory.fileOf(name), kdf, random, lock, true); // closes the lock if that fails
                 next.openJoined(verified, syncFolder, exchangeName, label);
                 steps.beforeSwitch();
-                switchToJoined(next, name, before, switched);
+                switchToJoined(next, name, asked, switched);
                 return new Joined(verified.label(), verified.publishedAt(), verified.isFromRemoved());
             }
+        } catch (JoinChoiceException e) {
+            requireNoLockSince(asked.locks()); // it names computers of the vault, which nobody is told after a lock
+            throw e;
         } catch (IOException e) {
             throw new VaultStorageException("Cannot read the new vault: " + e.getMessage(), e);
         } finally {
@@ -442,11 +473,15 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     /** @param switched set once the new vault is the current one: from then on nothing takes it back, whatever fails */
-    private synchronized void switchToJoined(SqliteVault next, String name, long before, boolean[] switched) {
+    private synchronized void switchToJoined(SqliteVault next, String name, Moment asked, boolean[] switched) {
         if (closed) {
             throw new VaultInUseException(); // the app ends
         }
-        requireNoLockSince(before); // one that is announced later waits for this monitor, and locks the new vault
+        if (visits != asked.visits()) { // what is typed for that vault must not end up in this one
+            throw new RefusedException(Code.VAULT_STATE, "Another vault was opened meanwhile",
+                    java.util.Map.of("state", State.LOCKED.name()));
+        }
+        requireNoLockSince(asked.locks()); // one that is announced later waits for this monitor, and locks the new vault
         SqliteVault previous = current;
         SyncSchedule its = schedule;
         use(next);
@@ -674,6 +709,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     public synchronized void create(Secret master, KeyFile keyFile, RecoveryConfirmation confirmation) {
         requireNotReserved();
         current.create(master, keyFile, confirmation);
+        visits++;
     }
 
     @Override
@@ -738,7 +774,9 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
 
     @Override
     public synchronized RecoveryCodeOffer startRecovery(char[] code) throws WrongRecoveryCodeException {
-        return current.startRecovery(code);
+        RecoveryCodeOffer offer = current.startRecovery(code);
+        visits++;
+        return offer;
     }
 
     @Override
@@ -754,6 +792,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     @Override
     public synchronized void unlockVault(Secret master, KeyFile keyFile) throws WrongMasterException, WrongKeyFileException {
         current.unlockVault(master, keyFile);
+        visits++;
     }
 
     @Override
