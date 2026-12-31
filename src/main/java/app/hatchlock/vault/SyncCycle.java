@@ -68,6 +68,8 @@ final class SyncCycle {
         NO_FOLDER,
         /** This computer was removed from sync on another device. */
         REMOVED,
+        /** The user began to stop the sync on this computer, and that is not finished: to be repeated, or set up anew. */
+        LEAVING,
         /** Another computer publishes under this one's id: nothing is published until the user decides (3.3). */
         SPLIT,
         /**
@@ -180,6 +182,8 @@ final class SyncCycle {
     private boolean split;
     /** Whether a snapshot was made that did not get into the folder. After a restart the folder itself tells. */
     private boolean unconfirmed;
+    /** While the last cycle runs, the set-up that it ends ({@link SqliteVault#syncToken}). */
+    private Long leaving;
 
     private final Map<Object, Boolean> reported = bounded();
     private final Backoff cycles = new Backoff();
@@ -304,12 +308,50 @@ final class SyncCycle {
             return report;
         } catch (Stop stop) {
             // a missing folder costs nothing, and a removal ends with a new set-up: both are looked at every time
-            if (stop.problem != Problem.NO_FOLDER && stop.problem != Problem.REMOVED) {
+            if (stop.problem != Problem.NO_FOLDER && stop.problem != Problem.REMOVED && stop.problem != Problem.LEAVING) {
                 cycles.failed(now);
                 lastProblem = stop.problem;
                 lastDetail = stop.getMessage();
             }
             return progress.report(stop.problem, stop.getMessage());
+        }
+    }
+
+    /** An edit while the last snapshot is copied needs another one. */
+    private static final int LEAVE_ROUNDS = 3;
+
+    /**
+     * Stops the sync on this computer (concept 8.3): a last cycle, in whose snapshot this device is marked as removed, then
+     * the set-up is forgotten. The rules for publishing hold, but nothing waits for an earlier failure, since the user asks.
+     *
+     * @param token {@link SqliteVault#syncToken} when the user asked
+     * @return without a problem if this computer has left and the folder holds all its edits. Else the set-up is still here
+     * @throws RefusedException also if the set-up is another one by now
+     */
+    synchronized Report leave(long token) {
+        leaving = token;
+        try {
+            for (int round = 1; ; round++) {
+                cycles.reset();
+                publishing.reset();
+                Report report = run();
+                if (report.published()) {
+                    if (vault.finishLeaving(token)) { // trouble with the others' files stays without consequence
+                        return new Report(null, null, report.refused(), report.merged(), true, false,
+                                report.notDownloaded(), report.tooMany());
+                    }
+                } else if (report.problem() != null) {
+                    return report;
+                }
+                if (round == LEAVE_ROUNDS) {
+                    return new Report(Problem.LEAVING, "The vault changed again and again", report.refused(),
+                            report.merged(), report.published(), false, report.notDownloaded(), report.tooMany());
+                }
+            }
+        } catch (VaultStorageException e) {
+            return new Report(Problem.LOCAL_FILES, e.getMessage(), List.of(), null, false, false, List.of(), false);
+        } finally {
+            leaving = null;
         }
     }
 
@@ -363,7 +405,7 @@ final class SyncCycle {
                 if (!pulled.isEmpty() || view.unpublished() && mayPublish && !split && !held) {
                     SnapshotsOutcome outcome = pulled.isEmpty() ? mergeAlone() : mergeOthers(folder, view, progress, pulled, now);
                     progress.merged = progress.merged == null ? outcome : progress.merged.and(outcome);
-                    if (outcome.removedHere()) {
+                    if (outcome.removedHere() && (leaving == null || !vault.isLeaving())) {
                         return progress.report(Problem.REMOVED, "This computer was removed from sync");
                     }
                     view = view();
@@ -431,12 +473,24 @@ final class SyncCycle {
 
     private SyncView view() throws Stop {
         try {
-            return vault.syncView();
+            return look();
         } catch (SyncSetupException e) {
-            throw new Stop(Problem.REMOVED, e);
+            throw new Stop(problemOf(e), e);
         } catch (VaultStorageException e) {
             throw new Stop(Problem.LOCAL_FILES, e);
         }
+    }
+
+    private SyncView look() {
+        return leaving == null ? vault.syncView() : vault.syncViewToLeave(leaving);
+    }
+
+    private static Problem problemOf(SyncSetupException e) {
+        return switch (e.problem()) {
+            case REMOVED -> Problem.REMOVED;
+            case LEAVING -> Problem.LEAVING;
+            default -> Problem.REGISTRY;
+        };
     }
 
     // ------------------------------------------------------------------ pull
@@ -645,9 +699,9 @@ final class SyncCycle {
 
     private SnapshotsOutcome merge(List<Pulled> pulled) throws Stop {
         try {
-            return vault.mergeSnapshots(pulled);
+            return leaving == null ? vault.mergeSnapshots(pulled) : vault.mergeToLeave(leaving, pulled);
         } catch (SyncSetupException e) {
-            throw new Stop(Problem.REMOVED, e);
+            throw new Stop(problemOf(e), e);
         } catch (HeapCheck.Refused e) {
             throw new Stop(Problem.NO_MEMORY, e);
         } catch (RefusedException e) {
@@ -707,7 +761,7 @@ final class SyncCycle {
         Own own = own(view, progress.scan);
         boolean held = isHeld(own, now);
         boolean repair = own == Own.NOT_LAST && !repairs.waits(now);
-        boolean needed = view.unpublished() || unconfirmed || isHeartbeatDue(view.publishedAt(), now);
+        boolean needed = leaving != null || view.unpublished() || unconfirmed || isHeartbeatDue(view.publishedAt(), now);
         if (split) {
             return progress.report(Problem.SPLIT, "Another computer publishes under this one's id");
         }
@@ -727,13 +781,16 @@ final class SyncCycle {
         try {
             // An earlier id of this computer is not marked as removed here, though its file may be merged: the others
             // would ignore a later file of it that has not arrived yet, for ever. An id too many in the list costs nothing.
-            vault.registerDevice(Set.of());
+            if (leaving == null) {
+                vault.registerDevice(Set.of());
+            }
             unconfirmed = true; // on record as this device's last from here on, whether it gets into the folder or not
-            SqliteVault.SnapshotFile snapshot = vault.makeSnapshot();
+            SqliteVault.SnapshotFile snapshot = leaving == null ? vault.makeSnapshot() : vault.makeLastSnapshot(leaving);
             try {
                 beforePublish.run();
-                if (!folder.publish(snapshot.device(), snapshot.file(), () -> vault.isCurrent(snapshot))) {
-                    vault.syncView(); // locked: says so
+                if (!folder.publish(snapshot.device(), snapshot.file(), () -> vault.isCurrent(snapshot)
+                        && (leaving == null || vault.isSyncToken(leaving)))) {
+                    look(); // locked: says so
                     progress.more = true;
                     return progress.report(null, null);
                 }
@@ -741,7 +798,7 @@ final class SyncCycle {
                 delete(snapshot.file());
             }
         } catch (SyncSetupException e) {
-            return failed(progress, e.problem() == SyncSetupException.Problem.REMOVED ? Problem.REMOVED : Problem.REGISTRY, e, now);
+            return failed(progress, problemOf(e), e, now);
         } catch (HeapCheck.Refused e) {
             return failed(progress, Problem.NO_MEMORY, e, now);
         } catch (ExchangeFolder.TooLargeException e) {
@@ -755,6 +812,9 @@ final class SyncCycle {
         unconfirmed = false;
         publishing.reset();
         ownUnverified = true;
+        if (leaving != null) {
+            return progress.report(progress.problem, progress.detail);
+        }
         Publish last = view().last();
         verdicts.put(new Key(device, epoch, last.seq(), last.ident()), Verdict.OWN);
         return progress.report(progress.problem, progress.detail);

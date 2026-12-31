@@ -330,6 +330,69 @@ public final class LocalMerge {
         return next;
     }
 
+    /**
+     * The state record with this device marked as removed, for its last snapshot: {@link #published} with the same
+     * {@code now}, by which {@link #isLeaving} knows the mark.
+     *
+     * @throws SyncSetupException if the registry has no room, which only happens to a device that is not in it
+     */
+    public static Obj left(Obj state, String device, String now) {
+        requireValid(state);
+        SyncState s = SyncState.of(state);
+        if (isRemoved(s, device)) { // again, after a leave that did not end: the mark must fit the new publisher block
+            return withDevice(state, device, removedAt(now));
+        }
+        if (!s.devices().containsKey(device) && s.devices().size() >= SyncMerge.MAX_DEVICES) {
+            throw new SyncSetupException(Problem.REGISTRY_FULL, "The vault already had " + SyncMerge.MAX_DEVICES
+                    + " devices, the removed ones included");
+        }
+        Obj next = withDevice(state, device, removedAt(now));
+        if (!fits(next)) {
+            throw new SyncSetupException(Problem.NO_ROOM, "The vault's state record has no room for another device");
+        }
+        return next;
+    }
+
+    private static Obj removedAt(String now) {
+        return Json.object("removed", new JsonValue.Str(now));
+    }
+
+    /** The registry's record of a device, to put it back with {@link #withDevice}; null if there is none. */
+    public static Obj deviceRecord(Obj state, String device) {
+        return SyncState.of(state).devices().get(device);
+    }
+
+    /** The state record with this record of a device, or without one. */
+    public static Obj withDevice(Obj state, String device, Obj record) {
+        SyncState s = SyncState.of(state);
+        TreeMap<String, Obj> devices = new TreeMap<>(s.devices());
+        if (record == null) {
+            devices.remove(device);
+        } else {
+            devices.put(device, record);
+        }
+        return withSyncState(state, s.with(s.chain(), s.since(), devices, s.slots(), s.removedSlots(), s.lww(),
+                s.merge(), s.forgot(), s.pub()));
+    }
+
+    /**
+     * Whether this vault itself marked the device in its last snapshot, and no other device did before: mark and
+     * publisher block then have the same instant.
+     */
+    public static boolean isLeaving(Obj state, String device) {
+        if (!isRemoved(state, device)) {
+            return false;
+        }
+        SyncState s = SyncState.of(state);
+        return device.equals(s.pub().dev()) && s.pub().at() != null
+                && s.pub().at().equals(Json.str(s.devices().get(device).get("removed")));
+    }
+
+    /** Whether the registry names a device that is not marked as removed. */
+    public static boolean hasActiveDevices(Obj state) {
+        return SyncState.valid(state) && SyncState.of(state).devices().values().stream().anyMatch(d -> !d.has("removed"));
+    }
+
     private static boolean fits(Obj state) {
         return state.get("sync").canonical().length <= SyncMerge.MAX_SYNC_STATE
                 && state.canonical().length <= SyncMerge.RECORD_LIMIT;
@@ -534,6 +597,11 @@ public final class LocalMerge {
      *                               room in the record
      */
     public static Obj published(Obj state, String epoch, String device, long sequence, String now) {
+        return published(state, epoch, device, sequence, now, false);
+    }
+
+    /** @param last whether it is the last snapshot, in which the device is marked ({@link #left}) */
+    public static Obj published(Obj state, String epoch, String device, long sequence, String now, boolean last) {
         if (!SyncState.valid(state)) {
             throw new IllegalStateException("The vault has no valid sync state");
         }
@@ -544,7 +612,7 @@ public final class LocalMerge {
         if (!s.devices().containsKey(device)) {
             throw new IllegalStateException("This device is not in the registry");
         }
-        if (isRemoved(s, device)) {
+        if (isRemoved(s, device) != last) {
             throw new IllegalStateException("This device was removed from sync");
         }
         TreeMap<String, SyncState.Seen> seen = s.pub().epoch().equals(epoch) ? s.pub().seen() : new TreeMap<>();

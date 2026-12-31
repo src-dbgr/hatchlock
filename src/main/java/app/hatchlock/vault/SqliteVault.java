@@ -915,6 +915,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         unreported = null; // of the file as it was
         deviceId = null;
         identity = null;
+        syncToken = TOKENS.incrementAndGet();
         local = null;
         localRead = false;
         masterAtUnlock = null;
@@ -1653,7 +1654,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     + " made outside the vault, then re-key.", Map.of("max", Keyring.MAX_KEYS));
         }
         // without a readable local configuration only the vault can tell, by its device registry
-        if (!rekeyWhileSyncing && (device() == null ? !liveState().devices().isEmpty() : syncIndex() != null)) {
+        if (!rekeyWhileSyncing && (device() == null ? LocalMerge.hasActiveDevices(state.json()) : syncIndex() != null)) {
             throw new RefusedException(Code.REKEY_WHILE_SYNCING, "The vault syncs through a folder, and the other devices"
                     + " could not open it after a re-key. Stop syncing on every device, re-key, then set up the sync again.");
         }
@@ -5117,6 +5118,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         // a manual merge gives a vault a sync id as well, another one on each computer, but no registry of another id
         SyncFolderCheck.requireExchange(folder, exchange, repository.file(), local, !before.devices().isEmpty());
         unreported = null;
+        syncToken = TOKENS.incrementAndGet();
         use(identity.syncThrough(device, folder.toString(), exchange, label,
                 LiveState.of(next, before.epoch(), before.generation())));
         Change change = new Change();
@@ -5157,9 +5159,145 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     private void requireNotRemoved(FolderSetup setup) {
-        if (isRemovedHere(setup)) {
+        if (isLeaving(setup)) {
+            throw new SyncSetupException(SyncSetupException.Problem.LEAVING, "Stopping the sync on this computer is not finished");
+        }
+        requireNotRemovedElsewhere(setup);
+    }
+
+    private void requireNotRemovedElsewhere(FolderSetup setup) {
+        if (isRemovedHere(setup) && !isLeaving(setup)) {
             throw new SyncSetupException(SyncSetupException.Problem.REMOVED, "This computer was removed from sync");
         }
+    }
+
+    // ------------------------------------------------------------------ sync: this computer leaves (concept folder-sync 8.3)
+
+    private static final java.util.concurrent.atomic.AtomicLong TOKENS = new java.util.concurrent.atomic.AtomicLong();
+    /** Another one after every set-up, end of the sync and lock: a leave that hung must not end what came after it. */
+    private long syncToken = TOKENS.incrementAndGet();
+
+    /** Names the present set-up in this unlock, for a leave. */
+    synchronized long syncToken() {
+        return syncToken;
+    }
+
+    synchronized boolean isSyncToken(long token) {
+        return token == syncToken;
+    }
+
+    private void requireSyncToken(long token) {
+        requireUnlocked();
+        if (!isSyncToken(token)) {
+            throw new RefusedException(Code.VAULT_STATE, "The vault was locked or its sync set up anew meanwhile",
+                    Map.of("state", state().name()));
+        }
+    }
+
+    /** Whether this computer marked itself as removed and still has its set-up: a leave did not end. */
+    private boolean isLeaving(FolderSetup setup) {
+        return isRemovedHere(setup) && LocalMerge.isLeaving(state.json(), LocalMerge.isRemoved(state.json(), deviceId)
+                ? deviceId : setup.retire().getLast());
+    }
+
+    synchronized boolean isLeaving() {
+        return state() == State.UNLOCKED && identity != null && identity.record().syncs(liveState())
+                && isLeaving(identity.record().folder());
+    }
+
+    /** {@link #syncView} for the cycle that ends the sync here, also if an earlier one did not get to its end. */
+    synchronized SyncView syncViewToLeave(long token) {
+        requireSyncToken(token);
+        requireWritable();
+        FolderSetup setup = requireSyncing();
+        requireNotRemovedElsewhere(setup);
+        return viewOf(setup);
+    }
+
+    /**
+     * This device's last snapshot, in which it is marked as removed: the others take the edits and the mark from it
+     * together, and nothing more from this id. If an earlier leave did not end, whether its snapshot got out is not known:
+     * the same content goes out under the same id again, a changed vault under a new one.
+     * <p>
+     * If this fails and no such snapshot can be out, the mark is taken back and the sync goes on as before.
+     *
+     * @param token {@link #syncToken} when the user asked for it
+     * @throws SyncSetupException if another device removed this computer, or the registry has no room
+     */
+    synchronized SnapshotFile makeLastSnapshot(long token) throws ExchangeFolder.TooLargeException {
+        return makeLastSnapshot(token, Envelope.MAX_PAYLOAD, new SnapshotSteps() {
+        });
+    }
+
+    synchronized SnapshotFile makeLastSnapshot(long token, long maxPayload, SnapshotSteps steps)
+            throws ExchangeFolder.TooLargeException {
+        requireSyncToken(token);
+        requireWritable();
+        FolderSetup setup = requireSyncing();
+        requireNotRemovedElsewhere(setup);
+        boolean again = isLeaving(setup);
+        if (LocalMerge.isRemoved(state.json(), deviceId) && isUnpublished()) {
+            use(identity.renewed(heldVersions(entries.values(), tombstoneRecords), liveState(), random));
+            requireSyncing();
+        }
+        String id = deviceId;
+        JsonValue.Obj before = LocalMerge.deviceRecord(state.json(), id);
+        boolean done = false;
+        try {
+            SnapshotFile snapshot = makeSnapshot(maxPayload, steps, true);
+            done = true;
+            return snapshot;
+        } finally {
+            if (!done && !again && LocalMerge.isRemoved(state.json(), id)) {
+                takeMarkBack(id, before);
+            }
+        }
+    }
+
+    private void takeMarkBack(String id, JsonValue.Obj before) {
+        try {
+            Change change = new Change();
+            change.setState(VaultState.parse(LocalMerge.withDevice(state.json(), id, before).canonical()));
+            carryIndex(change, findIndex());
+            change.commit();
+        } catch (RuntimeException e) {
+            // the leave stays unfinished, and says so
+        }
+    }
+
+    /**
+     * After the last snapshot got into the folder: ends the sync here, unless the vault was changed meanwhile.
+     *
+     * @return false if it was: what changed is in no snapshot yet
+     * @throws VaultStorageException if that cannot be recorded; the leave stays unfinished
+     */
+    synchronized boolean finishLeaving(long token) {
+        requireSyncToken(token);
+        requireSyncing();
+        if (isUnpublished()) {
+            return false;
+        }
+        forgetSync(token);
+        return true;
+    }
+
+    /**
+     * This computer stops syncing and forgets how it did, whether the others know it or not. The vault is not changed.
+     *
+     * @throws VaultStorageException if that cannot be recorded; nothing has changed
+     */
+    synchronized void forgetSync(long token) {
+        requireSyncToken(token);
+        if (device() == null || identity == null) {
+            throw new VaultStorageException("Cannot write the local sync configuration");
+        }
+        if (identity.record().folder() == null) {
+            return;
+        }
+        use(identity.withoutFolder(heldVersions(entries.values(), tombstoneRecords), liveState(), random));
+        syncToken = TOKENS.incrementAndGet();
+        nothingNew = null;
+        unreported = null;
     }
 
     /** How this device syncs this vault; a setup that was made for a sync id that was never saved does not count. */
@@ -5222,6 +5360,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireWritable();
         FolderSetup setup = requireSyncing();
         requireNotRemoved(setup);
+        return viewOf(setup);
+    }
+
+    private SyncView viewOf(FolderSetup setup) {
         LiveState live = liveState();
         return new SyncView(unlockSerial, deviceId, live.epoch(), live.devices(),
                 Path.of(setup.folder()).resolve(setup.exchange()),
@@ -5318,13 +5460,20 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     synchronized SnapshotFile makeSnapshot(long maxPayload, SnapshotSteps steps) throws ExchangeFolder.TooLargeException {
+        return makeSnapshot(maxPayload, steps, false);
+    }
+
+    private SnapshotFile makeSnapshot(long maxPayload, SnapshotSteps steps, boolean last)
+            throws ExchangeFolder.TooLargeException {
         requireUnlocked();
         requireWritable();
         requireSyncing();
         LiveState before = liveState();
         giveWayToLock();
         long sequence = identity.nextSequence(before);
-        JsonValue.Obj next = LocalMerge.published(state.json(), before.epoch(), deviceId, sequence, Instant.now().toString());
+        String now = Instant.now().toString();
+        JsonValue.Obj next = LocalMerge.published(last ? LocalMerge.left(state.json(), deviceId, now) : state.json(),
+                before.epoch(), deviceId, sequence, now, last);
         VaultRepository.Records records = repository.records();
         requireHeap(snapshotCost(records.count(), records.bytes()));
         Path payload = temporary("snapshot");
@@ -5486,6 +5635,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         requireWritable();
         requireNotRemoved(requireSyncing());
+        return mergeAll(pulled);
+    }
+
+    /** {@link #mergeSnapshots} for the cycle that ends the sync here ({@link #syncViewToLeave}). */
+    synchronized SnapshotsOutcome mergeToLeave(long token, List<ExchangeFolder.Pulled> pulled) {
+        syncViewToLeave(token);
+        return mergeAll(pulled);
+    }
+
+    private SnapshotsOutcome mergeAll(List<ExchangeFolder.Pulled> pulled) {
         boolean unpublished = isUnpublished();
         SnapshotsOutcome.File[] files = new SnapshotsOutcome.File[pulled.size()];
         List<Arrived> arrived = new ArrayList<>();

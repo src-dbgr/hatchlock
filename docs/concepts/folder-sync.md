@@ -10,7 +10,7 @@ and 2), and what a device remembers of it (3.3: the
 configuration, the high-water file, the sequence numbers, the new device id) with the set-up and the device
 registry (8.1, 4.2, the checks of 3.1 but for the warning about a vault folder that looks synced), and one cycle
 (3.4), none of it yet used by the app: when a cycle runs (3.4 "When") is still
-missing, of 3.3 the messages and the mark on an id that was given up, of 3.7 every deletion of a file. Section numbers of the form "DESIGN 9.4" refer to
+missing for the user, as is a way to leave (8.3, built in the engine), of 3.3 the messages and the mark on an id that was given up, of 3.7 every deletion of a file. Section numbers of the form "DESIGN 9.4" refer to
 [DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
 [docs/vault-format-7.md](../vault-format-7.md), "EM2 9.1" to the concept
 [entry-model-2.md](entry-model-2.md) and "UR 15.5" to the concept
@@ -1267,8 +1267,23 @@ epoch whose chain the chosen one extends is ignored (7.2).
 *Stop syncing on this computer* publishes a last snapshot in which this device is a removed
 stub (4.2), and leaves that file in the folder: the other devices merge the mark from it and then
 delete the file, as for a removed device (7.4). Deleting it at once would delete the mark with it.
-The device then deletes its sync configuration. The live vault
-stays as it is. The data that went through the folder stays in the service's history.
+The device then forgets its sync configuration: it is written anew, with a new device id and without a folder, and the high-water file
+and the sync index are deleted. The live vault stays as it is. Its registry stays too, so it can be set up again through the
+same folder and merges what happened meanwhile; a re-key is possible at once. Changes of unlock methods that still wait for
+a confirmation (5.8) are dropped, and the vault keeps its own. The data that went through the folder stays in the
+service's history.
+
+* **A last cycle** takes in what is there and then publishes, under all rules for the own file (3.4): never over a clone's
+  file, nor over one that is not read yet. Earlier failures do not hold it, since the user asks. The mark and the last edits are
+  in one snapshot, because the others take nothing more from a marked id. If the vault was changed while the snapshot was copied, another
+  one follows, at most three in all.
+* **If it does not end** (a crash, a lock, a folder that fails), nobody knows whether the snapshot got out. The vault then says
+  "stopping the sync is not finished", told from a removal elsewhere by the instant of the mark, which is that of the publisher
+  block. Repeated, an unchanged vault goes out under the same id, a changed one under a new id, which the others do not
+  ignore. A snapshot that failed before any marked one can be out takes the mark back, and the sync goes on.
+* **Without telling:** for a folder that is gone or hangs, a clone, or a removal elsewhere, the user can leave at once. Nothing is
+  published or marked; the others keep a line for this device until someone removes it (7.4).
+* A leave belongs to one set-up and one unlock: one that hung in a dead folder ends nothing that came later.
 
 ### 8.4 Vaults that are already in a cloud folder
 

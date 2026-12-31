@@ -97,6 +97,20 @@ class SyncScheduleTest {
                 public boolean unpublished() {
                     return unpublished;
                 }
+
+                @Override
+                public long token() {
+                    return 1;
+                }
+
+                @Override
+                public Report leave(long token) {
+                    return cycle.get();
+                }
+
+                @Override
+                public void forget() {
+                }
             }, times, () -> heap, InstantSource.system());
         }
 
@@ -635,6 +649,110 @@ class SyncScheduleTest {
                 }
                 Files.deleteIfExists(pullOther);
             }
+        }
+    }
+
+    /** The user stops the sync on this computer (concept folder-sync 8.3). */
+    @Nested
+    class Leaving {
+
+        private SqliteVault mac;
+        private SyncSchedule schedule;
+
+        private void start(Times times) throws Exception {
+            devices = new SyncedDevices(dir);
+            mac = devices.first("mac", "a.example", "b.example");
+            devices.publish(mac);
+            pc = devices.join("pc", "mac");
+            devices.cycle(pc);
+            SyncCycle cycle = new SyncCycle(mac, InstantSource.system());
+            cycle.beforePublishForTest(() -> {
+                CountDownLatch latch = hang;
+                if (latch != null) {
+                    hanging.countDown();
+                    hold(latch);
+                }
+            });
+            schedule = new SyncSchedule(SyncSchedule.work(mac, cycle), times, () -> 0, InstantSource.system());
+            mac.syncEvents(schedule);
+            mac.lockVault();
+            mac.unlockVault(master());
+            until("the first cycle", () -> schedule.status().state() == SyncStatus.State.SYNCED);
+        }
+
+        @AfterEach
+        void end() {
+            if (hang != null) {
+                goOn();
+            }
+            if (mac != null) {
+                mac.lockVault();
+                schedule.close(Duration.ofSeconds(10), mac::close);
+            }
+        }
+
+        @Test
+        void theLastEditGoesOutAndNothingRunsAfterwards() throws Exception {
+            start(ONLY_ASKED);
+            edit(mac, "a.example", "the last one");
+            assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
+            assertEquals(SyncStatus.State.OFF, schedule.status().state());
+            assertFalse(schedule.status().waiting());
+            devices.cycle(pc);
+            assertEquals("[the last one]", notes(pc, "a.example"));
+            edit(mac, "a.example", "alone");
+            Thread.sleep(100);
+            assertEquals(SyncStatus.State.OFF, schedule.status().state());
+            assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)), "nothing left to do");
+        }
+
+        @Test
+        void aFailureIsToldAndTheSyncStays() throws Exception {
+            start(ONLY_ASKED);
+            Path away = dir.resolve("away");
+            Files.move(devices.exchange(), away);
+            assertEquals(SyncSchedule.Leave.FAILED, schedule.leave(Duration.ofSeconds(20)));
+            assertEquals(Problem.NO_FOLDER, schedule.status().problem());
+            Files.move(away, devices.exchange());
+            assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
+        }
+
+        /** The folder hangs, the user leaves all the same and sets the vault up elsewhere: the late cycle spoils nothing. */
+        @Test
+        void aLeaveThatHungTouchesNoLaterSetUp() throws Exception {
+            start(ONLY_ASKED);
+            Path file = devices.exchange().resolve(ExchangeFolder.nameOf(SyncedDevices.device(mac)));
+            byte[] before = Files.readAllBytes(file);
+            hangs();
+            assertEquals(SyncSchedule.Leave.RUNNING, schedule.leave(Duration.ofMillis(300)));
+            assertTrue(hanging.await(20, TimeUnit.SECONDS));
+            schedule.leaveAnyway();
+            assertEquals(SyncStatus.State.OFF, schedule.status().state());
+            mac.setUpSync(Files.createDirectory(dir.resolve("other cloud")), "family", "mac");
+            String id = SyncedDevices.device(mac);
+            goOn();
+            until("the new set-up syncs", () -> schedule.status().state() == SyncStatus.State.SYNCED);
+            assertEquals(id, SyncedDevices.device(mac));
+            assertFalse(mac.isLeaving());
+            org.junit.jupiter.api.Assertions.assertArrayEquals(before, Files.readAllBytes(file));
+            assertTrue(Files.exists(dir.resolve("other cloud/family").resolve(ExchangeFolder.nameOf(id))));
+        }
+
+        @Test
+        void aLockEndsTheWaitingAndItCanBeRepeated() throws Exception {
+            start(ONLY_ASKED);
+            hangs();
+            AtomicReference<SyncSchedule.Leave> answer = new AtomicReference<>();
+            Thread user = Thread.ofPlatform().start(() -> answer.set(schedule.leave(Duration.ofSeconds(20))));
+            assertTrue(hanging.await(20, TimeUnit.SECONDS));
+            mac.lockVault();
+            user.join(5000);
+            assertEquals(SyncSchedule.Leave.LOCKED, answer.get());
+            assertThrows(RefusedException.class, () -> schedule.leave(Duration.ofSeconds(1)));
+            goOn();
+            mac.unlockVault(master());
+            until("unfinished", () -> schedule.status().problem() == Problem.LEAVING);
+            assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
         }
     }
 }
