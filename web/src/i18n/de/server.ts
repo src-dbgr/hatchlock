@@ -135,6 +135,14 @@ export const server: Translation<typeof source> = {
 
   // ---- Fehler: Synchronisation über einen Ordner ----
   "server.SYNC_OFF": "Dieser Computer synchronisiert den Tresor nicht.",
+  "server.SLOT_CHANGE_REFUSED.GONE":
+    "Diese Änderung wartet nicht mehr: Sie wurde übernommen, ersetzt oder zurückgezogen. Sehen Sie die Liste nochmals an.",
+  "server.SLOT_CHANGE_REFUSED.NOT_POSSIBLE": "Diese Änderung ist auf diesem Computer nicht möglich.",
+  "server.SLOT_CHANGE_REFUSED.REMOVED_FULL":
+    "Der Tresor kann keine weiteren entfernten Entsperrmethoden vermerken. Es wurde nichts geändert.",
+  "server.SLOT_CHANGE_REFUSED.REMOVED": "Dieser Computer wurde aus der Synchronisation entfernt. Es wurde nichts geändert.",
+  "server.SLOT_CHANGE_REFUSED.LEAVING":
+    "Dieser Computer beendet die Synchronisation gerade. Es wurde nichts geändert.",
   "server.SYNC_FOLDER_INVALID.network":
     "Hatchlock öffnet keine Netzwerkadressen. Verbinden Sie den Netzwerkordner zuerst in Ihrem System und geben Sie dann seinen Pfad auf diesem Computer ein (unter Windows mit einem Laufwerksbuchstaben).",
   "server.SYNC_FOLDER_INVALID.relative": "Geben Sie den vollständigen Pfad des Ordners ein, ab dem Laufwerk oder dem obersten Ordner.",

@@ -263,7 +263,8 @@ final class ApiHandler implements HttpHandler {
     record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
                     VaultNameDto vault, String version, TooNewDto tooNew, int format, ReadOnlyDto readOnly,
                     SlotsDto slots, RecoveryCodeDto recoveryCode, RotationStateDto rotation,
-                    BridgeService.UiState bridge, String breachFile, SyncDto sync, long merges) {
+                    BridgeService.UiState bridge, String breachFile, SyncDto sync, long merges,
+                    long slotNews, WaitingMasterDto waitingMaster, String masterAtUnlock) {
     }
 
     /** The folder sync while the vault is unlocked and syncs on this computer (docs/API.md, GET /api/state). */
@@ -272,6 +273,23 @@ final class ApiHandler implements HttpHandler {
             return sync == null ? null : new SyncDto(sync.state().name(), sync.problem(),
                     sync.complete() == null ? null : sync.complete().toString(), sync.waiting());
         }
+    }
+
+    /** While locked: another computer set a master passphrase, which may open the vault here too. */
+    record WaitingMasterDto(boolean keyFile) {
+    }
+
+    /** GET /api/sync/slots: an unlock method that another computer added or removed; all of it is what its file says. */
+    record HeldSlotDto(String token, SlotDto slot, boolean added, List<HeldFromDto> from, boolean needsKeyFile,
+                       boolean dropsKeyFile, boolean conflict, boolean possible) {
+        static HeldSlotDto of(app.hatchlock.vault.HeldSlotChange c) {
+            return new HeldSlotDto(c.token(), SlotDto.of(c.slot()), c.added(), c.from().stream()
+                    .map(f -> new HeldFromDto(f.device(), f.label(), f.at())).toList(), c.needsKeyFile(), c.dropsKeyFile(),
+                    c.conflict(), c.possible());
+        }
+    }
+
+    record HeldFromDto(String device, String label, String at) {
     }
 
     /** The open rotation list of the last re-key while unlocked: since when (ISO-8601) and how many entries are open. */
@@ -1113,6 +1131,14 @@ final class ApiHandler implements HttpHandler {
                     sendJoin(exchange, last, java.time.Duration.ZERO);
                 }
             }
+            case "GET /api/sync/slots" -> {
+                requireVaults();
+                requireUnlocked();
+                Http.sendJson(exchange, 200, vaults.heldSlotChanges().stream().map(HeldSlotDto::of).toList());
+            }
+            case "POST /api/sync/slots/master" -> takeOverMaster(exchange);
+            case "POST /api/sync/slots/confirm" -> decideSlotChange(exchange, SwitchableVault::confirmSlotChange);
+            case "POST /api/sync/slots/keep" -> decideSlotChange(exchange, SwitchableVault::keepOwnSlot);
             case "POST /api/vault/merge" -> mergeCopy(exchange);
             case "POST /api/vault/merge/trash" -> trashConflictCopy(exchange);
             default -> routeEntry(exchange, method, path);
@@ -1204,7 +1230,9 @@ final class ApiHandler implements HttpHandler {
                 vault.readOnly().map(ReadOnlyDto::of).orElse(null), SlotsDto.of(vault.slots()), recoveryCodeDto(),
                 vault.rotationSummary().map(r -> new RotationStateDto(r.since().toString(), r.open())).orElse(null),
                 bridge.uiState(), breachFiles.path(), vaults == null ? null : SyncDto.of(vaults.syncOverview()),
-                vaults == null ? 0 : vaults.syncMerges());
+                vaults == null ? 0 : vaults.syncMerges(), vaults == null ? 0 : vaults.slotNews(),
+                vaults == null ? null : vaults.waitingMasterNeedsKeyFile().map(WaitingMasterDto::new).orElse(null),
+                vaults == null ? null : vaults.masterAtUnlock());
     }
 
     private TooNewDto tooNew() {
@@ -1585,6 +1613,52 @@ final class ApiHandler implements HttpHandler {
     }
 
     /**
+     * Takes a master passphrase over that another computer set (docs/API.md, POST /api/sync/slots/master). Frame: (1) the
+     * token of the change, (2) the key file text (empty: the one given at start with --keyfile, if any), (3) the new master
+     * passphrase, which opening the new slot proves.
+     */
+    private void takeOverMaster(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireVaults();
+        requireUnlocked();
+        try (SecretFrame frame = readFrame(exchange, 3)) {
+            String token = changeToken(frame, 0);
+            try (KeyFile keyFile = !frame.isEmpty(1) ? KeyFile.parse(frame.field(1))
+                         : preloadedKeyFile != null ? KeyFile.read(preloadedKeyFile) : null;
+                 Secret next = frame.passphrase(2, "new master passphrase")) {
+                vaults.takeOverMaster(token, next, keyFile);
+            }
+        }
+        Http.sendNoContent(exchange);
+    }
+
+    private interface SlotDecision {
+        void on(SwitchableVault vaults, ReEntry reEntry, String token) throws WrongMasterException, WrongKeyFileException;
+    }
+
+    /** POST /api/sync/slots/confirm and /keep. Frame: a re-entry (three fields), then (4) the token of the change. */
+    private void decideSlotChange(HttpExchange exchange, SlotDecision decision)
+            throws IOException, WrongMasterException, WrongKeyFileException {
+        requireVaults();
+        requireUnlocked();
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS + 1)) {
+            String token = changeToken(frame, ReEntryFields.MASTER_FIELDS);
+            try (ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+                decision.on(vaults, reEntry.reEntry(), token);
+            }
+        }
+        Http.sendNoContent(exchange);
+    }
+
+    /** The hash that names a change: 64 lower-case hex digits. */
+    private static String changeToken(SecretFrame frame, int index) {
+        String token = new String(frame.field(index), java.nio.charset.StandardCharsets.US_ASCII);
+        if (!CHANGE_TOKEN.matcher(token).matches()) {
+            throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+        }
+        return token;
+    }
+
+    /**
      * Merges a conflict copy of the vault folder into the open vault (concept folder-sync 8.4): only a file that
      * {@code conflictCopies} lists, by its name, never a path from the request.
      */
@@ -1740,6 +1814,8 @@ final class ApiHandler implements HttpHandler {
         Http.sendJson(exchange, 200, new RekeyDto(outcome.since().toString(), outcome.open(), outcome.removedPasskeys(),
                 outcome.removedDevices(), outcome.recoverySequence()));
     }
+
+    private static final Pattern CHANGE_TOKEN = Pattern.compile("[0-9a-f]{64}");
 
     /** A slot id in a request: 32 hex digits. */
     private static final Pattern SLOT_ID = Pattern.compile("[0-9a-fA-F]{32}");

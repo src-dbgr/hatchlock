@@ -41,6 +41,17 @@ public final class TestVaults {
         return vault.syncDetails().devices().stream().map(SyncDetails.Device::label).toList();
     }
 
+    /** The vault says from now on that this computer was removed from its sync. */
+    public static void removeFromSync(SqliteVault vault, String device) {
+        String before = new String(vault.stateForTest().json().canonical(), java.nio.charset.StandardCharsets.UTF_8);
+        String after = before.replaceFirst("\"" + device + "\":\\{[^}]*}",
+                "\"" + device + "\":{\"removed\":\"2026-12-30T10:00:00Z\"}");
+        if (after.equals(before)) {
+            throw new AssertionError("no such device: " + device);
+        }
+        vault.rewriteStateForTest(VaultState.parse(after.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
     /** One sync cycle, as the app runs it. */
     public static void syncCycle(SqliteVault vault) {
         SyncCycle.Report report = new SyncCycle(vault, java.time.InstantSource.system()).run();

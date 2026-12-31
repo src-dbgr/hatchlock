@@ -132,6 +132,12 @@ export const server = {
 
   // ---- errors: folder sync ----
   "server.SYNC_OFF": "This computer does not sync the vault.",
+  "server.SLOT_CHANGE_REFUSED.GONE": "This change is no longer waiting: it was taken over, replaced or withdrawn. Look at the list again.",
+  "server.SLOT_CHANGE_REFUSED.NOT_POSSIBLE": "This change cannot be made on this computer.",
+  "server.SLOT_CHANGE_REFUSED.REMOVED_FULL":
+    "The vault cannot record any more removed unlock methods. Nothing was changed.",
+  "server.SLOT_CHANGE_REFUSED.REMOVED": "This computer was removed from the sync. Nothing was changed.",
+  "server.SLOT_CHANGE_REFUSED.LEAVING": "This computer is about to stop syncing. Nothing was changed.",
   "server.SYNC_FOLDER_INVALID.network":
     "Hatchlock does not open network addresses. Connect the network folder in your system first, then enter its path on this computer (on Windows with a drive letter).",
   "server.SYNC_FOLDER_INVALID.relative": "Enter the full path of the folder, from the drive or the root on.",

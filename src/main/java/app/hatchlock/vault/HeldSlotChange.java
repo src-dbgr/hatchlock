@@ -11,7 +11,8 @@ import java.util.List;
  * An unlock method that another device added or removed, as the user is asked about it (concept folder-sync 5.8, steps 4
  * and 5). Whoever has the data key can write what {@link SlotInfo} says, so it is shown, never decided by.
  *
- * @param token        names this change with every byte of the slot: what the user saw is what is taken over
+ * @param token        names this change with every byte of the slot, and the own master passphrase or recovery code that it would
+ *                     replace: what the user saw is what is done
  * @param added        added there; otherwise removed there and still in this vault
  * @param from         the devices that brought it; empty if nobody knows any more
  * @param needsKeyFile an added master passphrase that needs its key file
@@ -22,21 +23,22 @@ import java.util.List;
  *                     a set of slots the format forbids, and never the removal of the master passphrase, with which alone
  *                     this version unlocks
  */
-record HeldSlotChange(String token, SlotInfo slot, boolean added, List<Source> from, boolean needsKeyFile,
+public record HeldSlotChange(String token, SlotInfo slot, boolean added, List<Source> from, boolean needsKeyFile,
                       boolean dropsKeyFile, boolean conflict, boolean possible) {
 
     /**
      * @param label what the registry calls the device; null if it does not
      * @param at    when it made the snapshot; null if that says nothing
      */
-    record Source(String device, String label, String at) {
+    public record Source(String device, String label, String at) {
     }
 
-    HeldSlotChange {
+    public HeldSlotChange {
         from = List.copyOf(from);
     }
 
-    static String token(boolean added, Slot slot) {
+    /** @param replaced the slots of this vault whose place it would take */
+    static String token(boolean added, Slot slot, List<Slot> replaced) {
         MessageDigest digest;
         try {
             digest = MessageDigest.getInstance("SHA-256");
@@ -49,6 +51,7 @@ record HeldSlotChange(String token, SlotInfo slot, boolean added, List<Source> f
             digest.update(ByteBuffer.allocate(4).putInt(part.length).array());
             digest.update(part);
         }
+        replaced.forEach(own -> digest.update(own.id()));
         return HexFormat.of().formatHex(digest.digest());
     }
 }

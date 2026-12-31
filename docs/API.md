@@ -386,13 +386,14 @@ below are all the server sends (a test checks this list against the server and t
 | `SAME_MASTER` | 400 |  | see `PUT /api/vault/master`; a re-key always needs a new master passphrase |
 | `SAME_NAME` | 400 |  | rename to the same name |
 | `SETTING_NOT_CHANGED` | 500 |  | a setting kept on this computer could not be changed (`DELETE /api/health/breach-file`) |
+| `SLOT_CHANGE_REFUSED` | 409 | `problem`: `GONE` · `NOT_POSSIBLE` · `REMOVED_FULL` · `REMOVED` · `LEAVING` | see "Unlock methods from other computers"; nothing changed |
 | `SLOT_NOT_FOUND` | 409 |  | `POST /api/slots/remove` with an id the vault has no slot of (removed meanwhile); nothing changed |
 | `SLOT_NOT_REMOVABLE` | 409 | `kind`: `master` · `recovery` · `passkey` · `newer` | `POST /api/slots/remove` for a slot that is not a device slot of this version: the master and the recovery code have their own flows, passkeys are not removed by this version, and a slot of a newer version is kept as it is; nothing changed |
 | `SLOT_POLICY` | 409 | `problem`: `unknownSlot` · `tooMany` · `noRecovery` · `noMaster` | a change would leave a set of key slots the design does not allow |
 | `SYNC_FOLDER_INVALID` | 400 | `problem`: `network` · `relative` · `path` | not the full path of a folder on this computer: one that names another host, a relative one, or none at all |
 | `SYNC_JOINING` | 409 |  | `POST /api/sync/join` while another join runs |
 | `SYNC_JOIN_CHOICE` | 409 | `choices`, `unopened`, `unread`, `tooMany` | see `POST /api/sync/join`; nothing was created |
-| `SYNC_OFF` | 409 |  | `POST /api/sync/now` for a vault that this computer does not sync |
+| `SYNC_OFF` | 409 |  | `POST /api/sync/now` or `/api/sync/slots…` for a vault that this computer does not sync |
 | `SYNC_SETUP_REFUSED` | 409 | `problem`: `LABEL` · `FOLDER` · `NO_ANSWER` · `BUSY` · `VAULT_IN_FOLDER` · `EXCHANGE` · `EXCHANGE_TAKEN` · `REGISTRY_FULL` · `NO_ROOM` · `DAMAGED_STATE` · `NO_SNAPSHOT` · `NOT_DOWNLOADED` · `DAMAGED_SNAPSHOT` · `NAME_A_FILE` · `NOT_ALL_TRIED` | see `POST /api/sync` and, for the last five, `POST /api/sync/join`; nothing was changed |
 | `TAG_EMPTY` | 400 | `what`: `tag` · `newName` | `POST /api/tags/rename` with an empty tag |
 | `TAG_INVALID_CHARACTER` | 400 |  | a tag with a comma, control or format character, or not in NFC |
@@ -728,7 +729,10 @@ Older versions (instance file `proto=1`) listen on `127.0.0.1` only, accept
               "notices": [], "confirmations": [], "browserAccess": true },
   "breachFile": null,
   "sync": null,
-  "merges": 1 }
+  "merges": 1,
+  "slotNews": 2,
+  "waitingMaster": null,
+  "masterAtUnlock": null }
 ```
 - `sync`: while the vault is unlocked and syncs through a folder on this computer, `null` otherwise:
   `{ "state": "SYNCING" | "SYNCED" | "PAUSED", "problem": null, "complete": "<ISO-8601>", "waiting": false }`.
@@ -739,6 +743,12 @@ Older versions (instance file `proto=1`) listen on `127.0.0.1` only, accept
 - `merges`: a number that only means something compared with an earlier one: another number says that the sync merged a change of
   another computer into the vault in the background (or that another vault is open), so the frontend loads its lists again. While `sync` is not
   `null`, a visible tab of an unlocked vault asks for the state every 10 seconds.
+- `slotNews`: a number like `merges`: another one says that `GET /api/sync/slots` may answer something else, so a page asks it
+  after an unlock (if `sync` is not `null`) and whenever the number changes.
+- `waitingMaster`: while locked, `{ "keyFile": false }` if another computer set a new master passphrase, which may open the vault here too
+  (`keyFile`: it needs its key file); else `null`. Only a hint, from a file that is not sealed: say it, and try what the user types as always.
+- `masterAtUnlock`: after an unlock with such a passphrase: `TAKEN_OVER` (it is now the one of this vault) or `WAITS` (the vault is open, but
+  until the change is taken over, every re-entry asks for the master passphrase that this vault still has); else `null`.
 - `breachFile`: the absolute path of the Pwned Passwords file of the last successful check (`POST /api/health`),
   remembered on this computer, or `null`. In every state, also before an unlock: creating and recovering a vault
   check the new passphrase against it (`X-Breach-File`).
@@ -1244,6 +1254,42 @@ earlier vault of this name left a `-journal` file: another name helps · `400 KE
 → `200 { "result": "NONE" | "RUNNING" | "JOINED", … }`, or the error that `POST /api/sync/join` would have answered. An outcome can be asked for
 until the next join starts; `JOINED` and `SYNC_JOIN_CHOICE` only until the app is locked. Does not count as activity for the auto-lock, which ends a join that waits for its folder.
 `423 RECOVERING` in that state. `NONE` after `RUNNING` means that the app was locked: ask `GET /api/state`.
+
+#### Unlock methods from other computers
+A master passphrase, recovery code, passkey or device that another computer added or removed is never applied here by itself: it waits
+until the user of this computer says so. *No* is no request: the change goes on waiting. What is shown comes from the other computer's file, and whoever
+has the vault's key can write that, so ask "Was this you?" and never decide by it.
+
+#### `GET /api/sync/slots` – what waits
+→ `200 [{ "token": "<64 hex digits>", "slot": { … }, "added": true, "from": [{ "device": "3f9c01ab", "label": "MacBook",
+"at": "<ISO-8601>" }], "needsKeyFile": false, "dropsKeyFile": false, "conflict": false, "possible": true }]`
+- `token`: names this very change, and the master passphrase or recovery code of this vault that it would replace: if either is another one
+  by the time of the request, that is refused (`GONE`); `slot` as in `GET /api/slots`; `added`: added there, else removed there and still in this vault.
+- `from`: the computers that brought it, `label` and `at` (when they published it) `null` if unknown; empty if nobody knows any more.
+- `needsKeyFile`: a new master passphrase that needs its key file. `dropsKeyFile`: one that needs none, while this vault's does: **say so**.
+- `conflict`: a new master passphrase or recovery code, while this vault has its own that no computer replaced: the user may also keep the own one.
+- `possible`: whether it can be taken over; not e.g. the mere removal of the master passphrase, or a method that this version does not know.
+
+Ask when `slotNews` changes. · `409 SYNC_OFF` · `500 VAULT_STORAGE` this computer's sync files cannot be read.
+
+#### `POST /api/sync/slots/master` – take a new master passphrase over
+Secret frame with 3 fields: (1) the `token`, (2) the key file text, or empty (then the one given at the start with `--keyfile`, if any), (3) the
+**new** master passphrase, as set on the other computer. From then on it opens the vault here, and the former one does not, so
+no re-entry of the former one is asked for: it may be forgotten.
+→ `204` · `401 WRONG_MASTER` / `WRONG_KEY_FILE` · `400 KEY_FILE_REQUIRED`
+
+#### `POST /api/sync/slots/confirm` – take any other change over
+Secret frame with 4 fields: a re-entry (three fields), with the master passphrase that this vault has, then the `token`. → `204`
+
+#### `POST /api/sync/slots/keep` – keep the own one in a `conflict`
+The same frame. The other one is recorded as removed, about which its computer then asks its user. → `204`
+
+All three: `400 MALFORMED_REQUEST` for a `token` of the wrong kind (a new master passphrase goes to `/master`, and nothing else does) · `409 SYNC_OFF` · `409 SLOT_CHANGE_REFUSED`
+with `problem`: `GONE` (it does not wait any more, or another one took its place: load the list again), `NOT_POSSIBLE` (`possible` is
+false, or for `/keep` `conflict` is), `REMOVED_FULL` (no room to record one more removed method), `REMOVED` / `LEAVING` (this computer was
+removed from the sync, or is leaving it: then nothing in the list can be decided, whatever `possible` says) · `409 VAULT_READ_ONLY` / `MEMORY_LOW` /
+`MERGE_REFUSED` (the vault could not be brought up to date) · `423`, or `409 VAULT_STATE`: it was locked meanwhile · `500 VAULT_STORAGE`. No refusal changes an unlock method; after
+`VAULT_STORAGE` load the list again.
 
 #### `POST /api/vaults/open` – switch to another vault
 Body: `{ "name": "work" }`. Locks the current vault (wiping its keys) and

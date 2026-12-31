@@ -2714,12 +2714,14 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   another device holds edits counted under this device's id that the vault lacks, this device takes a new id first.
   Slots are never taken over, only listed. The heap check counts all files together, about 36 KiB per record and 60
   bytes per byte (`SnapshotMergeMemoryTest`): in the app's heap of 3 GiB some eight devices with 2 000 entries fit at once.
-* **Unlock methods of the others** (not used yet). A merge never changes the slots. `SqliteVault.heldSlotChanges` lists what
+* **Unlock methods of the others** (`/api/sync/slots`). A merge never changes the slots. `SqliteVault.heldSlotChanges` lists what
   waits in the sync index; `takeOverMaster` takes a new master over once it opened the slot to this vault's data key,
   `confirmSlotChange` everything else after a re-entry, and `keepOwnSlot` keeps one's own master or recovery code if two
   devices changed it apart. Each names the change by a hash of the whole slot, brings the vault up to date first, and
   writes the slots and the record of what was removed in one transaction. The index keeps the slot until the next merge, so
-  that a crash loses nothing (concept 5.8).
+  that a crash loses nothing (concept 5.8). What the index holds stays in memory after the first read, since only the instance
+  with the file lock writes it; which of it still waits is judged anew each time. `slotNews` in `GET /api/state` is another number when
+  that may have changed.
 * **When cycles run.** `SwitchableVault` gives each vault the web app opens a `SyncSchedule`: a daemon thread that starts
   only if the unlocked vault names devices, and runs `SyncCycle` after an unlock, after edits and every 30 s (concept 3.4,
   "When"). `hatch` runs none. Locks are taken in the order `SwitchableVault`, vault, schedule; the schedule never calls the vault under
