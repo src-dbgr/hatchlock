@@ -458,6 +458,8 @@ export function NewKindEntryForm({
     e.preventDefault();
     setTouched(true);
     if (title.trim() === "") return setError(t("fields.edit.enterTitle"));
+    // without a text there is no secret field, and the entry would open as an ordinary note
+    if (secretNote && !(bodyRef.current?.value ?? "").trim()) return setError(t("fields.edit.writeNoteFirst"));
     if (secretNote && utf8Length(bodyRef.current?.value ?? "") > NOTE_BODY_BYTES) {
       return setError(t("fields.secretNote.tooLong", { max: NOTE_BODY_BYTES }));
     }
