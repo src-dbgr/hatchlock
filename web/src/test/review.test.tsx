@@ -24,10 +24,16 @@ function setVisibility(state: "visible" | "hidden") {
   document.dispatchEvent(new Event("visibilitychange"));
 }
 
+/** The fields of the dialog can be changed once their details are loaded. */
+async function enabledButton(dialog: HTMLElement, name: string): Promise<HTMLElement> {
+  await waitFor(() => expect((within(dialog).getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(false));
+  return within(dialog).getByRole("button", { name });
+}
+
 async function changeCombination(user: ReturnType<typeof userEvent.setup>, card: HTMLElement) {
   await user.click(within(card).getByRole("button", { name: /Fields/ }));
   const dialog = await screen.findByRole("dialog", { name: "Fields of Gym locker" });
-  await user.click(within(dialog).getByRole("button", { name: "Change Combination" }));
+  await user.click(await enabledButton(dialog, "Change Combination"));
   await user.selectOptions(within(dialog).getByLabelText("Kind of field"), "text");
   return dialog;
 }
@@ -180,7 +186,7 @@ describe("secret notes (F3)", () => {
     const { user, card } = await openEntry("Diary");
     await user.click(within(card).getByRole("button", { name: /Fields/ }));
     const dialog = await screen.findByRole("dialog", { name: "Fields of Diary" });
-    await user.click(within(dialog).getByRole("button", { name: "Change Note" }));
+    await user.click(await enabledButton(dialog, "Change Note"));
     const area = within(dialog).getByLabelText(/^Secret note/) as HTMLTextAreaElement;
     expect(area.tagName).toBe("TEXTAREA");
     fireEvent.input(area, { target: { value: "ä".repeat(8001) } }); // 16 002 bytes

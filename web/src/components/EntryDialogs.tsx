@@ -71,9 +71,9 @@ function fieldCopies(fields: EntryFields): CopyField[] {
   return all.filter((f) => f.value() !== "");
 }
 
-/** The inline error, or the read-only refusal with Copy buttons for what the form holds. */
-export function SubmitProblem({ error, refused, copies }: { error: string | null; refused: string | null; copies: () => CopyField[] }) {
-  if (refused !== null) return <ReadOnlyRefusal message={refused} fields={copies()} />;
+/** The inline error, or the read-only refusal with Copy buttons for what the form holds; `partly`: a step of it was saved. */
+export function SubmitProblem({ error, refused, partly = false, copies }: { error: string | null; refused: string | null; partly?: boolean; copies: () => CopyField[] }) {
+  if (refused !== null) return <ReadOnlyRefusal message={refused} partly={partly} fields={copies()} />;
   return <FormError message={error} />;
 }
 

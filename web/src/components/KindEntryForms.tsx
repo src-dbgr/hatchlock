@@ -148,7 +148,9 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
   const [secretNote, setSecretNote] = useState(body !== null);
   const marking = secretNote && body === null;
   const unmarking = !secretNote && body !== null;
-  // What the server has, as far as this form knows: also what a save wrote before it failed half way.
+  // The content this form began with, or as its own last edit of the content left it (also in a save that failed half
+  // way). Never from the answer to a change of a field: that one can have another tab's notes, title or tags already,
+  // and the next edit would take them for known and undo them.
   const known = useRef(d);
   const began = useRef(d);
   /**
@@ -156,22 +158,23 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
    * write. Never from a later answer, which can have another tab's text already: that one must not be replaced.
    */
   const added = useRef<EntryField | null>(null);
-  const write = async (step: () => Promise<EntryDetails>): Promise<EntryDetails> => (known.current = await confirm(step));
+  const edit = async (next: EntryContent): Promise<EntryDetails> => (known.current = await confirm(() => api.editContent(entry.id, next, known.current)));
   const save = async (): Promise<EntryDetails> => {
     const next = content();
     const mine = added.current;
     const now = marking || unmarking || mine !== null ? noteBody(await api.entryDetails(entry.id)) : null;
-    // A secret text that is not this form's was written elsewhere, or this form's was removed: nothing is written.
-    if (unmarking ? now === null : mine === null ? now !== null : now === null || !sameField(now, mine)) {
+    // Nothing is written if a secret text that is not this form's was written elsewhere, or if the one that this save is
+    // about was removed (unless this save is to remove it anyway).
+    if (now === null ? unmarking || (marking && mine !== null) : !unmarking && (mine === null || !sameField(now, mine))) {
       throw new ApiError(409, t("server.ENTRY_CHANGED", { title: entry.site }), "ENTRY_CHANGED", { title: entry.site });
     }
     if (marking) {
       // the content first: it is refused if the entry was changed elsewhere, before anything is written
-      await write(() => api.editContent(entry.id, next, known.current));
+      await edit(next);
       const spec: FieldSpec = { kind: "hidden", label: t("fields.builtIn.noteBody"), role: NOTE_BODY, value: null };
-      const saved = await write(() => (mine === null ? api.addField(entry.id, spec, form.notes) : api.updateField(entry.id, mine, spec, form.notes)));
+      const saved = await confirm(() => (mine === null ? api.addField(entry.id, spec, form.notes) : api.updateField(entry.id, mine, spec, form.notes)));
       added.current = noteBody(saved);
-      return write(() => api.editContent(entry.id, { ...next, notes: "" }, known.current));
+      return edit({ ...next, notes: "" });
     }
     if (unmarking && now !== null) {
       // `now` is from before the text is read: if the text is changed after that, the field is not removed
@@ -181,12 +184,12 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
         const why = next.notes === text ? "fields.edit.noteTooLong" : "fields.edit.notesTooLongTogether";
         throw new ApiError(400, t(why, { length: next.notes.length, max: LIMITS.notes }));
       }
-      await write(() => api.editContent(entry.id, next, known.current));
-      return write(() => api.removeField(entry.id, now));
+      await edit(next);
+      return confirm(() => api.removeField(entry.id, now));
     }
-    const saved = await write(() => api.editContent(entry.id, next, known.current));
-    if (mine === null) return saved;
-    const removed = await write(() => api.removeField(entry.id, mine)); // marked secret, saved half way, and unmarked again
+    const saved = await edit(next);
+    if (mine === null || now === null) return saved;
+    const removed = await confirm(() => api.removeField(entry.id, mine)); // marked secret, saved half way, and unmarked again
     added.current = null;
     return removed;
   };
@@ -256,7 +259,7 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
         <ExpiresInput value={form.expires} onChange={set("expires")} />
         <FavoriteCheckbox checked={form.favorite} onChange={set("favorite")} disabled={busy} />
         <RepromptCheckbox checked={form.reprompt} onChange={set("reprompt")} disabled={busy} clearing={d.reprompt && !form.reprompt} />
-        <SubmitProblem error={error} refused={refused} copies={copies} />
+        <SubmitProblem error={error} refused={refused} partly={known.current !== began.current} copies={copies} />
         <FormActions busy={busy} label={t("common.save")} busyLabel={t("common.saving")} onCancel={close} />
       </form>
     </Dialog>

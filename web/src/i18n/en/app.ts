@@ -56,6 +56,7 @@ export const app = {
   "app.readOnly.copied": "{label} copied.",
   "app.readOnly.copyFailed": "Could not copy to the clipboard.",
   "app.readOnly.nothingSaved": "Nothing was saved. Copy what you entered to keep it:",
+  "app.readOnly.partlySaved": "Only a part was saved. Copy what you entered to keep it:",
   "app.readOnly.copyField": "Copy {label}",
 
   // lib/format

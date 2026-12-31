@@ -350,6 +350,16 @@ describe("a secret note that another tab changed after a save that failed half w
     expect(vault.getDetails(id).rev).toBe(rev);
   });
 
+  it("does not hinder the save of the note, unmarked again, if another tab removed the secret", async () => {
+    const { user, vault, id, secret, save, mine } = await markedHalfWay();
+    const { notes } = vault.getDetails(id);
+    vault.removeField(id, mine.id);
+    await user.click(secret);
+    await save();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vault.getDetails(id)).toMatchObject({ notes, fields: [] });
+  });
+
   it("stays when a note is unmarked and its text changes while it is read", async () => {
     const mock = installMock();
     const vault = mock.server.dir.current;
@@ -369,6 +379,52 @@ describe("a secret note that another tab changed after a save that failed half w
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect((await within(dialog).findByRole("alert")).textContent).toContain("was changed elsewhere");
     expect(vault.fieldValue(id, field)).toBe("theirs");
+  });
+});
+
+describe("an entry that another tab changes between two steps of marking a note secret", () => {
+  /** Another tab changes the content after this form's edit of it and before its secret is added. */
+  async function markWhileChanged() {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    const { user, card } = await openEntry("Wi-Fi guest network");
+    const id = vault.idOf("Wi-Fi guest network");
+    await user.click(within(card).getByRole("button", { name: /Edit/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit Wi-Fi guest network" });
+    await user.click(within(dialog).getByRole("checkbox", { name: "Secret note" }));
+    const addField = vault.addField.bind(vault);
+    vault.addField = (entry, body, secret) => {
+      vault.addField = addField;
+      vault.editContent(id, { ...vault.getDetails(id), notes: "theirs", tags: ["theirs"] });
+      return addField(entry, body, secret);
+    };
+    const save = () => user.click(within(dialog).getByRole("button", { name: "Save" }));
+    const refused = () => waitFor(() => expect(within(dialog).getByRole("alert").textContent).toContain("was changed elsewhere"));
+    return { vault, id, dialog, save, refused };
+  }
+
+  it("keeps the other tab's notes, and says that a part was saved", async () => {
+    const { vault, id, dialog, save, refused } = await markWhileChanged();
+    await save();
+    await refused();
+    expect(vault.getDetails(id)).toMatchObject({ notes: "theirs", tags: ["theirs"] });
+    expect(within(dialog).queryByText(/Nothing was saved/)).toBeNull();
+    expect(within(dialog).getByText(/Only a part was saved/)).toBeTruthy();
+  });
+
+  it("keeps them also in a second save after the last step failed for another reason", async () => {
+    const { vault, id, dialog, save, refused } = await markWhileChanged();
+    const editContent = vault.editContent.bind(vault);
+    vault.editContent = (entry, body) => {
+      if ((body as { notes: string }).notes !== "") return editContent(entry, body);
+      vault.editContent = editContent;
+      throw new HttpError(409, "not this time");
+    };
+    await save();
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("not this time");
+    await save();
+    await refused();
+    expect(vault.getDetails(id)).toMatchObject({ notes: "theirs", tags: ["theirs"] });
   });
 });
 
@@ -470,6 +526,31 @@ describe("a field that was changed elsewhere", () => {
     await user.click(within(card).getByRole("button", { name: /Fields/ }));
     const dialog = await screen.findByRole("dialog", { name: "Fields of Gym locker" });
     await within(dialog).findByRole("button", { name: "Change Room" });
+  });
+
+  it("cannot be changed until the fields are loaded; if that fails, the dialog says so and tries again", async () => {
+    const mock = installMock();
+    const vault = mock.server.dir.current;
+    vault.addField(vault.idOf("Gym locker"), text("Room", "one"), "");
+    const { user, card } = await openEntry("Gym locker");
+    const getDetails = vault.getDetails.bind(vault);
+    const change = () => screen.getByRole("button", { name: "Change Room" }) as HTMLButtonElement;
+    const list = () => change().closest("ul")!;
+    let whileLoading: { busy: string | null; disabled: boolean } | null = null;
+    vault.getDetails = () => {
+      whileLoading ??= { busy: list().getAttribute("aria-busy"), disabled: change().disabled };
+      throw new HttpError(409, "not this time");
+    };
+    await user.click(within(card).getByRole("button", { name: /Fields/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Fields of Gym locker" });
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("could not be loaded");
+    expect(whileLoading).toEqual({ busy: "true", disabled: true });
+    expect(change().disabled).toBe(true);
+    expect(list().getAttribute("aria-busy")).toBe("false");
+    vault.getDetails = getDetails;
+    await user.click(within(dialog).getByRole("button", { name: "Load again" }));
+    await waitFor(() => expect(change().disabled).toBe(false));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
   it("keeps an order from another tab, shows it, and moves on from there", async () => {

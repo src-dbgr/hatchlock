@@ -99,6 +99,8 @@ export const fields: Translation<typeof source> = {
 
   "fields.dialog.title": "Felder von {title}",
   "fields.dialog.description": "Ihre eigenen Felder und die eingebauten Felder der Art, in der Reihenfolge, in der der Eintrag sie zeigt.",
+  "fields.dialog.loadFailed": "Die Felder konnten nicht geladen werden. Vorerst können Sie nur Felder hinzufügen.",
+  "fields.dialog.loadAgain": "Neu laden",
   "fields.dialog.none": "Noch keine Felder.",
   "fields.dialog.moveUp": "{label} nach oben verschieben",
   "fields.dialog.moveUpTitle": "Nach oben",

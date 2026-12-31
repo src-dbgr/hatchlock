@@ -35,6 +35,8 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged, onChangedEl
   const [details, setDetails] = useState<EntryDetails>(listed);
   // The list has no `secretId`, without which a field cannot be changed safely: until the details are there, only adding is possible.
   const loading = details === listed;
+  const [loadCount, setLoadCount] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [view, setView] = useState<View>({ kind: "list" });
   const [busy, setBusy] = useState(false);
   const [error, setErrorState] = useState<string | null>(null);
@@ -54,14 +56,16 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged, onChangedEl
         if (!cancelled) setDetails((d) => (d === listed ? now : d)); // unless a field was added first: its answer is newer
       },
       (err: unknown) => {
-        if (!cancelled) handleError(err);
+        if (cancelled) return;
+        setLoadFailed(true); // shown in the dialog; what concerns the whole app (locked, stopped) also there
+        if (!(err instanceof ApiError) || err.kind !== "invalid") handleError(err);
       },
     );
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the dialog opens
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- when the dialog opens, and again when that failed
+  }, [loadCount]);
 
   useEffect(() => {
     if (focusAfter === null || view.kind !== "list") return;
@@ -138,7 +142,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged, onChangedEl
           {fields.length === 0 ? (
             <p className="muted">{t("fields.dialog.none")}</p>
           ) : (
-            <ul ref={listRef} className="field-list">
+            <ul ref={listRef} className="field-list" aria-busy={loading && !loadFailed}>
               {fields.map((f, i) => (
                 <li key={f.id} className="field-list-row">
                   <span className="field-list-name">
@@ -196,6 +200,21 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged, onChangedEl
               ))}
             </ul>
           )}
+          {loading && loadFailed ? (
+            <div role="alert">
+              <p className="form-error">{t("fields.dialog.loadFailed")}</p>
+              <button
+                type="button"
+                className="button button-sm"
+                onClick={() => {
+                  setLoadFailed(false);
+                  setLoadCount((n) => n + 1);
+                }}
+              >
+                {t("fields.dialog.loadAgain")}
+              </button>
+            </div>
+          ) : null}
           <SubmitProblem error={error} refused={refused} copies={() => []} />
           <div className="dialog-actions">
             {ro.reason}
