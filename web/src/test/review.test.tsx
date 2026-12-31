@@ -149,6 +149,30 @@ describe("secret notes (F3)", () => {
     expect(secret).toBe(long);
   });
 
+  it("asks for the text of a new secret note instead of making an ordinary one", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await screen.findByText("Visa");
+    await user.click(screen.getAllByRole("button", { name: /New entry/ })[0]!);
+    const dialog = await screen.findByRole("dialog", { name: "New entry" });
+    await user.selectOptions(within(dialog).getByLabelText("Kind"), "note");
+    await user.type(within(dialog).getByLabelText("Title"), "Diary");
+    await user.click(within(dialog).getByRole("checkbox", { name: "Secret note" }));
+    const body = within(dialog).getByLabelText("Secret note", { selector: "textarea" });
+    for (const empty of ["", " \n "]) {
+      fireEvent.input(body, { target: { value: empty } });
+      await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
+      expect(within(dialog).getByRole("alert").textContent).toContain("Write the note before you mark it secret.");
+    }
+    expect(mock.callsTo("POST", "/api/entries/kinds")).toHaveLength(0);
+    fireEvent.input(body, { target: { value: "dear diary" } });
+    await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mock.callsTo("POST", "/api/entries/kinds")).toHaveLength(1);
+  });
+
   it("accepts up to 16 000 bytes in Fields, and refuses more before sending", async () => {
     const mock = installMock();
     const vault = mock.server.dir.current;
