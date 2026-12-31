@@ -1255,8 +1255,8 @@ computer (`SwitchableVault.join`, `SyncJoin`). Nothing in the folder is authenti
 2. **The tag, then everything else.** Of the files with the opened slot the first whose tag is right is taken (at most 512 MiB are read
    in all). SQLite sees the payload only then, and it must pass all of 3.6 and an unlock's checks, with the digest of every
    attachment, on a private copy. The other files of its epoch are read as well: a computer that one of them marks as removed (7.4)
-   is passed over, or its later edits, which the others ignore, would come in under the new device's id. If no other opens, the
-   user is asked. The mark that a computer set on itself when it left (8.3) does not count.
+   is passed over, or its later edits, which the others ignore, would come in under the new device's id. If no other opens, or a file of the
+   epoch cannot be read, the user is asked. The mark that a computer set on itself when it left (8.3) does not count.
 3. **A question where there is a choice.** If the folder holds files of another epoch as well, whether they open or not, files whose
    epoch cannot be told (not downloaded yet, cut, damaged), or more files than were looked at, nothing is created. The user
    sees each epoch that opened with its device, time and slots, and what the epochs are to each other by their chains, and the other files, and picks an

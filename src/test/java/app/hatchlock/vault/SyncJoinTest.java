@@ -383,8 +383,11 @@ class SyncJoinTest {
             plant("00000000.hlsync", withSlot(content, s -> new Envelope.UnlockSlot(s.id(), s.kind(), s.params(),
                     flipped(s.wrapped(), 5))));
             plant("00000001.hlsync", withSlot(content, s -> s)); // the real slot, and a tag of nobody
-            join();
+            JoinChoiceException e = assertThrows(JoinChoiceException.class, SyncJoinTest.this::join);
             assertEquals(1, kdf.fast.calls());
+            assertEquals(List.of("00000000.hlsync", "00000001.hlsync"), e.unread().stream().sorted().toList());
+            assertEquals(real, e.choices().getFirst().file());
+            join(real, e.choices().getFirst().epoch(), master());
             assertEquals(2, joined().entries().size());
         }
 
@@ -410,7 +413,7 @@ class SyncJoinTest {
                 ByteBuffer.wrap(params).putInt(33, 2 * KdfParameters.DEFAULT.memoryKiB());
                 return new Envelope.UnlockSlot(s.id(), s.kind(), params, s.wrapped());
             }));
-            join();
+            join(null, mac.liveStateForTest().epoch(), master());
             assertEquals(1, kdf.fast.calls());
             app.openNew("start");
             leaveOnly("00000000.hlsync");
@@ -450,7 +453,7 @@ class SyncJoinTest {
             plant(real, Envelope.encode(mac.snapshotKeyForTest(), h.dev(), h.seq(), flipped(h.ident(), 0), h.unlock(), payload));
             refused(Problem.DAMAGED_SNAPSHOT, SyncJoinTest.this::join);
             plant("ffffffff.hlsync", content); // the next one with the same slot is good
-            join();
+            join(null, mac.liveStateForTest().epoch(), master());
         }
 
         @Test
@@ -541,7 +544,47 @@ class SyncJoinTest {
                 JoinChoiceException e = assertThrows(JoinChoiceException.class, () -> join(file, null, master()));
                 assertTrue(e.choices().getFirst().removed());
                 assertEquals(file, e.choices().getFirst().file());
+                plant(real, flipped(read(real), 5000)); // what it says of the pc cannot be read any more
+                assertEquals(List.of(real), assertThrows(JoinChoiceException.class, SyncJoinTest.this::join).unread());
             }
+        }
+
+        /** The answer after the user chose it all the same. */
+        @Test
+        void theUserLearnsThatTheComputerWasRemoved() throws Exception {
+            assertFalse(join().removed());
+            app.openNew("start");
+            app.delete("family");
+            try (SqliteVault pc = devices.join("pc", "mac")) {
+                devices.cycle(pc);
+                pc.rewriteStateForTest(VaultState.parse(LocalMerge.withDevice(pc.stateForTest().json(), device(mac),
+                        (JsonValue.Obj) JsonValue.parse("{\"removed\":\"2026-12-30T00:00:00Z\"}".getBytes(), 4)).canonical()));
+                devices.publish(pc);
+            }
+            assertTrue(join(real, mac.liveStateForTest().epoch(), master()).removed());
+        }
+
+        /** The new passphrase is right, but the file that knows it is cut. */
+        @Test
+        void aPassphraseWhoseFileIsCut() throws Exception {
+            mac.setMaster(reEntry(), secret("the new one"), null);
+            devices.publish(mac);
+            byte[] later = read(real);
+            plant("00000000.hlsync", content);
+            plant(real, Arrays.copyOf(later, 60));
+            refused(Problem.NOT_ALL_TRIED, () -> join(null, null, secret("the new one")));
+        }
+
+        /** Someone who knows the passphrase wrapped another key under the same slot. */
+        @Test
+        void theRealWrapIsTriedAfterAnotherThatOpens() throws Exception {
+            SlotParams.Master params = SqliteVault.masterOf(Envelope.parse(content).unlock().slots().getFirst());
+            try (Secret kek = kdf.fast.deriveKey(master(), params.kekSalt(), params.kdf()); Secret key = SlotKeys.master(kek, null)) {
+                plant("00000000.hlsync", withSlot(content, s -> new Envelope.UnlockSlot(s.id(), s.kind(), s.params(),
+                        RecordCipher.seal(key, Slot.aad(SlotKind.MASTER, s.id(), s.params()), new byte[64], SyncedDevices.RANDOM))));
+            }
+            join(null, mac.liveStateForTest().epoch(), master());
+            assertEquals(2, joined().entries().size());
         }
 
         /** A computer that left marked itself in its last snapshot, which is good. */
@@ -560,7 +603,8 @@ class SyncJoinTest {
             byte[] payload = Arrays.copyOfRange(content, content.length - (int) h.payloadLength(), content.length);
             ByteBuffer.wrap(payload).putInt(60, VaultRepository.SCHEMA_VERSION + 1);
             plant("00000000.hlsync", Envelope.encode(mac.snapshotKeyForTest(), h.dev(), h.seq(), h.ident(), h.unlock(), payload));
-            join();
+            assertEquals(List.of("00000000.hlsync"), assertThrows(JoinChoiceException.class, SyncJoinTest.this::join).unread());
+            join(null, mac.liveStateForTest().epoch(), master());
             app.openNew("start");
             app.delete("family");
             leaveOnly("00000000.hlsync");

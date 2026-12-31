@@ -142,8 +142,9 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     /**
      * @param device      the name of the computer whose snapshot the vault started from; null if it has none
      * @param publishedAt when that was made: what is newer comes with the other files of the folder, if they are there
+     * @param removed     whether another file says that this computer was removed from sync ({@link JoinChoiceException.Choice#removed})
      */
-    public record Joined(String device, String publishedAt) {
+    public record Joined(String device, String publishedAt, boolean removed) {
     }
 
     /**
@@ -203,6 +204,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         boolean placed = false;
         boolean[] switched = {false};
         try {
+            directory.requireNoJournalLeft(name); // before anything slow
             Path temporary = SqliteVault.pullFolder(config); // also makes the local folder that is checked next
             Path syncFolder = SyncFolderCheck.requireSyncFolder(chosen.getParent(), directory.path(), config.getParent());
             try (SqliteVault.Verified verified = SyncJoin.find(syncFolder.resolve(exchangeName), file, epoch, master,
@@ -218,7 +220,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
                 next.openJoined(verified, syncFolder, exchangeName, label);
                 steps.beforeSwitch();
                 switchToJoined(next, name, before, switched);
-                return new Joined(verified.label(), verified.publishedAt());
+                return new Joined(verified.label(), verified.publishedAt(), verified.isFromRemoved());
             }
         } catch (IOException e) {
             throw new VaultStorageException("Cannot read the new vault: " + e.getMessage(), e);

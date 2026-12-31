@@ -390,16 +390,25 @@ public final class VaultDirectory {
     }
 
     /**
-     * The second half of {@link #restore}, for a readable source, while the caller holds the lock of the new name.
+     * For the name of a new vault, whose lock the caller holds.
      *
-     * @throws VaultExistsException if a vault with this name appeared meanwhile; it is not touched
+     * @throws VaultStorageException if an earlier vault of this name left an unfinished transaction
      */
-    Path putInPlace(Path from, String name, Runnable beforeCommit) {
+    void requireNoJournalLeft(String name) {
         Path journal = fileOf(name).resolveSibling(name + SUFFIX + "-journal");
         if (isHotJournal(journal)) { // SQLite would play it into the new vault
             throw new VaultStorageException("An earlier vault of this name left an unfinished transaction (" + journal
                     + "). Move that file away, or choose another name.");
         }
+    }
+
+    /**
+     * The second half of {@link #restore}, for a readable source, while the caller holds the lock of the new name.
+     *
+     * @throws VaultExistsException if a vault with this name appeared meanwhile; it is not touched
+     */
+    Path putInPlace(Path from, String name, Runnable beforeCommit) {
+        requireNoJournalLeft(name);
         Path temporary = directory.resolve("." + name + "-restore-" + java.util.UUID.randomUUID() + ".tmp");
         try {
             new VaultRepository(from).backupTo(temporary);
