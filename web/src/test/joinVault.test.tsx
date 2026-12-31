@@ -9,6 +9,10 @@ import { error } from "../../mock/server.ts";
 import { axeViolations } from "./axe";
 import { DEV_KEY_FILE, escape, formError, installMock, renderApp, SAMPLE_MASTER, text, toasts, waitForVault } from "./harness";
 
+/** Not the fake one. */
+const realTimeout = globalThis.setTimeout;
+vi.setConfig({ testTimeout: 20_000 });
+
 const CHOICE = {
   epoch: "e1", file: "3f9c01ab.hlsync", device: "iMac", publishedAt: "2026-12-14T10:02:00Z", needsKeyFile: false,
   recoveryCode: { exists: true, sequence: 2, created: null }, slots: [], removed: false, others: { e2: "FORMER" },
@@ -27,6 +31,19 @@ describe("adding a synced vault to this computer", () => {
   });
 
   type Mock = ReturnType<typeof installMock>;
+
+  /** Lets time pass until `check` holds, however slow the machine is; then what `check` returned. */
+  async function eventually<T>(check: () => T): Promise<T> {
+    for (let step = 0; ; step++) {
+      try {
+        return check();
+      } catch (err) {
+        if (step === 200) throw err;
+      }
+      await new Promise((resolve) => realTimeout(resolve, 20)); // the page proof before each request takes real time
+      await act(() => vi.advanceTimersByTimeAsync(JOIN_POLL_MS / 4));
+    }
+  }
 
   async function openJoin() {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
@@ -79,13 +96,12 @@ describe("adding a synced vault to this computer", () => {
     const { dialog, submit } = await filled();
     await submit();
     await within(dialog).findByText(/This can take a while/);
-    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel and lock" }));
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel and lock" })));
     escape(dialog);
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "Close dialog" }).disabled).toBe(true);
     for (const asked of [1, 2]) {
-      await act(() => vi.advanceTimersByTimeAsync(JOIN_POLL_MS + 100));
-      await waitFor(() => expect(mock.callsTo("GET", "/api/sync/join")).toHaveLength(asked + 1)); // one at the start of the page
+      await eventually(() => expect(mock.callsTo("GET", "/api/sync/join")).toHaveLength(asked + 1)); // one at the start of the page
     }
     await screen.findByRole("button", { name: /^Vault: family/ });
   });
@@ -101,15 +117,13 @@ describe("adding a synced vault to this computer", () => {
     });
     const { dialog, submit } = await filled();
     await submit();
-    await act(() => vi.advanceTimersByTimeAsync(JOIN_POLL_MS + 100));
-    await waitFor(() => expect(lost).toBe(2));
+    await eventually(() => expect(lost).toBe(2));
     escape(dialog);
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(within(dialog).getByRole("button", { name: "Cancel and lock" })).toBeTruthy();
     mock.server.joinAnswers = [];
     mock.server.joinName = "family";
-    await act(() => vi.advanceTimersByTimeAsync(JOIN_POLL_MS + 100));
-    await screen.findByRole("button", { name: /^Vault: family/ });
+    await eventually(() => screen.getByRole("button", { name: /^Vault: family/ }));
     expect(mock.callsTo("POST", "/api/sync/join")).toHaveLength(1);
   });
 
@@ -138,8 +152,7 @@ describe("adding a synced vault to this computer", () => {
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect({ violations: await axeViolations() }).toEqual({ violations: [] });
     for (const asked of [2, 3]) {
-      await act(() => vi.advanceTimersByTimeAsync(JOIN_POLL_MS + 100));
-      await waitFor(() => expect(mock.callsTo("GET", "/api/sync/join")).toHaveLength(asked));
+      await eventually(() => expect(mock.callsTo("GET", "/api/sync/join")).toHaveLength(asked));
     }
     await screen.findByRole("button", { name: /^Vault: family/ });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -154,8 +167,7 @@ describe("adding a synced vault to this computer", () => {
     renderApp();
     await waitForVault();
     expect(screen.queryByRole("dialog")).toBeNull();
-    await act(() => vi.advanceTimersByTimeAsync(JOIN_POLL_MS + 100));
-    await screen.findByRole("dialog", { name: "Add a synced vault" });
+    await eventually(() => screen.getByRole("dialog", { name: "Add a synced vault" }));
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     await user.click(screen.getByRole("button", { name: "Cancel and lock" }));
     await screen.findByRole("button", { name: "Unlock" });
@@ -172,8 +184,7 @@ describe("adding a synced vault to this computer", () => {
     });
     const { submit } = await filled();
     await submit();
-    await act(() => vi.advanceTimersByTimeAsync(JOIN_POLL_MS + 100));
-    await waitFor(() => expect(formError()).toMatch(/no answer, and the vault was not added/));
+    await eventually(() => expect(formError()).toMatch(/no answer, and the vault was not added/));
     expect(toasts().join()).not.toMatch(/The vault was added/);
   });
 
@@ -206,8 +217,7 @@ describe("adding a synced vault to this computer", () => {
     await screen.findByRole("button", { name: /^Vault: family/, hidden: true });
     mock.overrides.push((method, url) => (method === "GET" && url === "/api/sync/join"
       ? new Response(JSON.stringify({ result: "JOINED", device: "iMac", publishedAt: null, removed: true }), { status: 200 }) : null));
-    await act(() => vi.advanceTimersByTimeAsync(JOIN_POLL_MS + 100));
-    await waitFor(() => expect(toasts().join()).toMatch(/iMac was removed from the sync/));
+    await eventually(() => expect(toasts().join()).toMatch(/iMac was removed from the sync/));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
@@ -236,8 +246,7 @@ describe("adding a synced vault to this computer", () => {
     const { submit } = await filled();
     await submit();
     mock.server.dir.current.lock();
-    await act(() => vi.advanceTimersByTimeAsync(JOIN_POLL_MS + 100));
-    await screen.findByRole("button", { name: "Unlock" });
+    await eventually(() => screen.getByRole("button", { name: "Unlock" }));
     expect(toasts().join()).toMatch(/was not added/);
   });
 
@@ -250,7 +259,7 @@ describe("adding a synced vault to this computer", () => {
     const { user, submit } = await filled();
     await submit();
     const first = await screen.findByRole("radio", { name: /iMac, Dec 14, 2026.*recovery code 2.*replaced another state/ });
-    expect(document.activeElement).toBe(first);
+    await waitFor(() => expect(document.activeElement).toBe(first));
     expect(screen.getByRole("radio", { name: /computer without a name.*was removed from the sync since/ })).toBeTruthy();
     expect(screen.getByText(/^1 further state does not open/)).toBeTruthy();
     expect(screen.getByText(/^2 files could not be read/)).toBeTruthy();

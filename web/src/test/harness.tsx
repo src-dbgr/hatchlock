@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import { parseSecretFrame } from "../lib/secretFrame";
 import { MockServer, type MockOptions } from "../../mock/server.ts";
 import { App } from "../App";
@@ -87,6 +87,11 @@ export function renderApp(token = "test-token") {
 /** Waits until the vault list is shown. */
 export async function waitForVault() {
   return screen.findByRole("heading", { name: /Passwords/ }, { timeout: 3000 });
+}
+
+/** Waits for the last request that the page makes by itself at its start (whether a join runs), before a test counts requests. */
+export async function startedUp(mock: ReturnType<typeof installMock>): Promise<void> {
+  await waitFor(() => expect(mock.callsTo("GET", "/api/sync/join")).toHaveLength(1));
 }
 
 export const text = (b: Uint8Array): string => new TextDecoder().decode(b);
