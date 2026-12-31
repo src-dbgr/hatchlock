@@ -5453,9 +5453,17 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 && !setup.publishes().getLast().ident().equals(java.util.HexFormat.of().formatHex(sha256(manifestRecord)));
     }
 
-    /** The key of this vault's snapshots (sync-1, 14.1); the caller's to wipe. */
-    synchronized byte[] snapshotKey() {
-        requireUnlocked();
+    /**
+     * The key of this vault's snapshots (sync-1, 14.1); the caller's to wipe, before it waits for the folder.
+     *
+     * @param token {@link #syncToken} when the cycle began: one whose file came only after a lock gets no key
+     * @param epoch the key epoch of the file: the key of another one would make a good file look damaged
+     */
+    synchronized byte[] snapshotKey(long token, String epoch) {
+        requireSyncToken(token);
+        if (!liveState().epoch().equals(epoch)) {
+            throw new RefusedException(Code.VAULT_STATE, "The vault was re-keyed meanwhile", Map.of("state", state().name()));
+        }
         return SyncHashes.snapshotKey(recordKey.bytes());
     }
 
@@ -5710,6 +5718,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireWritable();
         requireNotRemoved(requireSyncing());
         return mergeAll(pulled);
+    }
+
+    /** {@link #mergeSnapshots} for a cycle: one that a lock or another set-up overtook merges nothing. */
+    synchronized SnapshotsOutcome mergeSnapshots(long token, List<ExchangeFolder.Pulled> pulled) {
+        requireSyncToken(token);
+        return mergeSnapshots(pulled);
     }
 
     /** {@link #mergeSnapshots} for the cycle that ends the sync here ({@link #syncViewToLeave}). */

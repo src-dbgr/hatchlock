@@ -100,7 +100,7 @@ class SnapshotTest {
         try (ExchangeFolder folder = ExchangeFolder.open(exchange)) {
             folder.publish(snapshot.device(), snapshot.file());
             Path local = Files.createDirectories(dir.resolve("other device"));
-            return folder.read(snapshot.device() + ".hlsync", snapshot.epoch(), vault.snapshotKeyForTest(), local, h -> false);
+            return folder.read(snapshot.device() + ".hlsync", snapshot.epoch(), vault::snapshotKeyForTest, local, h -> false);
         }
     }
 
