@@ -75,6 +75,8 @@ class SyncScheduleTest {
         private volatile boolean unpublished;
         private volatile Supplier<Report> leave = () -> report(null, true, false);
         private volatile int leaves;
+        private volatile long token = 1;
+        private volatile long leftToken;
         private volatile Runnable onToken = () -> {
         };
         private volatile Runnable onForget = () -> {
@@ -107,12 +109,13 @@ class SyncScheduleTest {
                 @Override
                 public long token() {
                     onToken.run();
-                    return 1;
+                    return token;
                 }
 
                 @Override
-                public Report leave(long token) {
+                public Report leave(long of) {
                     leaves++;
+                    leftToken = of;
                     return leave.get();
                 }
 
@@ -209,6 +212,27 @@ class SyncScheduleTest {
             user.join(20_000);
             assertEquals(SyncSchedule.Leave.LEFT, answer.get());
             assertEquals(1, leaves);
+        }
+
+        /** A leave hangs, the vault is set up through another folder, and the user asks again. */
+        @Test
+        void theAnswerForAnEarlierSetUpIsNotTakenForALaterOne() throws Exception {
+            started();
+            CountDownLatch slow = new CountDownLatch(1);
+            leave = () -> {
+                hold(slow);
+                return report(null, true, false);
+            };
+            assertEquals(SyncSchedule.Leave.RUNNING, schedule.leave(Duration.ofMillis(50)));
+            token = 2;
+            AtomicReference<SyncSchedule.Leave> answer = new AtomicReference<>();
+            Thread user = Thread.ofPlatform().start(() -> answer.set(schedule.leave(Duration.ofSeconds(20))));
+            until("asked again", () -> user.getState() == Thread.State.TIMED_WAITING);
+            slow.countDown();
+            user.join(20_000);
+            assertEquals(SyncSchedule.Leave.LEFT, answer.get());
+            assertEquals(2, leaves);
+            assertEquals(2, leftToken);
         }
 
         @Test

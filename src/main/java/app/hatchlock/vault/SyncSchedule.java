@@ -296,6 +296,9 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
                 return Leave.LEFT; // it never told anything: it names no devices
             }
             long mine = session;
+            if (wish != null && wish.token != token) {
+                answer(Leave.FAILED); // its set-up is gone
+            }
             Wish asked = wish == null ? new Wish(token, now()) : wish;
             wish = asked;
             wake();
@@ -425,7 +428,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     /** Waits for the next thing to do and does it; false at the end. */
     private boolean step() {
         boolean ask;
-        Long leave = null;
+        Wish leave = null;
         long mine;
         long taken;
         synchronized (this) {
@@ -453,7 +456,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
                     answer(mode == SqliteVault.SyncMode.OFF ? Leave.LEFT : Leave.FAILED);
                     return true;
                 }
-                leave = wish.token;
+                leave = wish;
             }
             running = true;
             mine = session;
@@ -515,18 +518,18 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         }
     }
 
-    /** @param token of the set-up that this cycle ends; null for an ordinary cycle */
-    private void cycle(long mine, long taken, Long token) {
+    /** @param leave the wish that this cycle is to fulfil; null for an ordinary cycle */
+    private void cycle(long mine, long taken, Wish leave) {
         Report report = null;
         Problem failed = null;
         String why = null;
         boolean stopped = false;
         boolean allOut = false;
         try {
-            report = token == null ? work.cycle() : work.leave(token);
+            report = leave == null ? work.cycle() : work.leave(leave.token);
             failed = report.problem();
             why = report.detail();
-            allOut = token == null && report.published() || token == null && failed == null && !report.more() && !work.unpublished();
+            allOut = leave == null && (report.published() || failed == null && !report.more() && !work.unpublished());
         } catch (RefusedException e) {
             stopped = true; // the vault is locked, or is about to be
         } catch (VaultReadOnlyException e) {
@@ -542,11 +545,13 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             if (report != null && report.published()) {
                 publishedAt = endedAt;
             }
-            if (mine == session && token != null && !stopped && failed == null) {
+            if (mine == session && leave != null && leave != wish) {
+                askMode = true; // about a set-up that is gone
+            } else if (mine == session && leave != null && !stopped && failed == null) {
                 hasLeft();
             } else if (mine == session) {
                 record(report, failed, why, stopped);
-                if (token != null) {
+                if (leave != null) {
                     leaveEnded(stopped);
                 }
                 if (allOut) {
@@ -560,9 +565,6 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
 
     /** An announced lock ended it, and maybe no lock follows; any other failure is the user's to look at. */
     private void leaveEnded(boolean stopped) {
-        if (wish == null) {
-            return;
-        }
         if (stopped && ++wish.attempts < LEAVE_ATTEMPTS) {
             wish.at = endedAt + times.retry.toNanos();
             return;

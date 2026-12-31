@@ -467,6 +467,10 @@ final class SyncCycle {
     /** Verdicts count for one id of this device and one key epoch, and for a vault file that nobody can have replaced. */
     private void about(SyncView view) {
         if (view.unlocked() != unlocked || !view.device().equals(device) || !view.epoch().equals(epoch)) {
+            if (!view.device().equals(device)) { // maybe through another folder
+                pulling.reset();
+                ownUnreadSince = null;
+            }
             unlocked = view.unlocked();
             device = view.device();
             epoch = view.epoch();
