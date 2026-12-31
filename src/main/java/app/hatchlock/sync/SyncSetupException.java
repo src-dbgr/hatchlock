@@ -11,6 +11,10 @@ public final class SyncSetupException extends RuntimeException {
         LABEL,
         /** The sync folder is missing, no folder, or cannot be read. */
         FOLDER,
+        /** The folder does not answer: a share that is gone, for example. An empty exchange folder may appear in it later. */
+        NO_ANSWER,
+        /** Several folders are still being looked at: try again, or start the app again if that lasts. */
+        BUSY,
         /** The vault or this computer's local sync files lie in the folder that is to be synced. */
         VAULT_IN_FOLDER,
         /** The exchange folder cannot be made or used: a link or a file has its name. */

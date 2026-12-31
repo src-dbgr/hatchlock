@@ -2692,7 +2692,8 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   app calls the set-up yet. Renaming a vault takes these files along; an error there costs the id or the index.
   An instance without a lock (a vault in `backups/`, a read-only folder)
   has no device id and writes as a version without sync.
-* **Set-up and device registry** (not used yet). `SqliteVault.setUpSync` refuses a folder that holds the vault or the
+* **Set-up and device registry** (not used yet). `SwitchableVault.setUpSync` looks at the folder on a thread of its own, outside
+  every monitor and for at most 10 s, then writes the set-up if the vault was neither locked nor switched meanwhile. `SqliteVault.setUpSync` refuses a folder that holds the vault or the
   local `sync/` files (`SyncFolderCheck`) and an exchange folder that another vault uses, writes the local
   configuration under a new id, then the state key `sync` with this device in one transaction.
   `registerDevice` adds this device after it took a new id and marks an old id as removed, but only once its

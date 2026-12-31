@@ -1227,7 +1227,8 @@ former epoch and ignored (7.2).
 
 Settings → Sync → *Sync this vault through a folder*: choose the sync folder and the exchange
 name; the checks of 3.1; a label for this device. The vault gets `sync.vault`, `sync.epoch`, the
-registry with this device; the first cycle, which follows at once, materialises every entry (5.2) and publishes the
+registry with this device. The checks of the folder may hang with it, so the app runs them without holding the vault and gives up
+after 10 s (`SwitchableVault.setUpSync`): a lock never waits for them, and ends the set-up. The first cycle, which follows at once, materialises every entry (5.2) and publishes the
 first snapshot. A vault that already has the key `sync` (a manual merge made it, 15) keeps it and gets the registry
 only. An exchange folder that may hold snapshots is refused ("join instead", 8.2) unless the vault's registry names
 devices already: a sync id alone does not say that the files are this vault's, since a manual merge draws another one on

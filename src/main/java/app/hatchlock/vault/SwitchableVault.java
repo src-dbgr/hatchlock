@@ -139,6 +139,91 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         switchTo(name);
     }
 
+    // ------------------------------------------------------------------ setting up the sync (concept folder-sync 8.1)
+
+    private static final java.time.Duration FOLDER_ANSWERS = java.time.Duration.ofSeconds(10);
+    /** Threads that wait for a folder: each may wait for ever. */
+    static final int MAX_CHECKS = 3;
+    final java.util.concurrent.Semaphore checks = new java.util.concurrent.Semaphore(MAX_CHECKS);
+
+    /**
+     * Syncs the open vault through a folder from now on ({@link SqliteVault#setUpSync}); the first cycle follows by itself.
+     * The folder may hang, so nothing is held meanwhile: a lock gets through and ends the set-up. The caller must not hold
+     * this object's monitor.
+     *
+     * @throws SyncSetupException    if the folder, the label or the vault does not allow it, or the folder does not answer
+     * @throws RefusedException      {@link Code#VAULT_STATE} if the vault is locked, or was locked or switched meanwhile
+     * @throws VaultStorageException if it cannot be saved
+     */
+    public void setUpSync(Path syncFolder, String exchange, String label) {
+        setUpSync(syncFolder, exchange, label, SqliteVault.SetUp::checkFolder, FOLDER_ANSWERS);
+    }
+
+    /** Looks at the folder, and may take as long as it likes. */
+    interface FolderLook {
+        Path at(SqliteVault.SetUp setUp, Path syncFolder);
+    }
+
+    void setUpSync(Path syncFolder, String exchange, String label, FolderLook look, java.time.Duration longest) {
+        SqliteVault vault;
+        SqliteVault.SetUp setUp;
+        synchronized (this) {
+            vault = current;
+            setUp = vault.beginSetUp(exchange, label);
+        }
+        Path folder;
+        try {
+            folder = answerOf(() -> look.at(setUp, syncFolder), syncFolder, longest);
+        } catch (SyncSetupException e) {
+            vault.requireSyncToken(setUp.token()); // locked or renamed meanwhile: that is the reason to tell
+            throw e;
+        }
+        synchronized (this) {
+            if (closed || current != vault) {
+                throw new RefusedException(Code.VAULT_STATE, "Another vault was opened meanwhile",
+                        java.util.Map.of("state", State.LOCKED.name()));
+            }
+            vault.setUpSync(setUp, folder);
+        }
+    }
+
+    /** Asks on a thread of its own, which nobody waits for longer than that. */
+    private Path answerOf(java.util.concurrent.Callable<Path> question, Path syncFolder, java.time.Duration longest) {
+        if (!checks.tryAcquire()) {
+            throw new SyncSetupException(SyncSetupException.Problem.BUSY, "Several folders are still being looked at");
+        }
+        java.util.concurrent.FutureTask<Path> answer = new java.util.concurrent.FutureTask<>(() -> {
+            try {
+                return question.call();
+            } finally {
+                checks.release(); // before the caller hears of it, who may ask about the next folder at once
+            }
+        });
+        boolean started = false;
+        try {
+            Thread.ofPlatform().daemon().name("hatchlock-sync-folder").start(answer);
+            started = true;
+        } finally {
+            if (!started) {
+                checks.release();
+            }
+        }
+        try {
+            return answer.get(longest.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.ExecutionException e) {
+            switch (e.getCause()) {
+                case RuntimeException refused -> throw refused;
+                case Error error -> throw error;
+                default -> throw new IllegalStateException(e.getCause());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.TimeoutException e) {
+            // the thread stays until the folder answers, and nobody asks for what it finds
+        }
+        throw new SyncSetupException(SyncSetupException.Problem.NO_ANSWER, "The folder " + syncFolder + " does not answer");
+    }
+
     // ------------------------------------------------------------------ joining a synced vault (concept folder-sync 8.2)
 
     /** The name that a join is about to give, or null; written under this object's monitor. */

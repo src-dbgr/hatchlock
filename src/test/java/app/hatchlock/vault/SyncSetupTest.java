@@ -5,6 +5,7 @@ import app.hatchlock.crypto.Secret;
 import app.hatchlock.message.InvalidInputException;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.sync.LocalMerge;
+import app.hatchlock.message.RefusedException;
 import app.hatchlock.sync.SyncSetupException;
 import app.hatchlock.sync.SyncSetupException.Problem;
 import app.hatchlock.vault.JsonValue.Obj;
@@ -127,6 +128,55 @@ class SyncSetupTest {
             long generation = vault.generationForTest();
             vault.registerDevice(Set.of());
             assertEquals(generation, vault.generationForTest(), "nothing to write");
+        }
+    }
+
+    // ------------------------------------------------------------------ in parts, as the app does it
+
+    @Test
+    void aSetUpOfAnEarlierUnlockIsRefused() throws Exception {
+        try (SqliteVault vault = open(file)) {
+            SqliteVault.SetUp setUp = vault.beginSetUp("family", "Mac");
+            Path folder = setUp.checkFolder(cloud);
+            assertThrows(RefusedException.class, () -> {
+                vault.lockVault();
+                vault.unlockVault(master());
+                vault.setUpSync(setUp, folder);
+            });
+            assertNull(vault.identityForTest().record().folder());
+            assertTrue(vault.liveStateForTest().devices().isEmpty());
+        }
+    }
+
+    @Test
+    void whatWasEditedMeanwhileIsKept() throws Exception {
+        try (SqliteVault vault = open(file)) {
+            SqliteVault.SetUp setUp = vault.beginSetUp("family", "Mac");
+            Path folder = setUp.checkFolder(cloud);
+            edit(vault, "meanwhile");
+            boolean hint = !vault.cardNumberHint();
+            vault.setCardNumberHint(hint); // in the state record, as the registry
+            vault.setUpSync(setUp, folder);
+            assertEquals("meanwhile", vault.entries().getFirst().draft().notes());
+            assertEquals(hint, vault.cardNumberHint());
+            assertEquals(Set.of(device(vault)), Set.copyOf(devices(vault).keys()));
+        }
+    }
+
+    @Test
+    void aFullRegistryLeavesNoFolderBehind() throws Exception {
+        try (SqliteVault vault = open(file)) {
+            for (int i = 0; ; i++) {
+                assertTrue(i < 200, "never full");
+                String exchange = "x" + i;
+                try {
+                    vault.setUpSync(cloud, exchange, "Mac");
+                } catch (SyncSetupException e) {
+                    assertEquals(Problem.REGISTRY_FULL, e.problem());
+                    assertFalse(Files.exists(cloud.resolve(exchange)));
+                    return;
+                }
+            }
         }
     }
 

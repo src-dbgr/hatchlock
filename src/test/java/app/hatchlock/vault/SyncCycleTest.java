@@ -146,7 +146,7 @@ class SyncCycleTest {
         @Test
         void aLockedVaultIsLeftAlone() {
             mac.lockVault();
-            assertThrows(app.hatchlock.message.RefusedException.class, macs::run);
+            assertThrows(RefusedException.class, macs::run);
         }
 
         @Test
@@ -622,6 +622,23 @@ class SyncCycleTest {
         }
 
         @Test
+        void norIsOneThatIsAboutToBeMerged() throws Exception {
+            edit(pc, "b.example", "by pc");
+            ok(pcs.run());
+            macs.beforeMergeForTest(files -> {
+                mac.lockVault();
+                try {
+                    mac.unlockVault(SyncedDevices.master());
+                } catch (WrongMasterException e) {
+                    throw new AssertionError(e);
+                }
+            });
+            assertThrows(RefusedException.class, macs::run);
+            assertEquals("[one]", notes(mac, "b.example"));
+            assertEquals(List.of(), temporary(mac));
+        }
+
+        @Test
         void aVaultFileReplacedWhileLockedForgetsWhatWasMerged() throws Exception {
             mac.lockVault();
             byte[] old = Files.readAllBytes(devices.file("mac"));
@@ -799,7 +816,7 @@ class SyncCycleTest {
         void whatWasMadeGoesOutThoughTheOwnFileIsNotDownloaded() throws Exception {
             edit(mac, "a.example", "by mac");
             macs.beforePublishForTest(mac::lockVault);
-            assertThrows(app.hatchlock.message.RefusedException.class, macs::run);
+            assertThrows(RefusedException.class, macs::run);
             macs.beforePublishForTest(() -> {
             });
             mac.unlockVault(SyncedDevices.master());
@@ -851,7 +868,7 @@ class SyncCycleTest {
             byte[] before = Files.readAllBytes(own(mac));
             edit(mac, "a.example", "by mac");
             macs.beforePublishForTest(mac::lockVault);
-            assertThrows(app.hatchlock.message.RefusedException.class, macs::run);
+            assertThrows(RefusedException.class, macs::run);
             mac.unlockVault(SyncedDevices.master());
             assertArrayEquals(before, Files.readAllBytes(own(mac)));
             assertEquals(List.of(), temporary(mac));
@@ -866,7 +883,7 @@ class SyncCycleTest {
         void aCrashBetweenMakingAndPublishingLosesNothing() throws Exception {
             edit(mac, "a.example", "by mac");
             macs.beforePublishForTest(mac::lockVault);
-            assertThrows(app.hatchlock.message.RefusedException.class, macs::run);
+            assertThrows(RefusedException.class, macs::run);
             mac.close();
             mac = SyncedDevices.open(devices.file("mac"));
             assertTrue(ok(cycle(mac).run()).published(), "the folder holds an older one than was made last");
