@@ -20,38 +20,46 @@ Known on this machine only: 8 IPv6 tests of `InstanceFileTest` / `LocalhostServe
 | reorder | an order set elsewhere (a field added or removed meanwhile is refused already, as `400`/`404`) | the ids in their order differ from `was` |
 | add | nothing: it appends; a role that is taken is refused already | unchanged, no `was` |
 
+`was` is exactly `{ kind, label, role, value, secretId }`, picked in `client.ts` (no `hint`); for reorder the list of ids.
+"Already gone: 200" only after the checks of every write (unlocked, writable, entry editable); a missing entry stays 404.
 As in #185, a state that is already the requested one is no conflict (a repeated request). A newly typed secret is
-never compared with the stored one: with re-prompt, 200 or 409 would tell whether a guess is right. Such a repeat gets 409.
+never compared with the stored one: with re-prompt, 200 or 409 would tell whether a guess is right. Such a repeat (its first answer lost) gets 409; `docs/API.md` says so.
 
 **State of a secret:** `EntryDetails.fields[]` gets `secretId`, the id of the field's secret record (`null` for text
-and date). It exists already, is random, and a changed value always gets a new one (docs/vault-format-7.md 10), so it
-tells *that* a value changed, nothing about it. Not the entry's `rev`: it also counts unrelated changes, and a merge
+and date). It exists already, and a changed value always gets a new one (docs/vault-format-7.md 10). It is random, or in
+a conflict copy derived with a key from the copy's id and the old id, never from the value: it tells *that* a value
+changed, nothing about it. It is never added to a type of the browser bridge. Not the entry's `rev`: it also counts unrelated changes, and a merge
 takes over the winner's `rev` (folder-sync.md 5.3), so equal `rev` can mean other content. Not `hint`: derived.
 
 ## Assumptions
-- `DELETE` may carry an optional JSON body `{ "was": Field }` (not the query: it can hold a text value); no body works
-  as today. Refuted if the server or the mock drops such a body.
+- `DELETE` may carry an optional JSON body `{ "was": … }` (not the query: it can hold a text value). "No body" is decided
+  as `Http.mayHaveBody` does, chunked included; then as today. Refuted if a test through real HTTP loses the body.
 - No CLI change: `hatch` holds the vault lock while it asks, so nobody else writes. Refuted if it can run without it.
 
 ## Changes at a glance
 - Java: `EntryField` (+`secretId`), `VaultService` / `SqliteVault` / `SwitchableVault` (overloads of `updateField`,
-  `removeField`, `reorderFields` with the check, like `editEntry`), `ApiHandler` (`FieldDto`, `was` in the requests;
-  creating entries does not accept it). No new code, no change of the file format.
+  `removeField`, `reorderFields` with the check, like `editEntry`), `ApiHandler` (`FieldDto`; an own request type for
+  update, so that adding a field or an entry still refuses `was`). No new code, no change of the file format.
 - Web: `types.ts`, `client.ts` (`was` required, as in #185), `FieldsDialog.tsx`, `KindEntryForms.tsx`, `Vault.tsx`,
   `mock/vault.ts`, `mock/server.ts`. Texts: those of #185. Docs: `docs/API.md`.
-- FieldsDialog on 409: `SubmitProblem` as in the other forms: what was typed stays, Copy buttons (the hidden value as a
-  secret), the list is loaded again; remove and reorder show the same message.
-- Secret note checkbox: unmarking takes `was` from details fetched *before* it reads the text, never from the answer
-  to its own content edit (that could already hold a newer secret). Both failure states keep the text, as today.
+- FieldsDialog on 409: `SubmitProblem` as in the other forms: what was typed stays, Copy buttons (a hidden value, also one
+  that "Show and convert" put into a text field, as a secret), the list is loaded again. The open form keeps the `was` it
+  began with: a second click is refused again, only opening the entry again gives the new state.
+- Secret note checkbox (`KindEntryForms`): for a field this form wrote, `was` is the field as its own last
+  `addField` / `updateField` answered it: `added` holds the field, not only its id. Never from the answer to a content edit
+  or a later fetch, which can carry another tab's newer secret. Unmarking a note that was secret before takes `was` from
+  details fetched *before* it reads the text. Marking again refuses before its first write if the secret is another one.
 
 ## Slices
 | # | Slice (runs on its own) | Check command | expected |
 |---|---|---|---|
 | 1 | Server: update, incl. hidden, one-time code, change of kind, re-prompt, no `was`; API.md | `mvn -B -DskipFrontend -Dtest=FieldsApiTest,FieldsTest test` | exit 0 |
 | 2 | Server: remove and reorder; API.md | the same | exit 0 |
-| 3 | Page: FieldsDialog sends `was` and shows the refusal; mock | `cd web && npm run typecheck && npx vitest run src/test/details.test.tsx` | exit 0 |
-| 4 | Page: marking and unmarking a secret note | the same | exit 0 |
+| 3 | Page: signatures in `client.ts` with all callers, `FieldsDialog`, `KindEntryForms`, mock (`DELETE` reads its body) | `cd web && npm run typecheck && npx vitest run src/test/details.test.tsx` | exit 0 |
 
+Tests of slice 3, among others: (a) 409, the same button again: 409, the other value is still there; (b) tab A marks a note
+secret and fails when it empties the notes, tab B sets another secret, A saves again: B's secret stays; (c) the same, but A
+unmarks before it saves again.
 Each test is seen red first. At the end the targeted commands again; full `verify` is the CI's.
 
 ## Way back
@@ -63,5 +71,6 @@ none (`PLAN.md` is removed before merging if the repository does not keep it).
 ## Risks
 - A false refusal hinders the page's own next save: tests do several changes in one dialog, and a retry after half a save.
 - `secretId` or a typed secret reaches a log or an error: the 409 carries the title only; a test checks the answer.
+- `add` needs no `was`: it replaces nothing (the PR says so).
 - Not covered: the value of a field of a later kind (the API hides it), so its removal notices only label, kind, role
   and `secretId`.
