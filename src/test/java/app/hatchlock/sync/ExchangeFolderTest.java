@@ -41,6 +41,7 @@ import java.util.TreeSet;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static app.hatchlock.sync.SyncFixtures.A;
@@ -125,6 +126,8 @@ class ExchangeFolderTest {
         int failReadAt = -1;
         int opened;
         long bytesRead;
+        /** The folder does not answer any more. */
+        boolean hangs;
 
         Client(FolderAccess real) {
             this.real = real;
@@ -160,11 +163,13 @@ class ExchangeFolderTest {
 
         @Override
         public Stat stat(long file) throws IOException {
+            assertFalse(hangs, "waits for the folder");
             return real.stat(file);
         }
 
         @Override
         public int read(long file, byte[] buffer, int offset, int length) throws IOException {
+            assertFalse(hangs, "waits for the folder");
             if (failReadAt >= 0 && bytesRead >= failReadAt) {
                 throw new Failure(Cause.OTHER, "input/output error");
             }
@@ -259,7 +264,7 @@ class ExchangeFolderTest {
     }
 
     private Pulled read(String name) throws IOException {
-        return folder.read(name, EPOCH, KEY, local, header -> false);
+        return folder.read(name, EPOCH, KEY::clone, local, header -> false);
     }
 
     private void assertNothingLocal() throws IOException {
@@ -539,9 +544,69 @@ class ExchangeFolderTest {
     }
 
     @Test
+    void theKeyNeverWaitsForTheFolder() throws Exception {
+        byte[] good = snapshot(B, 7, payload("good", 200_000));
+        byte[] bad = good.clone();
+        bad[bad.length - 1] ^= 1;
+        for (byte[] file : List.of(good, bad)) {
+            plant(B + ".hlsync", file);
+            List<byte[]> given = new ArrayList<>();
+            client.hangs = false;
+            Pulled read = folder.read(B + ".hlsync", EPOCH, () -> {
+                client.hangs = true;
+                given.add(KEY.clone());
+                return given.getLast();
+            }, local, header -> false);
+            assertEquals(file == good ? Status.VERIFIED : Status.DAMAGED, read.status());
+            assertEquals(1, given.size());
+            assertArrayEquals(new byte[KEY.length], given.getFirst(), "wiped");
+        }
+    }
+
+    @Test
+    void aFileThatIsNotCopiedInFullNeedsNoKey() throws Exception {
+        Supplier<byte[]> none = () -> {
+            throw new AssertionError("asked for the key");
+        };
+        plant(B + ".hlsync", snapshot(B, 7, payload("good", 200_000)));
+        assertEquals(Status.KNOWN, folder.read(B + ".hlsync", EPOCH, none, local, header -> true).status());
+        assertEquals(Status.OTHER_EPOCH, folder.read(B + ".hlsync", "0".repeat(16), none, local, header -> false).status());
+        client.failReadAt = 100_000;
+        assertEquals(Status.UNREADABLE, folder.read(B + ".hlsync", EPOCH, none, local, header -> false).status());
+        assertNothingLocal();
+    }
+
+    @Test
+    void aCopyThatWasChangedHereIsNoDamageOfTheFile() throws Exception {
+        plant(B + ".hlsync", snapshot(B, 7, payload("good", 1000)));
+        List<byte[]> given = new ArrayList<>();
+        assertThrows(IOException.class, () -> folder.read(B + ".hlsync", EPOCH, () -> {
+            try (Stream<Path> files = Files.list(local)) {
+                Files.write(files.findFirst().orElseThrow(), new byte[1], StandardOpenOption.APPEND);
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+            given.add(KEY.clone());
+            return given.getLast();
+        }, local, header -> false));
+        assertArrayEquals(new byte[KEY.length], given.getFirst(), "wiped");
+        assertNothingLocal();
+    }
+
+    @Test
+    void withoutAKeyNoCopyStays() throws Exception {
+        plant(B + ".hlsync", snapshot(B, 7, payload("good", 1000)));
+        assertThrows(IllegalStateException.class, () -> folder.read(B + ".hlsync", EPOCH, () -> {
+            throw new IllegalStateException("locked");
+        }, local, header -> false));
+        assertNothingLocal();
+        assertEquals(Status.VERIFIED, read(B + ".hlsync").status());
+    }
+
+    @Test
     void aWrongKeyIsDamage() throws Exception {
         plant(B + ".hlsync", snapshot(B, 7, payload("good", 1000)));
-        Pulled read = folder.read(B + ".hlsync", EPOCH, bytes("other", 64), local, header -> false);
+        Pulled read = folder.read(B + ".hlsync", EPOCH, () -> bytes("other", 64), local, header -> false);
         assertEquals(Status.DAMAGED, read.status());
         assertEquals("tag", read.reason());
         assertEquals(HEX.formatHex(MessageDigest.getInstance("SHA-256")
@@ -616,7 +681,7 @@ class ExchangeFolderTest {
     void ofAKnownFileOnlyTheHeaderIsRead() throws Exception {
         byte[] file = snapshot(B, 7, payload("known", 100_000));
         plant(B + ".hlsync", file);
-        Pulled read = folder.read(B + ".hlsync", EPOCH, KEY, local, header -> header.seq() == 7);
+        Pulled read = folder.read(B + ".hlsync", EPOCH, KEY::clone, local, header -> header.seq() == 7);
         assertEquals(Status.KNOWN, read.status());
         assertEquals(headerLength(file), client.bytesRead);
         assertNothingLocal();
@@ -719,7 +784,7 @@ class ExchangeFolderTest {
                 run("mkfifo", name.toString());
             };
             try (ExchangeFolder folder = new ExchangeFolder(client, MAX_PAYLOAD, InstantSource.fixed(NOW))) {
-                return folder.read(B + ".hlsync", EPOCH, KEY, local, header -> false).status();
+                return folder.read(B + ".hlsync", EPOCH, KEY::clone, local, header -> false).status();
             }
         });
         Thread.ofPlatform().daemon().start(swapped);

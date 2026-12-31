@@ -19,7 +19,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -404,6 +403,7 @@ final class SyncCycle {
                 } catch (IOException | VaultStorageException e) { // a full disk above all
                     leaveOthers(folder, view, progress, pulled, e, now);
                 }
+                vault.requireSyncToken(token); // the folder may have taken long: nothing is merged into a later unlock
                 settleByHeader(pulled, progress, now);
                 Own own = own(view, progress.scan);
                 boolean held = isHeld(own, now);
@@ -537,94 +537,86 @@ final class SyncCycle {
             return;
         }
         Path local = null;
-        byte[] key = null;
         Set<Key> taken = new HashSet<>();
-        try {
-            for (ExchangeFolder.Entry file : byLocalErrors(scan.files())) {
-                Name name = names.computeIfAbsent(file.name(), n -> new Name());
-                boolean isOwn = file.name().equals(own);
-                boolean mayVerify = ownVerifiedAt == null || now.isBefore(ownVerifiedAt)
-                        || !now.isBefore(ownVerifiedAt.plus(OWN_VERIFIED));
-                boolean replaced = isOwn && (!file.equals(name.file) || ownUnverified && mayVerify && name.settled != null); // judged as it is now, or nothing is published
-                if (name.waits(file, now) && !replaced) {
-                    continue;
-                }
-                ownUnverified |= isOwn && !file.equals(name.file);
-                if (isOwn && !mayVerify && name.status == ExchangeFolder.Status.DAMAGED && file.equals(name.file)) {
-                    continue; // its header would not tell
-                }
-                if (!canonical.contains(file.name()) && othersOpened >= OTHERS_OPENED) {
-                    continue; // until the hour is over
-                }
-                if (wrongTagBytes >= maxWrongTagBytes && name.settled == null
-                        && (name.status != null || !canonical.contains(file.name()))) {
-                    continue; // until the hour is over; a registered device's file is read once all the same
-                }
-                if (progress.bytesRead > 0 && progress.bytesRead + Math.min(file.size(), LARGEST_FILE) > cycleBytes) {
-                    progress.more = true;
-                    continue;
-                }
-                if (oneAtATime && !pulled.isEmpty()) {
-                    progress.more = true;
-                    continue;
-                }
-                boolean inFull = isOwn && ownUnverified && mayVerify;
-                if (local == null) {
-                    local = vault.pullFolder();
-                    key = vault.snapshotKey();
-                }
-                Key[] header = {null};
-                Pulled one;
-                try {
-                    beforeRead.accept(file.name());
-                    one = folder.read(file.name(), view.epoch(), key, local, h -> {
-                        header[0] = Key.of(h);
-                        Backoff retry = waiting.get(header[0]);
-                        return verdicts.containsKey(header[0]) && !inFull || taken.contains(header[0])
-                                || retry != null && retry.waits(now);
-                    });
-                } catch (IOException e) { // too large for the disk, maybe: from now on the others come first
-                    name.localErrors++;
-                    throw e;
-                }
-                progress.bytesRead += one.bytesRead();
-                othersOpened += canonical.contains(file.name()) ? 0 : 1;
-                name.file = file;
-                name.readAt = now;
-                name.status = one.status();
-                name.settled = null;
-                name.claimed = null;
-                if (isOwn && (one.status() == ExchangeFolder.Status.VERIFIED || one.status() == ExchangeFolder.Status.DAMAGED)) {
-                    ownUnverified = one.status() != ExchangeFolder.Status.VERIFIED;
-                    ownVerifiedAt = now;
-                }
-                switch (one.status()) {
-                    case VERIFIED -> {
-                        pulled.add(one);
-                        taken.add(header[0]);
-                    }
-                    case KNOWN -> {
-                        if (verdicts.containsKey(header[0])) {
-                            name.settled = header[0];
-                            name.failures.reset();
-                            if (canonical.contains(file.name()) && isBehind(header[0])) { // put back by someone
-                                report(progress, one, header[0], header[0].device().equals(device)
-                                        ? Verdict.OWN_OLDER : Verdict.OLDER, null);
-                            }
-                        } // else the same snapshot under another name, or one that waits: looked at again next time
-                    }
-                    case GONE -> {
-                    }
-                    default -> {
-                        name.failures.failed(now);
-                        wrongTagBytes += one.bytesRead(); // whatever was wrong: it was read for nothing
-                        report(progress, one, null, one.status(), one.reason());
-                    }
-                }
+        for (ExchangeFolder.Entry file : byLocalErrors(scan.files())) {
+            Name name = names.computeIfAbsent(file.name(), n -> new Name());
+            boolean isOwn = file.name().equals(own);
+            boolean mayVerify = ownVerifiedAt == null || now.isBefore(ownVerifiedAt)
+                    || !now.isBefore(ownVerifiedAt.plus(OWN_VERIFIED));
+            boolean replaced = isOwn && (!file.equals(name.file) || ownUnverified && mayVerify && name.settled != null); // judged as it is now, or nothing is published
+            if (name.waits(file, now) && !replaced) {
+                continue;
             }
-        } finally {
-            if (key != null) {
-                Arrays.fill(key, (byte) 0);
+            ownUnverified |= isOwn && !file.equals(name.file);
+            if (isOwn && !mayVerify && name.status == ExchangeFolder.Status.DAMAGED && file.equals(name.file)) {
+                continue; // its header would not tell
+            }
+            if (!canonical.contains(file.name()) && othersOpened >= OTHERS_OPENED) {
+                continue; // until the hour is over
+            }
+            if (wrongTagBytes >= maxWrongTagBytes && name.settled == null
+                    && (name.status != null || !canonical.contains(file.name()))) {
+                continue; // until the hour is over; a registered device's file is read once all the same
+            }
+            if (progress.bytesRead > 0 && progress.bytesRead + Math.min(file.size(), LARGEST_FILE) > cycleBytes) {
+                progress.more = true;
+                continue;
+            }
+            if (oneAtATime && !pulled.isEmpty()) {
+                progress.more = true;
+                continue;
+            }
+            boolean inFull = isOwn && ownUnverified && mayVerify;
+            if (local == null) {
+                local = vault.pullFolder();
+            }
+            Key[] header = {null};
+            Pulled one;
+            try {
+                beforeRead.accept(file.name());
+                one = folder.read(file.name(), view.epoch(), () -> vault.snapshotKey(token, view.epoch()), local, h -> {
+                    header[0] = Key.of(h);
+                    Backoff retry = waiting.get(header[0]);
+                    return verdicts.containsKey(header[0]) && !inFull || taken.contains(header[0])
+                            || retry != null && retry.waits(now);
+                });
+            } catch (IOException e) { // too large for the disk, maybe: from now on the others come first
+                name.localErrors++;
+                throw e;
+            }
+            progress.bytesRead += one.bytesRead();
+            othersOpened += canonical.contains(file.name()) ? 0 : 1;
+            name.file = file;
+            name.readAt = now;
+            name.status = one.status();
+            name.settled = null;
+            name.claimed = null;
+            if (isOwn && (one.status() == ExchangeFolder.Status.VERIFIED || one.status() == ExchangeFolder.Status.DAMAGED)) {
+                ownUnverified = one.status() != ExchangeFolder.Status.VERIFIED;
+                ownVerifiedAt = now;
+            }
+            switch (one.status()) {
+                case VERIFIED -> {
+                    pulled.add(one);
+                    taken.add(header[0]);
+                }
+                case KNOWN -> {
+                    if (verdicts.containsKey(header[0])) {
+                        name.settled = header[0];
+                        name.failures.reset();
+                        if (canonical.contains(file.name()) && isBehind(header[0])) { // put back by someone
+                            report(progress, one, header[0], header[0].device().equals(device)
+                                    ? Verdict.OWN_OLDER : Verdict.OLDER, null);
+                        }
+                    } // else the same snapshot under another name, or one that waits: looked at again next time
+                }
+                case GONE -> {
+                }
+                default -> {
+                    name.failures.failed(now);
+                    wrongTagBytes += one.bytesRead(); // whatever was wrong: it was read for nothing
+                    report(progress, one, null, one.status(), one.reason());
+                }
             }
         }
         if (oneAtATime && scan.first() == ExchangeFolder.Presence.FILE && !scan.files().getFirst().equals(names.get(own).file)) {
@@ -709,7 +701,7 @@ final class SyncCycle {
 
     private SnapshotsOutcome merge(List<Pulled> pulled) throws Stop {
         try {
-            return leaving == null ? vault.mergeSnapshots(pulled) : vault.mergeToLeave(leaving, pulled);
+            return leaving == null ? vault.mergeSnapshots(token, pulled) : vault.mergeToLeave(leaving, pulled);
         } catch (SyncSetupException e) {
             throw new Stop(problemOf(e), e);
         } catch (HeapCheck.Refused e) {

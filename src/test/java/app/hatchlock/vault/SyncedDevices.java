@@ -84,7 +84,7 @@ final class SyncedDevices {
     Pulled pull(SqliteVault vault, String name) throws Exception {
         Path local = Files.createDirectories(dir.resolve("pulled").resolve(String.valueOf(pulls++)));
         try (ExchangeFolder folder = ExchangeFolder.open(exchange())) {
-            Pulled pulled = folder.read(name, vault.liveStateForTest().epoch(), vault.snapshotKeyForTest(), local, h -> false);
+            Pulled pulled = folder.read(name, vault.liveStateForTest().epoch(), vault::snapshotKeyForTest, local, h -> false);
             if (pulled.status() != ExchangeFolder.Status.VERIFIED) {
                 throw new AssertionError(name + ": " + pulled.status() + " " + pulled.reason());
             }

@@ -171,8 +171,8 @@ is refused; at most one master and at most 16 passkeys; slot ids distinct and st
 as unsigned bytes; each `params` decodes as F7 §4.2 for its kind with version 1.
 
 * **Authenticated before SQLite.** A device of the same epoch checks the tag over the whole file
-  with a streaming HMAC through one reused buffer, over the bytes as they are written into its
-  private copy, before it opens that copy with SQLite (3.6). A file from someone without `RK` is
+  with a streaming HMAC through one reused buffer, over its finished private copy, before it opens
+  that copy with SQLite (3.6). A file from someone without `RK` is
   noise to it; the SQLite parser, the schema check and the bounds of F7 §18.2 are a second line,
   no longer the first.
 * **Unlock without SQLite.** The `unlock` block carries what a device needs to reach `RK` of the
@@ -366,7 +366,9 @@ attributes. There is no file-system watch: on macOS Java polls for it as well, a
 * **A lock comes first.** It is announced before it waits for the vault, and a merge or snapshot in progress ends before
   its next file or commit; nothing is half written. No lock waits for the folder, except that the user's own *Lock* and
   *Quit* first let the edits made so far go out, for at most 2 s, and not at all if none waits or sync has a problem. The
-  idle lock and the lock on wake never wait. What did not get out goes out after the next unlock.
+  idle lock and the lock on wake never wait. What did not get out goes out after the next unlock. A cycle that waits for a
+  folder that hangs holds no key: once the vault is locked, it gets none any more. (A lock
+  while the tag of a local copy is computed is over before the key is wiped: at most 128 MiB of local reading.)
 * **Closing.** The lock of the vault file is released only when the cycle has ended. If it hangs in a dead folder,
   a switch to another vault goes on and the old one counts as in use until then; a rename is refused.
 
@@ -452,9 +454,9 @@ Every file in the exchange folder is **untrusted** until authenticated, whoever 
    this device's chain before the current one is a **former epoch**: ignored and reported, never
    read further (7.2); an unknown epoch goes to 7.2, which reads nothing but the header without
    the user, and nothing of the payload before the tag verified.
-3. Copy the file into `sync/tmp/` through one reused buffer, at most cap + 1 bytes, computing the
-   HMAC over the bytes as they are written into the copy (so the bytes verified are the bytes
-   later opened). Header and tag go into the HMAC and the comparison only: the copy holds the
+3. Copy the file into `sync/tmp/` through one reused buffer, at most cap + 1 bytes, then compute the
+   HMAC over the copy (so the bytes verified are the bytes later opened). The key is derived only then and wiped
+   after it, never while the folder is waited for: it may hang, and the vault be locked meanwhile (3.4). Header and tag go into the HMAC and the comparison only: the copy holds the
    payload alone, a file that SQLite can open. Check on the descriptor that size and modification time did not change during
    the copy; if they did, the file was being replaced: skip, try next cycle. **A wrong tag**:
    "damaged", skipped. Nothing of the payload has reached SQLite.

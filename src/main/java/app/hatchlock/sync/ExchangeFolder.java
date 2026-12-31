@@ -30,6 +30,7 @@ import java.util.TreeSet;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -369,16 +370,19 @@ public final class ExchangeFolder implements Closeable {
     }
 
     /**
-     * Takes one file into a private local copy and checks its tag on the way (3.6 steps 0 to 3).
+     * Takes one file into a private local copy and checks its tag there (3.6 steps 0 to 3).
      *
      * @param epoch           the epoch that {@code snapshotKey} belongs to, 16 hex digits
+     * @param snapshotKey     gives an array of its own, which is wiped here. Asked only once nothing of the file is read
+     *                        from the folder any more: the folder may hang, and a key must not wait for it. What it throws
+     *                        ends the call, and no copy stays
      * @param temporaryFolder an existing, private folder of this device; it receives the payload of a verified file,
      *                        and nothing stays there of any other
      * @param known           tells from the header whether to skip the rest. The header is <b>not</b> authenticated:
      *                        only fields of a file that verified earlier are a reason to skip
-     * @throws IOException if the local copy cannot be written; whatever is wrong with the file itself is a status
+     * @throws IOException if the local copy cannot be written or read; whatever is wrong with the file itself is a status
      */
-    public Pulled read(String name, String epoch, byte[] snapshotKey, Path temporaryFolder,
+    public Pulled read(String name, String epoch, Supplier<byte[]> snapshotKey, Path temporaryFolder,
                          Predicate<Envelope.Header> known) throws IOException {
         bytesRead = 0;
         try {
@@ -410,7 +414,7 @@ public final class ExchangeFolder implements Closeable {
         return read(name, "", null, null, header -> true);
     }
 
-    private Pulled read(String name, long file, String epoch, byte[] snapshotKey, Path temporaryFolder,
+    private Pulled read(String name, long file, String epoch, Supplier<byte[]> snapshotKey, Path temporaryFolder,
                           Predicate<Envelope.Header> known) throws IOException {
         Stat stat = access.stat(file); // of the open file: what the name stood for a moment ago does not count
         if (!stat.regular() || !stat.local()) {
@@ -451,30 +455,26 @@ public final class ExchangeFolder implements Closeable {
         return copy(name, file, stat, header, snapshotKey, temporaryFolder);
     }
 
-    /** Copies the payload and computes the tag over the bytes that go into the copy; the buffer holds the header. */
-    private Pulled copy(String name, long file, Stat stat, Envelope.Header header, byte[] snapshotKey,
+    /** Copies the payload, then computes the tag over the copy, whose bytes are those used later; the buffer holds the header. */
+    private Pulled copy(String name, long file, Stat stat, Envelope.Header header, Supplier<byte[]> snapshotKey,
                           Path temporaryFolder) throws IOException {
         Path copy = Files.createTempFile(temporaryFolder, "pull-", ".db"); // 600 where there are modes
         boolean verified = false;
-        try (Hmac hmac = Envelope.tagger(snapshotKey)) {
+        try {
             if (System.getProperty("os.name", "").startsWith("Windows")) {
                 WindowsSecurity.setPrivate(copy, false, List.of(WindowsSecurity.currentUser()));
             }
-            hmac.update(buffer, 0, header.headerLength());
-            MessageDigest whole = sha256();
-            whole.update(buffer, 0, header.headerLength());
+            byte[] headerBytes = Arrays.copyOf(buffer, header.headerLength());
             if (!fill(file, 0, Envelope.TAG)) {
                 return refused(name, Status.CHANGING, stat);
             }
             byte[] tag = Arrays.copyOf(buffer, Envelope.TAG);
-            whole.update(tag);
             try (FileChannel out = FileChannel.open(copy, StandardOpenOption.WRITE)) {
                 for (long left = header.payloadLength(); left > 0; ) {
                     int count = readOn(file, 0, (int) Math.min(left, buffer.length));
                     if (count <= 0) {
                         return refused(name, Status.CHANGING, stat);
                     }
-                    hmac.update(buffer, 0, count);
                     ByteBuffer bytes = ByteBuffer.wrap(buffer, 0, count);
                     while (bytes.hasRemaining()) {
                         out.write(bytes);
@@ -485,11 +485,14 @@ public final class ExchangeFolder implements Closeable {
             if (readOn(file, 0, 1) > 0 || changed(file, stat)) {
                 return refused(name, Status.CHANGING, stat);
             }
-            verified = MessageDigest.isEqual(tag, hmac.doFinal());
+            verified = MessageDigest.isEqual(tag, tagOf(headerBytes, copy, header.payloadLength(), snapshotKey));
             if (verified) {
                 return new Pulled(name, Status.VERIFIED, null, header, stat.stamp().size(), bytesRead, null, copy, stat.stamp());
             }
-            // the rest of the hash from the copy: only a wrong tag costs this second pass
+            // only a wrong tag costs this pass
+            MessageDigest whole = sha256();
+            whole.update(headerBytes);
+            whole.update(tag);
             try (InputStream in = Files.newInputStream(copy)) {
                 for (int count; (count = in.read(buffer)) > 0; ) {
                     whole.update(buffer, 0, count);
@@ -500,6 +503,26 @@ public final class ExchangeFolder implements Closeable {
         } finally {
             if (!verified) {
                 Files.deleteIfExists(copy);
+            }
+        }
+    }
+
+    /** The key exists only in here, where nothing but this computer's own disk is waited for. */
+    private byte[] tagOf(byte[] header, Path copy, long length, Supplier<byte[]> snapshotKey) throws IOException {
+        try (InputStream in = Files.newInputStream(copy)) {
+            byte[] key = snapshotKey.get();
+            try (Hmac hmac = Envelope.tagger(key)) {
+                hmac.update(header);
+                long read = 0;
+                for (int count; (count = in.read(buffer)) > 0; read += count) {
+                    hmac.update(buffer, 0, count);
+                }
+                if (read != length) { // this computer's fault, not the file's
+                    throw new IOException("The local copy " + copy + " was changed");
+                }
+                return hmac.doFinal();
+            } finally {
+                Arrays.fill(key, (byte) 0);
             }
         }
     }
