@@ -416,4 +416,70 @@ class SyncLeaveTest {
         assertTrue(ok(leave(macs, mac)).published());
         left(mac, id);
     }
+
+    /** The others have the first mark; it comes back from them after a repeat that did not end either. */
+    @Test
+    void aLeaveRepeatedTwiceIsNotTakenForARemovalElsewhere() throws Exception {
+        SqliteVault.SnapshotFile one = mac.makeLastSnapshot(mac.syncToken());
+        try (ExchangeFolder folder = ExchangeFolder.open(devices.exchange())) {
+            folder.publish(one.device(), one.file());
+        }
+        ok(pcs.run());
+        Thread.sleep(5);
+        Files.delete(mac.makeLastSnapshot(mac.syncToken()).file()); // the repeat ended in a crash too
+        assertTrue(mac.isLeaving());
+        edit(pc, "b.example", "by pc");
+        ok(pcs.run());
+        edit(mac, "a.example", "last");
+        ok(leave(macs, mac));
+        ok(pcs.run());
+        assertEquals("[last]", notes(pc, "a.example"));
+    }
+
+    /** An ordinary cycle hung in the old folder while the user left and chose another one. */
+    @Test
+    void aLateCyclePutsNothingIntoTheFolderThatWasLeft() throws Exception {
+        edit(pc, "b.example", "by pc");
+        ok(pcs.run());
+        edit(mac, "a.example", "private");
+        Path other = Files.createDirectory(dir.resolve("other cloud"));
+        boolean[] once = {false};
+        macs.beforeReadForTest(name -> {
+            if (!once[0]) {
+                once[0] = true;
+                mac.forgetSync(mac.syncToken());
+                mac.setUpSync(other, "family", "mac");
+            }
+        });
+        assertThrows(RefusedException.class, macs::run);
+        assertTrue(once[0]);
+        assertFalse(Files.exists(own(mac)), "new id's file in the folder that was left");
+    }
+
+    /** The registry holds 32 ids for ever. */
+    @Test
+    void failedRepeatsUseUpOneIdAtMost() throws Exception {
+        SqliteVault.SnapshotSteps none = new SqliteVault.SnapshotSteps() {
+        };
+        Files.delete(mac.makeLastSnapshot(mac.syncToken()).file());
+        edit(mac, "a.example", "x");
+        for (int i = 0; i < 5; i++) {
+            assertThrows(ExchangeFolder.TooLargeException.class, () -> mac.makeLastSnapshot(mac.syncToken(), 1, none));
+        }
+        assertEquals(3, mac.liveStateForTest().devices().size());
+    }
+
+    /** What a cycle of the set-up before ran into is no reason to wait. */
+    @Test
+    void aCycleThatTheLeaveOvertookDoesNotHoldTheNextSetUpBack() throws Exception {
+        edit(mac, "a.example", "x");
+        macs.beforePublishForTest(() -> mac.forgetSync(mac.syncToken()));
+        assertThrows(RefusedException.class, macs::run);
+        macs.beforePublishForTest(() -> {
+        });
+        mac.setUpSync(Files.createDirectory(dir.resolve("other cloud")), "family", "mac");
+        Report r = macs.run();
+        assertNull(r.problem(), r.detail());
+        assertTrue(r.published());
+    }
 }

@@ -339,8 +339,8 @@ public final class LocalMerge {
     public static Obj left(Obj state, String device, String now) {
         requireValid(state);
         SyncState s = SyncState.of(state);
-        if (isRemoved(s, device)) { // again, after a leave that did not end: the mark must fit the new publisher block
-            return withDevice(state, device, removedAt(now));
+        if (isRemoved(s, device)) { // again, after a leave that did not end
+            return state;
         }
         if (!s.devices().containsKey(device) && s.devices().size() >= SyncMerge.MAX_DEVICES) {
             throw new SyncSetupException(Problem.REGISTRY_FULL, "The vault already had " + SyncMerge.MAX_DEVICES

@@ -184,6 +184,8 @@ final class SyncCycle {
     private boolean unconfirmed;
     /** While the last cycle runs, the set-up that it ends ({@link SqliteVault#syncToken}). */
     private Long leaving;
+    /** The set-up that the running cycle is about: one that hung must publish nothing for a later one. */
+    private long token;
 
     private final Map<Object, Boolean> reported = bounded();
     private final Backoff cycles = new Backoff();
@@ -361,6 +363,7 @@ final class SyncCycle {
         } catch (HeapCheck.Refused e) {
             throw new Stop(Problem.NO_MEMORY, e);
         }
+        token = leaving != null ? leaving : vault.syncToken();
         SyncView view = view();
         ExchangeFolder folder;
         try {
@@ -373,6 +376,9 @@ final class SyncCycle {
         } catch (RefusedException | VaultReadOnlyException e) { // locked meanwhile
             throw e;
         } catch (RuntimeException | Error e) { // every attempt costs memory, also one that ran out of it
+            if (e instanceof RuntimeException) {
+                vault.requireSyncToken(token); // about a set-up that is gone: no reason for the next one to wait
+            }
             cycles.failed(now);
             lastProblem = Problem.UNEXPECTED;
             lastDetail = e.toString();
@@ -789,8 +795,9 @@ final class SyncCycle {
             try {
                 beforePublish.run();
                 if (!folder.publish(snapshot.device(), snapshot.file(), () -> vault.isCurrent(snapshot)
-                        && (leaving == null || vault.isSyncToken(leaving)))) {
-                    look(); // locked: says so
+                        && vault.isSyncToken(token))) {
+                    vault.requireSyncToken(token); // locked, or set up anew: says so
+                    look();
                     progress.more = true;
                     return progress.report(null, null);
                 }
@@ -806,6 +813,7 @@ final class SyncCycle {
         } catch (RefusedException | VaultReadOnlyException e) { // locked meanwhile
             throw e;
         } catch (IOException | IllegalStateException | VaultStorageException e) {
+            vault.requireSyncToken(token);
             return failed(progress, Problem.CANNOT_PUBLISH, e, now);
         }
         progress.published = true;

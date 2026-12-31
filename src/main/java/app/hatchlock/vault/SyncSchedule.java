@@ -117,11 +117,21 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private long firstEditAt;
     private long lastEditAt;
 
-    /** Set while the user wants to leave. */
-    private Long leaving;
-    private long leaveAt;
-    private int leaveAttempts;
-    private Leave left;
+    /** The user wants to leave; all who ask meanwhile get the same answer. */
+    private static final class Wish {
+        private final long token;
+        private long at;
+        private int attempts;
+        private Leave answer;
+
+        Wish(long token, long at) {
+            this.token = token;
+            this.at = at;
+        }
+    }
+
+    /** Null when there is none, or it was answered. */
+    private Wish wish;
 
     private Problem problem;
     private String detail;
@@ -216,7 +226,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         unlocked = false;
         mode = SqliteVault.SyncMode.OFF;
         askMode = false;
-        leaving = null;
+        wish = null;
         atOnce = false;
         earlyAt = NEVER;
         takenUp = edits;
@@ -273,19 +283,24 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
      * @throws RefusedException if the vault is locked
      */
     Leave leave(Duration longest) {
+        long before;
+        synchronized (this) {
+            before = session;
+        }
         long token = work.token();
         synchronized (this) {
+            if (session != before) {
+                return Leave.LOCKED;
+            }
             if (!unlocked) {
                 return Leave.LEFT; // it never told anything: it names no devices
             }
             long mine = session;
-            leaving = token;
-            leaveAt = now();
-            leaveAttempts = 0;
-            left = null;
+            Wish asked = wish == null ? new Wish(token, now()) : wish;
+            wish = asked;
             wake();
-            await(longest, () -> left != null || session != mine || closing);
-            return left != null ? left : session != mine || closing ? Leave.LOCKED : Leave.RUNNING;
+            await(longest, () -> asked.answer != null || session != mine || closing);
+            return asked.answer != null ? asked.answer : session != mine || closing ? Leave.LOCKED : Leave.RUNNING;
         }
     }
 
@@ -305,12 +320,21 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
 
     /** What a cycle still reports is about a set-up that is gone. */
     private void hasLeft() {
+        answer(Leave.LEFT);
         if (unlocked) {
             reset();
             unlocked = true;
             unsure = false;
+            askMode = true; // it may be set up anew by now
         }
-        left = Leave.LEFT;
+        notifyAll();
+    }
+
+    private void answer(Leave answer) {
+        if (wish != null) {
+            wish.answer = answer;
+            wish = null;
+        }
         notifyAll();
     }
 
@@ -408,8 +432,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             while (!closing && !isDue()) {
                 try {
                     long at = unlocked && suspended == 0 && mode == SqliteVault.SyncMode.ON ? next() : NEVER;
-                    if (leaving != null && unlocked && suspended == 0) {
-                        at = Math.min(at, leaveAt);
+                    if (wish != null && unlocked && suspended == 0) {
+                        at = Math.min(at, wish.at);
                     }
                     if (at == NEVER) {
                         wait();
@@ -424,14 +448,12 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
                 return false;
             }
             ask = askMode;
-            if (!ask && leaving != null && leaveAt <= now()) {
+            if (!ask && wish != null && wish.at <= now()) {
                 if (mode != SqliteVault.SyncMode.ON) {
-                    left = mode == SqliteVault.SyncMode.OFF ? Leave.LEFT : Leave.FAILED;
-                    leaving = null;
-                    notifyAll();
+                    answer(mode == SqliteVault.SyncMode.OFF ? Leave.LEFT : Leave.FAILED);
                     return true;
                 }
-                leave = leaving;
+                leave = wish.token;
             }
             running = true;
             mine = session;
@@ -462,7 +484,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
 
     private boolean isDue() {
         return unlocked && suspended == 0
-                && (askMode || leaving != null && leaveAt <= now() || mode == SqliteVault.SyncMode.ON && next() <= now());
+                && (askMode || wish != null && wish.at <= now() || mode == SqliteVault.SyncMode.ON && next() <= now());
     }
 
     /** When the next cycle is due. */
@@ -538,12 +560,18 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
 
     /** An announced lock ended it, and maybe no lock follows; any other failure is the user's to look at. */
     private void leaveEnded(boolean stopped) {
-        if (stopped && ++leaveAttempts < LEAVE_ATTEMPTS) {
-            leaveAt = endedAt + times.retry.toNanos();
-        } else {
-            leaving = null;
-            left = Leave.FAILED;
+        if (wish == null) {
+            return;
         }
+        if (stopped && ++wish.attempts < LEAVE_ATTEMPTS) {
+            wish.at = endedAt + times.retry.toNanos();
+            return;
+        }
+        if (stopped) {
+            problem = Problem.LEAVING;
+            detail = "The vault was about to be locked each time";
+        }
+        answer(Leave.FAILED);
     }
 
     private void record(Report report, Problem failed, String why, boolean stopped) {

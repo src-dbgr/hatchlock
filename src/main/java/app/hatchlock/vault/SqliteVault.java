@@ -5186,7 +5186,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return token == syncToken;
     }
 
-    private void requireSyncToken(long token) {
+    synchronized void requireSyncToken(long token) {
         requireUnlocked();
         if (!isSyncToken(token)) {
             throw new RefusedException(Code.VAULT_STATE, "The vault was locked or its sync set up anew meanwhile",
@@ -5236,7 +5236,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         FolderSetup setup = requireSyncing();
         requireNotRemovedElsewhere(setup);
         boolean again = isLeaving(setup);
-        if (LocalMerge.isRemoved(state.json(), deviceId) && isUnpublished()) {
+        // without a snapshot on record none can be out under this id: it stays, or every failure would use up another one
+        if (LocalMerge.isRemoved(state.json(), deviceId) && isUnpublished() && !setup.publishes().isEmpty()) {
             use(identity.renewed(heldVersions(entries.values(), tombstoneRecords), liveState(), random));
             requireSyncing();
         }
@@ -5471,7 +5472,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         LiveState before = liveState();
         giveWayToLock();
         long sequence = identity.nextSequence(before);
-        String now = Instant.now().toString();
+        // again under a marked id: with the same instant, since a merge keeps the earliest and the others may have it
+        String now = last && LocalMerge.isRemoved(state.json(), deviceId)
+                ? ((JsonValue.Str) LocalMerge.deviceRecord(state.json(), deviceId).get("removed")).value()
+                : Instant.now().toString();
         JsonValue.Obj next = LocalMerge.published(last ? LocalMerge.left(state.json(), deviceId, now) : state.json(),
                 before.epoch(), deviceId, sequence, now, last);
         VaultRepository.Records records = repository.records();

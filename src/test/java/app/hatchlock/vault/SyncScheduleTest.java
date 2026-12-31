@@ -73,6 +73,12 @@ class SyncScheduleTest {
         private volatile SyncMode mode = SyncMode.ON;
         private volatile Supplier<Report> cycle = () -> report(null, false, false);
         private volatile boolean unpublished;
+        private volatile Supplier<Report> leave = () -> report(null, true, false);
+        private volatile int leaves;
+        private volatile Runnable onToken = () -> {
+        };
+        private volatile Runnable onForget = () -> {
+        };
         private volatile int heap;
         private volatile int asked;
         private SyncSchedule schedule;
@@ -100,16 +106,19 @@ class SyncScheduleTest {
 
                 @Override
                 public long token() {
+                    onToken.run();
                     return 1;
                 }
 
                 @Override
                 public Report leave(long token) {
-                    return cycle.get();
+                    leaves++;
+                    return leave.get();
                 }
 
                 @Override
                 public void forget() {
+                    onForget.run();
                 }
             }, times, () -> heap, InstantSource.system());
         }
@@ -142,6 +151,77 @@ class SyncScheduleTest {
                 schedule.close(Duration.ofSeconds(5), () -> {
                 });
             }
+        }
+
+        private void started() throws Exception {
+            start(only(LONG, LONG, LONG, Duration.ZERO));
+            schedule.unlocked();
+            until("the first cycle", () -> schedule.status().complete() != null);
+        }
+
+        @Test
+        void aLockJustBeforeALeaveIsNoLeave() throws Exception {
+            started();
+            onToken = () -> schedule.locked();
+            assertEquals(SyncSchedule.Leave.LOCKED, schedule.leave(Duration.ofSeconds(5)));
+            assertEquals(0, leaves);
+        }
+
+        /** Its commit comes from the user's thread, before the schedule heard that the set-up before is gone. */
+        private void setUpAnew() {
+            mode = SyncMode.ON;
+            Thread user = Thread.ofPlatform().start(() -> schedule.committed());
+            try {
+                user.join();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Test
+        void aSetUpRightAfterALeaveSyncs() throws Exception {
+            started();
+            leave = () -> {
+                setUpAnew();
+                return report(null, true, false);
+            };
+            assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
+            until("a cycle of the new set-up", () -> count() == 2);
+            onForget = this::setUpAnew;
+            schedule.leaveAnyway();
+            until("and of the next", () -> count() == 3);
+        }
+
+        @Test
+        void allWhoAskGetTheSameAnswer() throws Exception {
+            started();
+            CountDownLatch slow = new CountDownLatch(1);
+            leave = () -> {
+                hold(slow);
+                mode = SyncMode.OFF;
+                return report(null, true, false);
+            };
+            assertEquals(SyncSchedule.Leave.RUNNING, schedule.leave(Duration.ofMillis(50)));
+            AtomicReference<SyncSchedule.Leave> answer = new AtomicReference<>();
+            Thread user = Thread.ofPlatform().start(() -> answer.set(schedule.leave(Duration.ofSeconds(20))));
+            until("asked again", () -> user.getState() == Thread.State.TIMED_WAITING);
+            slow.countDown();
+            user.join(20_000);
+            assertEquals(SyncSchedule.Leave.LEFT, answer.get());
+            assertEquals(1, leaves);
+        }
+
+        @Test
+        void aLeaveThatIsRefusedEachTimeFailsWithAReason() throws Exception {
+            start(new Times(LONG, LONG, LONG, LONG, Duration.ofMillis(20), Duration.ZERO, Duration.ZERO, Duration.ZERO));
+            schedule.unlocked();
+            until("the first cycle", () -> schedule.status().complete() != null);
+            leave = () -> {
+                throw new RefusedException(Code.VAULT_STATE, "about to be locked", Map.of());
+            };
+            assertEquals(SyncSchedule.Leave.FAILED, schedule.leave(Duration.ofSeconds(20)));
+            assertEquals(3, leaves);
+            assertEquals(Problem.LEAVING, schedule.status().problem());
         }
 
         @Test

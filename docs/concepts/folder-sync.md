@@ -1283,7 +1283,8 @@ service's history.
   ignore. A snapshot that failed before any marked one can be out takes the mark back, and the sync goes on.
 * **Without telling:** for a folder that is gone or hangs, a clone, or a removal elsewhere, the user can leave at once. Nothing is
   published or marked; the others keep a line for this device until someone removes it (7.4).
-* A leave belongs to one set-up and one unlock: one that hung in a dead folder ends nothing that came later.
+* A leave, like every cycle, belongs to one set-up and one unlock: one that hung in a dead folder ends nothing that came later,
+  and publishes nothing for it.
 
 ### 8.4 Vaults that are already in a cloud folder
 
