@@ -5981,6 +5981,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         private final Loaded rows;
         private Secret dataKey;
         private Secret key;
+        private boolean fromRemoved;
 
         private Verified(Arrived one, Metadata metadata, Secret dataKey, Secret key) {
             this.header = one.header();
@@ -6006,6 +6007,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
         String device() {
             return header.devHex();
+        }
+
+        /** Another file of the epoch marks the computer that made it as removed. */
+        void markRemoved() {
+            fromRemoved = true;
+        }
+
+        boolean isFromRemoved() {
+            return fromRemoved;
         }
 
         String syncId() {
@@ -6075,7 +6085,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * The devices that another computer's snapshot, whose tag is right, marks as removed. The mark that a device set on itself
      * when it left does not count: its last snapshot is good.
      *
-     * @return none if the file cannot be read that far: then it says nothing about others
+     * @return null if the file cannot be read that far (damaged, or of a newer version): then nobody knows
      */
     static Set<String> removedBy(ExchangeFolder.Pulled pulled, Secret dataKey) {
         try (Secret key = recordKeyOf(dataKey)) {
@@ -6086,7 +6096,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             removed.remove(pulled.header().devHex());
             return removed;
         } catch (LeftOut | VaultCorruptedException | IllegalArgumentException e) {
-            return Set.of();
+            return null;
         }
     }
 
