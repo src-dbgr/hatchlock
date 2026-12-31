@@ -1,3 +1,4 @@
+Approved: 2026-12-31 (reviewer)
 # Plan: Do not overwrite a field that was changed elsewhere meanwhile
 
 ## Task
