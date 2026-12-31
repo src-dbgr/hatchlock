@@ -2722,7 +2722,7 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   its own. `VaultService.announceLock` makes a merge or snapshot give way to a lock; `syncBeforeLock` (only *Lock* and *Quit*
   of the user, at most 2 s, outside every monitor) lets the last edits out. The file lock is released only after the
   cycle ended, if need be on the schedule's thread. `GET /api/state` says how far the sync is (`SyncOverview`, without
-  waiting for a cycle and without paths) and carries a number that is another one after every merge that changed entries or settings, so
+  paths; it never waits for the folder, but like every request for a merge or snapshot in progress) and carries a number that is another one after every merge that changed entries or settings, so
   an open tab loads its lists again. No vault can be set up to sync in the app yet, so no cycle runs.
 * **`ext.sync` on every edit.** Every write that changes an entry's content (a new `rev`) sets
   the entry's `ext.sync` (F7 §12.3): its version vector with one more edit of this device, its

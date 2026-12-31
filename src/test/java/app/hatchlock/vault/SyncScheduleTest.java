@@ -181,24 +181,22 @@ class SyncScheduleTest {
             }
         }
 
-        private Report merged(int updated, boolean changed) {
-            return new Report(null, null, List.of(), new SnapshotsOutcome(List.of(), changed, false, 0, updated, 0, List.of(),
-                    List.of(), null, List.of(), false, false), false, false, List.of(), false);
-        }
-
         @Test
-        void onlyAMergeThatTheUserCanSeeGivesAnotherNumber() throws Exception {
+        void aProblemStaysWhileTheNextCycleTries() throws Exception {
+            cycle = () -> report(Problem.NO_FOLDER, false, false);
             start(only(Duration.ofMillis(1), LONG, LONG, Duration.ZERO));
             schedule.unlocked();
-            until("the first cycle", () -> schedule.status().complete() != null);
-            long before = schedule.merges();
-            cycle = () -> merged(0, true); // what another computer has seen, for example
+            until("the problem", () -> schedule.overview().state() == SyncOverview.State.PAUSED);
+            CountDownLatch slow = new CountDownLatch(1);
+            cycle = () -> {
+                hold(slow);
+                return report(null, false, false);
+            };
             schedule.committed();
-            until("a cycle", () -> count() == 2 && schedule.status().last().merged() != null);
-            assertEquals(before, schedule.merges());
-            leave = () -> merged(1, true);
-            assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
-            assertTrue(schedule.merges() > before, "also one of the last cycle");
+            until("the next cycle", () -> count() == 2);
+            assertEquals("NO_FOLDER", schedule.overview().problem());
+            slow.countDown();
+            until("synced", () -> schedule.overview().state() == SyncOverview.State.SYNCED);
         }
 
         @Test
@@ -465,6 +463,8 @@ class SyncScheduleTest {
     private volatile CountDownLatch hanging = new CountDownLatch(1);
     private volatile Runnable beforeMerge = () -> {
     };
+    private volatile Runnable beforePublish = () -> {
+    };
 
     /** Two computers; the app has the first one's vault, whose first cycle is done. */
     private void twoComputers(Times times) throws Exception {
@@ -479,6 +479,7 @@ class SyncScheduleTest {
                     SyncCycle cycle = new SyncCycle(vault, InstantSource.system());
                     cycle.beforeMergeForTest(files -> beforeMerge.run());
                     cycle.beforePublishForTest(() -> {
+                        beforePublish.run();
                         CountDownLatch latch = hang;
                         if (latch != null) {
                             hanging.countDown();
@@ -494,6 +495,34 @@ class SyncScheduleTest {
     private void edited(String notes) {
         UUID id = app.entries().stream().filter(e -> e.draft().site().equals("a.example")).findFirst().orElseThrow().id();
         app.update(id, SyncedDevices.draft("a.example", notes));
+    }
+
+    /** Whatever becomes of the rest of the cycle: the merge will not be reported again. */
+    @Test
+    void everyMergeThatTheUserCanSeeGivesAnotherNumber() throws Exception {
+        twoComputers(new Times(Duration.ofMillis(20), LONG, Duration.ofMillis(100), LONG, LONG, Duration.ZERO, Duration.ZERO,
+                Duration.ZERO));
+        long before = app.syncMerges();
+        devices.publish(pc); // the same content under another number
+        java.util.concurrent.atomic.AtomicInteger merges = new java.util.concurrent.atomic.AtomicInteger();
+        beforeMerge = merges::incrementAndGet;
+        until("it was merged", () -> merges.get() > 0);
+        assertEquals(before, app.syncMerges(), "nothing to see");
+
+        beforeMerge = () -> {
+            beforeMerge = () -> {
+            };
+            edited("here"); // so the same cycle publishes
+        };
+        beforePublish = () -> {
+            throw new UnsupportedOperationException("no rule for this");
+        };
+        edit(pc, "b.example", "by pc");
+        devices.publish(pc);
+        until("the failure", () -> app.syncStatus().problem() == Problem.UNEXPECTED);
+        assertTrue(app.syncMerges() > before);
+        assertEquals("[by pc]", app.entries().stream().filter(e -> e.draft().site().equals("b.example"))
+                .map(e -> e.draft().notes()).toList().toString());
     }
 
     private void hangs() {

@@ -222,6 +222,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     }
 
     @Override
+    public void merged() {
+        merges = MERGES.incrementAndGet();
+    }
+
+    @Override
     public synchronized void locked() {
         if (unlocked) {
             reset();
@@ -269,6 +274,9 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     /** For the user; null if this computer does not sync the vault. Never waits either. */
     synchronized SyncOverview overview() {
         SyncStatus status = status();
+        if (status.problem() != null) { // also while a cycle tries again: whether it helps is not known yet
+            return overview(SyncOverview.State.PAUSED, status);
+        }
         return switch (status.state()) {
             case OFF -> undecided ? new SyncOverview(SyncOverview.State.SYNCING, null, null, true) : null;
             case SYNCING -> overview(SyncOverview.State.SYNCING, status);
@@ -560,9 +568,6 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             report = leave == null ? work.cycle() : work.leave(leave.token);
             failed = report.problem();
             why = report.detail();
-            if (report.merged() != null && report.merged().isVisible()) {
-                merges = MERGES.incrementAndGet();
-            }
             allOut = leave == null && (report.published() || failed == null && !report.more() && !work.unpublished());
         } catch (RefusedException e) {
             stopped = true; // the vault is locked, or is about to be

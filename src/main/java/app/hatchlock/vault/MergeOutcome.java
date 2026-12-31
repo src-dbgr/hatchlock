@@ -25,4 +25,9 @@ public record MergeOutcome(boolean changed, int added, int updated, int removed,
         copies = List.copyOf(copies);
         settings = List.copyOf(settings);
     }
+
+    /** Whether entries or settings that the user sees are other ones now; news about devices and their edits are not. */
+    boolean isVisible() {
+        return added + updated + removed > 0 || !copies.isEmpty() || !settings.isEmpty();
+    }
 }

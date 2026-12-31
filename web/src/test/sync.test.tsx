@@ -63,12 +63,53 @@ describe("folder sync in the background", () => {
     });
     mock.server.merges++;
     await pass(SYNC_POLL_MS + 100);
-    expect(held).toBe(true);
+    await waitFor(() => expect(held).toBe(true));
     const pressed = star.getAttribute("aria-pressed");
     await user.click(star);
     await waitFor(() => expect(star.getAttribute("aria-pressed")).not.toBe(pressed));
     answer(new Response(old, { status: 200, headers: { "Content-Type": "application/json" } }));
     await pass(100);
-    expect(star.isConnected && star.getAttribute("aria-pressed")).not.toBe(pressed);
+    expect(star.isConnected).toBe(true);
+    expect(star.getAttribute("aria-pressed")).toBe(pressed === "true" ? "false" : "true");
+  });
+
+  it("does not bring a restored entry back into the trash", async () => {
+    const mock = installMock();
+    mock.server.sync = SYNCED;
+    const vault = mock.server.dir.current;
+    vault.moveToTrash(vault.list().find((e) => e.site === "github.com")!.id);
+    const old = JSON.stringify(vault.trash());
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderApp();
+    await waitForVault();
+    await user.click(await screen.findByRole("button", { name: /Trash/ }));
+    const restore = await screen.findByRole("button", { name: "Restore github.com" });
+    let answer: (r: Response) => void = () => undefined;
+    let held = false;
+    mock.overrides.push((method, url) => {
+      if (method !== "GET" || url !== "/api/trash" || held) return null;
+      held = true;
+      return new Promise<Response>((resolve) => (answer = resolve));
+    });
+    mock.server.merges++;
+    await pass(SYNC_POLL_MS + 100);
+    await waitFor(() => expect(held).toBe(true));
+    await user.click(restore);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Restore github.com" })).toBeNull());
+    answer(new Response(old, { status: 200, headers: { "Content-Type": "application/json" } }));
+    await pass(100);
+    expect(screen.queryByRole("button", { name: "Restore github.com" })).toBeNull();
+  });
+
+  it("shows the lock screen when the vault was locked elsewhere", async () => {
+    const mock = installMock();
+    mock.server.sync = SYNCED;
+    renderApp();
+    await waitForVault();
+    await screen.findByText("github.com");
+    mock.server.dir.current.lock();
+    await pass(SYNC_POLL_MS + 100);
+    await screen.findByRole("button", { name: "Unlock" });
+    expect(screen.queryByText("github.com")).toBeNull();
   });
 });

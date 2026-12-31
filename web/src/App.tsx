@@ -321,11 +321,17 @@ export function App() {
 
   const refreshInfo = useCallback(async () => {
     try {
-      setInfo(await api.state());
+      const next = await api.state();
+      setInfo(next);
+      // locked by another tab or the app itself: the tab that asks in the background must not go on showing entries
+      if (screenRef.current.kind === "vault" && next.state !== "UNLOCKED") {
+        void clipboard.flush();
+        setScreen(screenFor(next, next.state === "LOCKED" ? awayNotice() : null));
+      }
     } catch (err) {
       handleError(err);
     }
-  }, [handleError]);
+  }, [clipboard, handleError]);
 
   const services = useMemo<AppServices | null>(
     () =>

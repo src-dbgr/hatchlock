@@ -231,6 +231,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
         void committed();
 
+        /** A sync cycle merged something that the user can see, whatever becomes of the rest of the cycle. */
+        void merged();
+
         void locked();
     }
 
@@ -6601,6 +6604,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                         giveWayToLock();
                         change.writeIndex(old, held, true);
                     });
+            if (done.isVisible() && syncEvents != null) {
+                syncEvents.merged();
+            }
             if (!done.changed() && !held.equals(old == null ? Map.of() : old.held())) {
                 index.write(old == null ? SyncIndexFile.Index.withoutVectors(deviceId, held) : old.with(held), recordKey,
                         random);

@@ -71,8 +71,11 @@ function useStatePolling({ bridge, sync }: StateInfo, refresh: () => Promise<voi
   refreshRef.current = refresh;
   useEffect(() => {
     if (every === 0) return;
+    let asking = false; // the app may take a while (a merge): answers must not overtake each other
     const timer = window.setInterval(() => {
-      if (document.visibilityState !== "hidden") void refreshRef.current();
+      if (document.visibilityState === "hidden" || asking) return;
+      asking = true;
+      void refreshRef.current().finally(() => (asking = false));
     }, every);
     return () => window.clearInterval(timer);
   }, [every]);

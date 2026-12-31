@@ -50,11 +50,6 @@ record SnapshotsOutcome(List<File> files, boolean changed, boolean news, int add
                 next.removedHere, newId || next.newId);
     }
 
-    /** Whether entries or settings that the user sees are other ones now; news about devices and their edits are not. */
-    boolean isVisible() {
-        return added + updated + removed > 0 || !copies.isEmpty() || !settings.isEmpty();
-    }
-
     private static <T> List<T> joined(List<T> a, List<T> b) {
         return Stream.concat(a.stream(), b.stream()).distinct().toList();
     }
