@@ -766,13 +766,30 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized EntryDetails updateField(UUID id, UUID fieldId, FieldDraft field,
+                                                 java.util.function.Predicate<EntryField> unchanged) {
+        return current.updateField(id, fieldId, field, unchanged);
+    }
+
+    @Override
     public synchronized EntryDetails removeField(UUID id, UUID fieldId) {
         return current.removeField(id, fieldId);
     }
 
     @Override
+    public synchronized EntryDetails removeField(UUID id, UUID fieldId,
+                                                 java.util.function.Predicate<EntryField> unchanged) {
+        return current.removeField(id, fieldId, unchanged);
+    }
+
+    @Override
     public synchronized EntryDetails reorderFields(UUID id, List<UUID> order) {
         return current.reorderFields(id, order);
+    }
+
+    @Override
+    public synchronized EntryDetails reorderFields(UUID id, List<UUID> order, List<UUID> was) {
+        return current.reorderFields(id, order, was);
     }
 
     @Override

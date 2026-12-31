@@ -109,6 +109,8 @@ export const fields = {
   // the Fields dialog
   "fields.dialog.title": "Fields of {title}",
   "fields.dialog.description": "Your own fields and the built-in fields of the kind, in the order shown on the entry.",
+  "fields.dialog.loadFailed": "The fields could not be loaded, so for now you can only add one.",
+  "fields.dialog.loadAgain": "Load again",
   "fields.dialog.none": "No fields yet.",
   "fields.dialog.moveUp": "Move {label} up",
   "fields.dialog.moveUpTitle": "Move up",

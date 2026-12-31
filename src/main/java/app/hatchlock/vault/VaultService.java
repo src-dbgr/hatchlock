@@ -667,11 +667,45 @@ public interface VaultService {
     }
 
     /**
+     * {@link #updateField(UUID, UUID, FieldDraft)}, unless the field is gone or is not what the edit began with.
+     *
+     * @param unchanged whether the edit undoes nothing: the field as it is now is the one the edit began with, or
+     *                  already as it is to be
+     * @throws app.hatchlock.message.RefusedException {@code ENTRY_CHANGED}; nothing was written
+     */
+    default EntryDetails updateField(UUID id, UUID fieldId, FieldDraft field,
+                                     java.util.function.Predicate<EntryField> unchanged) {
+        EntryDetails now = details(id);
+        if (now.fields().stream().noneMatch(current -> current.id().equals(fieldId) && unchanged.test(current))) {
+            throw entryChanged(now.title());
+        }
+        return updateField(id, fieldId, field);
+    }
+
+    /**
      * Removes a field and deletes its secret records in the same transaction; also a field of a later kind
      * (section 12, rule 4), with every secret it names.
      */
     default EntryDetails removeField(UUID id, UUID fieldId) {
         throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /**
+     * {@link #removeField(UUID, UUID)}, unless the field is not what it was when the user was asked. A field that is
+     * gone already is no conflict (a repeated request): nothing is written.
+     *
+     * @throws app.hatchlock.message.RefusedException {@code ENTRY_CHANGED}; nothing was written
+     */
+    default EntryDetails removeField(UUID id, UUID fieldId, java.util.function.Predicate<EntryField> unchanged) {
+        EntryDetails now = details(id);
+        java.util.Optional<EntryField> field = now.fields().stream().filter(f -> f.id().equals(fieldId)).findFirst();
+        if (field.isEmpty()) {
+            return now;
+        }
+        if (!unchanged.test(field.get())) {
+            throw entryChanged(now.title());
+        }
+        return removeField(id, fieldId);
     }
 
     /**
@@ -681,6 +715,21 @@ public interface VaultService {
      */
     default EntryDetails reorderFields(UUID id, List<UUID> order) {
         throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /**
+     * {@link #reorderFields(UUID, List)}, unless the entry has other fields by now, or in another order, than
+     * {@code was}; the order that is asked for already is no conflict (a repeated request).
+     *
+     * @throws app.hatchlock.message.RefusedException {@code ENTRY_CHANGED}; nothing was written
+     */
+    default EntryDetails reorderFields(UUID id, List<UUID> order, List<UUID> was) {
+        EntryDetails now = details(id);
+        List<UUID> current = now.fields().stream().map(EntryField::id).toList();
+        if (!current.equals(was) && !current.equals(order)) {
+            throw entryChanged(now.title());
+        }
+        return reorderFields(id, order);
     }
 
     /**

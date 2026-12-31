@@ -68,9 +68,9 @@ export interface CopyField {
 /**
  * A save the server refused with 409 VAULT_READ_ONLY (the vault became read-only while the form
  * was open): the form keeps its content; this shows why and a Copy button for each field, so
- * nothing typed is lost.
+ * nothing typed is lost. `partly`: a step of the save was written before another one was refused.
  */
-export function ReadOnlyRefusal({ message, fields }: { message: string; fields: readonly CopyField[] }) {
+export function ReadOnlyRefusal({ message, partly = false, fields }: { message: string; partly?: boolean; fields: readonly CopyField[] }) {
   const { clipboard, notify } = useApp();
   const { t } = useI18n();
   const copy = async (field: CopyField) => {
@@ -96,7 +96,7 @@ export function ReadOnlyRefusal({ message, fields }: { message: string; fields: 
       <p className="form-error" role="alert">
         {message}
       </p>
-      <p className="small muted">{t("app.readOnly.nothingSaved")}</p>
+      <p className="small muted">{t(partly ? "app.readOnly.partlySaved" : "app.readOnly.nothingSaved")}</p>
       <div className="read-only-copy">
         {fields.map((field) => (
           <button key={field.label} type="button" className="button button-sm" onClick={() => void copy(field)} aria-label={t("app.readOnly.copyField", { label: field.label })}>

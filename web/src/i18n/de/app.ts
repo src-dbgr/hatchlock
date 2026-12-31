@@ -55,6 +55,7 @@ export const app: Translation<typeof source> = {
   "app.readOnly.copied": "{label} kopiert.",
   "app.readOnly.copyFailed": "Kopieren in die Zwischenablage nicht möglich.",
   "app.readOnly.nothingSaved": "Es wurde nichts gespeichert. Kopieren Sie Ihre Eingaben, um sie zu behalten:",
+  "app.readOnly.partlySaved": "Nur ein Teil wurde gespeichert. Kopieren Sie Ihre Eingaben, um sie zu behalten:",
   "app.readOnly.copyField": "{label} kopieren",
 
   "app.class.l": "Kleinbuchstaben",

@@ -7,6 +7,7 @@ import type {
   BrowsersInfo,
   EntryContent,
   EntryDetails,
+  EntryField,
   MergeResult,
   TagRename,
   PasswordHealth,
@@ -36,6 +37,7 @@ import type {
   StateInfo,
   VaultList,
 } from "./types";
+import { fieldState } from "../lib/entryModel";
 import { breachFileChanged, breachFileFromState, rememberedBreachFile } from "../lib/breachFile";
 import { buildSecretFrame, type FrameField } from "../lib/secretFrame";
 import { buildUnlockFrame } from "../lib/unlockFrame";
@@ -507,6 +509,7 @@ async function postUnlockFrame(path: string, passphrase: string, keyFile: Uint8A
 }
 
 const entryPath = (id: string): string => `/api/entries/${encodeURIComponent(id)}`;
+const fieldPath = (id: string, fieldId: string): string => `${entryPath(id)}/fields/${encodeURIComponent(fieldId)}`;
 
 function jsonBytes(value: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(value));
@@ -908,15 +911,20 @@ export const api = {
   addField: async (id: string, spec: FieldSpec, secret: string): Promise<EntryDetails> =>
     json<EntryDetails>(await sendSecret("POST", `${entryPath(id)}/fields`, buildSecretFrame([jsonBytes(spec), secret]))),
 
-  /** As addField; an empty secret keeps the current hidden or TOTP value (same kind only). */
-  updateField: async (id: string, fieldId: string, spec: FieldSpec, secret: string): Promise<EntryDetails> =>
-    json<EntryDetails>(await sendSecret("PUT", `${entryPath(id)}/fields/${encodeURIComponent(fieldId)}`, buildSecretFrame([jsonBytes(spec), secret]))),
+  /**
+   * As addField; an empty secret keeps the current hidden or TOTP value (same kind only). `was`: the field the edit
+   * began with, from EntryDetails and not from the list, which has no `secretId` (see isEntryChanged).
+   */
+  updateField: async (id: string, was: EntryField, spec: FieldSpec, secret: string): Promise<EntryDetails> =>
+    json<EntryDetails>(await sendSecret("PUT", fieldPath(id, was.id), buildSecretFrame([jsonBytes({ ...spec, was: fieldState(was) }), secret]))),
 
-  reorderFields: async (id: string, order: string[]): Promise<EntryDetails> =>
-    json<EntryDetails>(await request("PUT", `${entryPath(id)}/fields`, { kind: "json", value: { order } })),
+  /** `was`: the ids in the order the change began with (see isEntryChanged). */
+  reorderFields: async (id: string, order: string[], was: string[]): Promise<EntryDetails> =>
+    json<EntryDetails>(await request("PUT", `${entryPath(id)}/fields`, { kind: "json", value: { order, was } })),
 
-  removeField: async (id: string, fieldId: string): Promise<EntryDetails> =>
-    json<EntryDetails>(await request("DELETE", `${entryPath(id)}/fields/${encodeURIComponent(fieldId)}`)),
+  /** `was`: the field the user was asked about, as for updateField. */
+  removeField: async (id: string, was: EntryField): Promise<EntryDetails> =>
+    json<EntryDetails>(await request("DELETE", fieldPath(id, was.id), { kind: "json", value: { was: fieldState(was) } })),
 
   /** A hidden value, or the otpauth:// URI of a TOTP field: only on an explicit click; drop it right after use. */
   fieldValue: async (id: string, fieldId: string): Promise<string> =>

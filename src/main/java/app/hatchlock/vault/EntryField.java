@@ -13,13 +13,16 @@ import java.util.UUID;
  *              shown as "a field of a newer Hatchlock" without its value (section 12)
  * @param hint  what lists show of a hidden card number (its last four digits), {@code ""} if none; null
  *              for every kind but hidden
+ * @param secretId the id of the secret record that holds a hidden or TOTP value, null if the field has none. A
+ *              changed value always has a new id, so it tells that a value changed, never anything about it
  * @param known whether this version knows the kind; a field of a later kind is shown but not changed
  */
-public record EntryField(UUID id, String kind, String label, String role, String value, String hint, boolean known) {
+public record EntryField(UUID id, String kind, String label, String role, String value, String hint, UUID secretId,
+                         boolean known) {
 
     static EntryField of(EntryV2.Field field) {
         boolean known = field.knownKind();
         return new EntryField(field.id(), field.kind(), field.label(), field.role(), known ? field.value() : null,
-                known ? field.hint() : null, known);
+                known ? field.hint() : null, field.secret(), known);
     }
 }

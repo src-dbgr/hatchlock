@@ -636,7 +636,7 @@ export function Vault() {
             <EditEntryDialog entry={dialog.entry} onClose={closeDialog} onChangedElsewhere={reloadEntries} onSaved={saved(t("vault.toast.saved"))} />
           )
         ) : null}
-        {dialog?.kind === "fields" ? <FieldsDialog entry={dialog.entry} firstTotp={!(entries ?? []).some((e) => e.details?.fields.some((f) => f.kind === "totp"))} onClose={closeDialog} onChanged={(d) => upsert(withDetails(dialog.entry, d))} /> : null}
+        {dialog?.kind === "fields" ? <FieldsDialog entry={dialog.entry} firstTotp={!(entries ?? []).some((e) => e.details?.fields.some((f) => f.kind === "totp"))} onClose={closeDialog} onChangedElsewhere={reloadEntries} onChanged={(d) => upsert(withDetails(dialog.entry, d))} /> : null}
         {dialog?.kind === "rotate" ? (
           <RotateDialog
             entry={dialog.entry}

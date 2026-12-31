@@ -420,6 +420,11 @@ export interface EntryField {
   value: string | null;
   /** Hidden fields: the last four digits of a card number (setting on), else ""; null for other kinds. */
   hint: string | null;
+  /**
+   * The id of the secret with the hidden or TOTP value, null for a field without one: another id means that the value
+   * was changed. Only in EntryDetails that the server answered; the list leaves it out.
+   */
+  secretId?: string | null;
   /** false: a field of a later version, shown but neither opened nor changed. */
   known: boolean;
 }

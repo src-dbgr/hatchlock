@@ -53,6 +53,8 @@ export interface FieldView {
   role: string;
   value: string | null;
   hint: string | null;
+  /** only in EntryDetails, not in the list */
+  secretId?: string | null;
   known: boolean;
 }
 
@@ -87,6 +89,8 @@ interface StoredField {
   value: string | null;
   /** hidden and TOTP (the normalised otpauth URI) */
   secret: string | null;
+  /** another one for every newly typed secret; kept with it */
+  secretId: string | null;
 }
 
 interface StoredAttachment {
@@ -375,8 +379,8 @@ export class MockVault {
   private seedFormat7(): void {
     const github = this.entries.get(this.idOf("github.com"))!;
     Object.assign(github, { tags: ["work", "dev"], favorite: true, urls: [github.url, "https://gist.github.com"] });
-    github.fields.push({ id: randomUUID(), kind: "totp", label: "One-time code", role: "", value: null, secret: normaliseTotp("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP") });
-    github.fields.push({ id: randomUUID(), kind: "text", label: "Recovery e-mail", role: "", value: "octo@backup.example", secret: null });
+    github.fields.push({ id: randomUUID(), kind: "totp", label: "One-time code", role: "", value: null, secret: normaliseTotp("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"), secretId: randomUUID() });
+    github.fields.push({ id: randomUUID(), kind: "text", label: "Recovery e-mail", role: "", value: "octo@backup.example", secret: null, secretId: null });
     this.entries.get(this.idOf("Bank"))!.tags = ["finance"];
     const today = new Date();
     const soon = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`; // this month: expires within 30 days
@@ -874,7 +878,8 @@ export class MockVault {
 
   private listDetails(e: StoredEntry): Entry["details"] {
     const { id: _id, title: _title, username: _username, notes: _notes, created: _created, updated: _updated, ...rest } = this.details(e);
-    return rest;
+    // the list has no ids of secrets
+    return { ...rest, fields: rest.fields.map(({ secretId: _secretId, ...field }) => field) };
   }
 
   private details(e: StoredEntry): EntryDetails {
@@ -892,6 +897,7 @@ export class MockVault {
         role: f.role,
         value: f.kind === "text" || f.kind === "date" ? f.value : null,
         hint: f.kind !== "hidden" ? null : f.role === "card.number" && this.cardNumberHint ? (f.secret ?? "").replace(/\D/g, "").slice(-4) : "",
+        secretId: f.secretId,
         known: true,
       })),
       tags: [...e.tags],
@@ -979,7 +985,21 @@ export class MockVault {
     const current = now as Record<string, unknown>;
     const same = (key: string, value: unknown) => JSON.stringify(current[key]) === JSON.stringify(value);
     if (keys.every((key) => same(key, was[key])) || keys.every((key) => (key === "reprompt" && wanted[key] === null) || same(key, wanted[key]))) return;
-    throw new HttpError(409, `The entry "${e.site}" was changed elsewhere while it was edited. Nothing was saved.`, "ENTRY_CHANGED", { title: e.site });
+    throw this.entryChanged(e);
+  }
+
+  private entryChanged(e: StoredEntry): HttpError {
+    return new HttpError(409, `The entry "${e.site}" was changed elsewhere while it was edited. Nothing was saved.`, "ENTRY_CHANGED", { title: e.site });
+  }
+
+  /** Whether the field is the one of `was`, as details() answered it; without its secret if that is kept anyway. */
+  private sameField(e: StoredEntry, fieldId: string, was: Record<string, unknown>, keepsSecret = false): boolean {
+    const now = this.details(e).fields.find((f) => f.id === fieldId);
+    if (now === undefined) return false;
+    const keys = ["kind", "label", "role", "value", "secretId"] as const;
+    const unknown = Object.keys(was).find((key) => !(keys as readonly string[]).includes(key));
+    if (unknown !== undefined) throw new HttpError(400, `Unknown key ${unknown}`);
+    return keys.every((key) => (keepsSecret && key === "secretId") || (was[key] ?? null) === (now[key] ?? null));
   }
 
   private touch(e: StoredEntry): void {
@@ -1096,7 +1116,7 @@ export class MockVault {
 
   private storedField(f: FieldRequest, secret: string, id: string = randomUUID()): StoredField {
     const value = f.kind === "hidden" ? hiddenValue(secret, f.role) : f.kind === "totp" ? normaliseTotp(secret) : null;
-    return { id, kind: f.kind, label: f.label, role: f.role, value: f.value, secret: value };
+    return { id, kind: f.kind, label: f.label, role: f.role, value: f.value, secret: value, secretId: value === null ? null : randomUUID() };
   }
 
   private checkFields(fields: StoredField[]): void {
@@ -1269,8 +1289,13 @@ export class MockVault {
   /** PUT /api/entries/{id}/fields/{field}: an empty secret keeps the value of a hidden or TOTP field of the same kind. */
   updateField(id: string, fieldId: string, body: unknown, secret: string): EntryDetails {
     const e = this.writable(id);
-    const old = this.field(e, fieldId);
     const request = fieldRequestOf(body);
+    const was = (body as { was?: Record<string, unknown> | null }).was ?? null;
+    if (was !== null) {
+      const kept = secret === "" && e.fields.find((f) => f.id === fieldId)?.kind === request.kind;
+      if (!this.sameField(e, fieldId, was, kept) && !(kept && this.sameField(e, fieldId, { ...request }, true))) throw this.entryChanged(e);
+    }
+    const old = this.field(e, fieldId);
     const wasSecret = old.kind === "hidden" || old.kind === "totp";
     const isSecret = request.kind === "hidden" || request.kind === "totp";
     if (wasSecret && !isSecret) this.requireReprompt(e, "a hidden value becomes visible");
@@ -1286,7 +1311,9 @@ export class MockVault {
   /** PUT /api/entries/{id}/fields */
   reorderFields(id: string, body: unknown): EntryDetails {
     const e = this.writable(id);
-    const order = (body as Record<string, unknown> | null)?.order;
+    const { order, was } = (body ?? {}) as Record<string, unknown>;
+    const now = JSON.stringify(e.fields.map((f) => f.id));
+    if (was !== undefined && was !== null && JSON.stringify(was) !== now && JSON.stringify(order) !== now) throw this.entryChanged(e);
     if (!Array.isArray(order) || order.length !== e.fields.length || new Set(order).size !== order.length) {
       throw new HttpError(400, "The order names every field once");
     }
@@ -1296,8 +1323,13 @@ export class MockVault {
   }
 
   /** DELETE /api/entries/{id}/fields/{field} */
-  removeField(id: string, fieldId: string): EntryDetails {
+  removeField(id: string, fieldId: string, body?: unknown): EntryDetails {
     const e = this.writable(id);
+    const was = (body as { was?: Record<string, unknown> | null } | undefined)?.was ?? null;
+    if (was !== null) {
+      if (!e.fields.some((f) => f.id === fieldId)) return this.details(e);
+      if (!this.sameField(e, fieldId, was)) throw this.entryChanged(e);
+    }
     this.field(e, fieldId);
     e.fields = e.fields.filter((f) => f.id !== fieldId);
     this.touch(e);
