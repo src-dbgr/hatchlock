@@ -97,6 +97,16 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
 
     // ------------------------------------------------------------------ folder sync
 
+    /** The master slot that another device set and that the unlock may try; null for none. */
+    public WaitingMaster waiting() {
+        return folder == null ? null : folder.waiting();
+    }
+
+    /** With this master slot waiting, or none; only with folder sync. */
+    public LocalRecord waitingFor(WaitingMaster master) {
+        return new LocalRecord(counters, folder.waitingFor(master));
+    }
+
     /** Whether this device syncs this vault through a folder; not if the setup was made for another sync id. */
     public boolean syncs(LiveState live) {
         return folder != null && belongsTo(live);
@@ -118,7 +128,8 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
     public LocalRecord syncingThrough(String device, String syncFolder, String exchange, String label, LiveState live) {
         FolderSetup setup = new FolderSetup(FolderSetup.mark(live.syncId()), syncFolder, exchange, label, live.epoch(),
                 folder == null || !belongsTo(live) ? List.of() : folder.publishes(),
-                folder == null || !belongsTo(live) ? List.of() : folder.retire());
+                folder == null || !belongsTo(live) ? List.of() : folder.retire(),
+                folder == null || !belongsTo(live) ? null : folder.waiting());
         return new LocalRecord(DeviceCounters.none(device), setup.renewed(device(), live));
     }
 

@@ -77,7 +77,7 @@ class LocalRecordTest {
             LocalRecord record = syncing();
             FolderSetup setup = record.folder();
             LocalRecord moved = new LocalRecord(record.counters(), new FolderSetup(setup.vault(), folder, setup.exchange(), setup.label(),
-                    setup.epoch(), setup.publishes(), List.of(PEER, NEW)));
+                    setup.epoch(), setup.publishes(), List.of(PEER, NEW), setup.waiting()));
             LocalRecord read = LocalRecord.parse(moved.toText());
             assertEquals(moved.folder(), read.folder());
             assertEquals(moved.toText(), read.toText());
@@ -85,9 +85,32 @@ class LocalRecordTest {
         assertFalse(syncing().toText().contains(SYNC_ID), "the sync id is a secret of the vault");
     }
 
+    private static final WaitingMaster WAITING = new WaitingMaster("ab".repeat(16), "01ff", "00".repeat(92));
+
+    @Test
+    void aWaitingMasterStaysWithTheSetupOfItsVault() {
+        LocalRecord record = syncing().waitingFor(WAITING);
+        LocalRecord read = LocalRecord.parse(record.toText());
+        assertEquals(WAITING, read.waiting());
+        assertEquals(record.toText(), read.toText());
+        assertEquals(syncing().toText(), read.waitingFor(null).toText());
+        assertEquals(WAITING, record.published(live(ME, 8, 21), IDENT).waiting());
+        assertEquals(WAITING, record.renewed(NEW, live(ME, 7, 20)).waiting());
+        assertEquals(WAITING, record.syncingThrough(NEW, "/other", "vault", "Mac", live(ME, 7, 20)).waiting());
+        LiveState another = new LiveState("22".repeat(32), live(ME, 7, 20).epoch(), live(ME, 7, 20).chain(), ME, 7, 20, java.util.Set.of(ME));
+        assertNull(record.renewed(NEW, another).waiting());
+        assertNull(record.syncingThrough(NEW, "/other", "vault", "Mac", another).waiting());
+        assertNull(counted(4).waiting());
+        for (String[] bad : new String[][] {{"ab", "01", "00"}, {"AB".repeat(16), "01", "00"}, {"ab".repeat(16), "", "00"},
+                {"ab".repeat(16), "01", "0"}, {"ab".repeat(16), "01", "00".repeat(513)}}) {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> new WaitingMaster(bad[0], bad[1], bad[2]));
+        }
+    }
+
     @Test
     void aTextChangedInAnyPlaceIsNotRead() {
-        for (String text : List.of(counted(4).toText(), syncing().toText())) {
+        for (String text : List.of(counted(4).toText(), syncing().toText(), syncing().waitingFor(WAITING).toText())) {
             for (int i = 0; i < text.length(); i++) {
                 char other = text.charAt(i) == '1' ? '2' : '1';
                 assertNull(LocalRecord.parse(text.substring(0, i) + other + text.substring(i + 1)), "at " + i);

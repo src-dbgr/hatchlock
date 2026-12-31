@@ -124,7 +124,8 @@ never goes backwards (section 5.1).
 * Per device and vault, a small **sync configuration** lives in the per-user, local, never-synced
   folder beside `locks` and `instances` (DESIGN 9.4): `sync/<sha256>.json` (owner-only; `<sha256>`
   as for the lock file), holding the sync folder's path, the exchange name, the device id, this device's label, and
-  the sequence numbers and `ident`s of the last 16 snapshots it published (3.3). It holds no
+  the sequence numbers and `ident`s of the last 16 snapshots it published (3.3), and a copy of the master slot that waits
+  for the user at the unlock, if there is one (5.8 step 4). It holds no
   secret. Beside it: the **high-water file** `sync/<sha256>.hw` (3.3, kept out of backups), the
   **sync index** `sync/<sha256>.idx` (5.5, sealed under `RK`), and the folder `sync/tmp/` for
   temporary copies (3.4). All are application conventions, like the lock files; losing them costs
@@ -863,13 +864,19 @@ service's history with an old slot secret (12.3, H3).
      still opens the vault on this device. So that this works at the **unlock screen** too, before
      `RK` is available to open the sync index, the pending master slot's id, parameters and wrap
      (not secret: the same bytes are plain text in every snapshot, F7 §4) are also kept in the sync
-     configuration (3.1). A passphrase that does not open the vault's master slot is tried on the
-     pending one (one more Argon2id run for every wrong passphrase while a change is pending; the
-     unlock screen says that a new master is waiting). If it opens, it yields `DK` and the vault
-     unlocks, but the change is applied **from the sealed sync index's copy** of the slot, and only
-     if that copy equals the configuration's byte for byte: the configuration is not sealed, so it
-     only says which slot to try, never what to write. If they differ, nothing is applied, the
-     pending change is dropped, and the user is told;
+     configuration (3.1). A passphrase that does not open the vault's master slot is tried on that
+     copy (one more Argon2id run for every wrong passphrase while a change is pending; the
+     unlock screen says that a new master is waiting). The configuration is not sealed, and a former master slot
+     from a backup wraps the same `DK`, so a copy that opens proves nothing. It only yields the `DK` to look
+     further with: the vault unlocks only if **the sealed sync index holds this very slot** (id, parameters and wrap, byte
+     for byte), and it alone waits to take the place of this vault's master, whose removal is recorded. In every other
+     case the passphrase counts as wrong, and the master that the vault has still opens it. Then the change is applied
+     from the index's copy, never from the configuration's; if that fails (too little memory, a full disk), if a script
+     unlocks, or if this computer may not write the vault or was removed from sync, the vault is open all the same and the change goes on waiting, and a re-entry asks for the former master.
+     Not tried at the unlock, but decided in the open vault where the choice is shown: one of several pending masters, a
+     conflict (step 5), and a master without a key file while this vault's needs one. If the index is lost, only the former
+     master opens the vault until the device that made the change publishes again; who no longer knows it uses
+     the recovery code;
    * **a new recovery slot:** "Was this you? Recovery code 4 was made on MacBook on 14 Dec.";
    * **a passkey or device slot added or removed elsewhere:** "Was this you?";
    * **a new device in the registry** (4.2): "New device <label> joined sync. Not you? Re-key now."
@@ -1054,7 +1061,8 @@ each device when the user confirms them there:
   picks the sheet to keep by its number and date ("Recovery code 4, made on MacBook on 14 Dec").
   The other sheet then opens nothing in the merged vault.
 * **Key file turned on, off or replaced:** a new master slot; as above. The message names the
-  key file by the id shown in the app.
+  key file by the id shown in the app. A master that no longer needs one is taken over in the open vault only, not at the
+  unlock (5.8 step 4).
 * **Recover flow on one device:** replaces master and recovery slot (F7 §5); as above.
 * **Passkeys and device slots:** union minus removals, each confirmed (5.8).
 

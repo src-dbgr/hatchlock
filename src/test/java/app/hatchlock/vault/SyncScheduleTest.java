@@ -386,7 +386,11 @@ class SyncScheduleTest {
             edit(pc, "b.example", "by pc");
             devices.cycle(pc);
             until("the edit is here", () -> app.entries().stream().anyMatch(e -> e.draft().notes().equals("by pc")));
-            until("no news", () -> app.syncStatus().last().merged() == null && !app.syncStatus().last().published());
+            SyncCycle.Report earlier = app.syncStatus().last(); // the cycle that brought the edit may still be running
+            until("no news", () -> {
+                SyncCycle.Report last = app.syncStatus().last();
+                return last != earlier && last.merged() == null && !last.published();
+            });
             Path own = own();
             FileTime written = Files.getLastModifiedTime(own);
             Thread.sleep(400);
