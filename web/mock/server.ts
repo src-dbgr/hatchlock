@@ -124,6 +124,8 @@ export class MockServer {
   vaultCopiedBy: string | null = null;
   /** The unlock methods of other computers that wait (GET /api/sync/slots); `master`: what opens a new master slot. */
   held: { change: MockHeldSlot; master?: string; keyFile?: string }[] = [];
+  /** The other computers that the user has not seen yet (GET /api/sync/new-devices). */
+  newDevices: { id: string; label: string | null; added: string }[] = [];
   slotNews = 1;
   /** What POST and GET /api/sync/join answer, one after the other; then the vault is joined. */
   joinAnswers: (MockResponse | "RUNNING" | "NONE")[] = [];
@@ -165,6 +167,7 @@ export class MockServer {
       this.sync = { state: "SYNCED", problem: null, complete: new Date(this.now()).toISOString(), waiting: false };
       this.hold(mockHeldSlot("a", "master"), { master: "a new master passphrase" });
       this.hold({ ...mockHeldSlot("b", "recovery"), conflict: true });
+      this.newDevices = [{ id: "77aa01ab", label: "iMac", added: "2026-12-02T09:00:00Z" }];
     }
     if (options.bridge === "off") {
       this.bridge.available = false;
@@ -248,10 +251,18 @@ export class MockServer {
       if (result === "LEFT") {
         this.sync = null;
         this.held = [];
+        this.newDevices = [];
       }
       return json(200, { result });
     }
     if (route === "GET /api/sync/slots") return json(200, this.held.map((h) => h.change));
+    if (route === "GET /api/sync/new-devices") return json(200, this.newDevices);
+    if (route === "POST /api/sync/new-devices/seen") {
+      const { ids } = parseJson(body) as { ids: string[] };
+      this.newDevices = this.newDevices.filter((d) => !ids.includes(d.id));
+      this.slotNews++;
+      return empty();
+    }
     const decide = (token: string, allowed: (c: MockHeldSlot) => boolean) => {
       const found = this.held.find((h) => h.change.token === token);
       const problem = found === undefined ? "GONE" : allowed(found.change) ? null : "NOT_POSSIBLE";

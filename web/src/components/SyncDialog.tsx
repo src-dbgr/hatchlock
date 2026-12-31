@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isFatal, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { HeldSlot, SyncDetails, SyncInfo } from "../api/types";
+import type { HeldSlot, NewDevice, SyncDetails, SyncInfo } from "../api/types";
 import { useApp } from "../context";
 import { formatDateTime, t as translate, useI18n, type MessageKey } from "../i18n";
 import { formatDate } from "../lib/format";
@@ -63,6 +63,7 @@ export function SyncStateIcon({ sync }: { sync: SyncInfo | null | undefined }) {
 }
 
 const NONE: readonly HeldSlot[] = [];
+const NO_DEVICES: readonly NewDevice[] = [];
 
 /**
  * How soon a list that could not be read is asked for again by itself; then only when it may be another one, or the user
@@ -72,18 +73,21 @@ export const HELD_RETRIES_MS: readonly number[] = [15_000, 60_000];
 
 export interface HeldSlots {
   list: readonly HeldSlot[];
-  /** The list could not be read: something may wait that is not in it. */
+  /** The other computers that the user has not seen yet. */
+  devices: readonly NewDevice[];
+  /** The lists could not be read: something may wait that is not in them. */
   failed: boolean;
   reload: () => void;
 }
 
 /**
- * The unlock methods of other computers that wait for the user. Asked for once the vault syncs, again whenever the state
+ * The unlock methods of other computers and the new computers that wait for the user. Asked for once the vault syncs, again whenever the state
  * says that they may be others (docs/API.md, `slotNews`), and twice more if there is no answer.
  */
 export function useHeldSlots(): HeldSlots {
   const { info, handleError } = useApp();
   const [list, setList] = useState(NONE);
+  const [devices, setDevices] = useState(NO_DEVICES);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   /** Failures in a row. */
@@ -93,15 +97,17 @@ export function useHeldSlots(): HeldSlots {
   useEffect(() => {
     if (!syncs) {
       setList(NONE);
+      setDevices(NO_DEVICES);
       setFailed(false);
       return;
     }
     let current = true;
     let timer: number | undefined;
-    api.heldSlots().then(
-      (found) => {
+    Promise.all([api.heldSlots(), api.newDevices()]).then(
+      ([found, joined]) => {
         if (!current) return;
         setList(found);
+        setDevices(joined);
         setFailed(false);
         failures.current = 0;
       },
@@ -119,19 +125,21 @@ export function useHeldSlots(): HeldSlots {
       window.clearTimeout(timer);
     };
   }, [syncs, info.slotNews, attempt, handleError, reload]);
-  return { list, failed, reload };
+  return { list, devices, failed, reload };
 }
 
 /** Above the list: something waits, or the vault was unlocked with a passphrase that is not its own yet. */
-export function HeldSlotsBanner({ held: { list, failed }, waits, onReview }: { held: HeldSlots; waits: boolean; onReview: () => void }) {
+export function HeldSlotsBanner({ held: { list, devices, failed }, waits, onReview }: { held: HeldSlots; waits: boolean; onReview: () => void }) {
   const { t } = useI18n();
   const count = list.length;
-  if (count === 0 && !waits && !failed) return null;
+  if (count === 0 && devices.length === 0 && !waits && !failed) return null;
   return (
-    <section className="warning rotation-banner" aria-label={t("sync.held.heading")}>
+    <section className="warning rotation-banner" aria-label={t(count === 0 && devices.length > 0 ? "sync.new.heading" : "sync.held.heading")}>
       <AlertIcon />
       <p>
         {count > 0 ? t("sync.held.banner", { count }) : null}
+        {devices.length === 1 ? <> <bdi>{t("sync.new.one", { name: deviceName(devices[0]!.label, devices[0]!.id) })}</bdi></> : null}
+        {devices.length > 1 ? <> {t("sync.new.several", { number: devices.length })}</> : null}
         {failed ? <> {t("sync.held.failed")}</> : null}
         {waits ? <> {t("sync.unlock.waits")}</> : null}
       </p>
@@ -370,7 +378,7 @@ function SetUpForm({ details, onBusyChange, onDirtyChange, onDone }: {
   );
 }
 
-function Status({ sync, details, held: { list: held, failed, reload }, onLeave, onDecide }: {
+function Status({ sync, details, held: { list: held, devices: newDevices, failed, reload }, onLeave, onDecide }: {
   sync: SyncInfo;
   details: SyncDetails;
   held: HeldSlots;
@@ -403,6 +411,21 @@ function Status({ sync, details, held: { list: held, failed, reload }, onLeave, 
       setAsking(false);
     }
   };
+  const nowButton = useRef<HTMLButtonElement>(null);
+  const [marking, setMarking] = useState(false);
+  const seen = async (device: NewDevice) => {
+    if (marking) return;
+    setMarking(true);
+    try {
+      await api.seenDevices([device.id]);
+      nowButton.current?.focus(); // the button that was pressed goes
+      await refreshInfo(); // the number in it changed, so the list is asked for again
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setMarking(false);
+    }
+  };
   return (
     <div className="sync-view">
       <div role="status">
@@ -422,7 +445,7 @@ function Status({ sync, details, held: { list: held, failed, reload }, onLeave, 
         <button type="button" className="button" onClick={onLeave}>
           {t("sync.leave.open")}
         </button>
-        <button type="button" className="button button-primary" onClick={() => void now()} aria-disabled={asking || undefined} data-autofocus={first === undefined || undefined}>
+        <button type="button" className="button button-primary" ref={nowButton} onClick={() => void now()} aria-disabled={asking || undefined} data-autofocus={first === undefined || undefined}>
           {t("sync.status.now")}
         </button>
       </div>
@@ -436,6 +459,36 @@ function Status({ sync, details, held: { list: held, failed, reload }, onLeave, 
               {t("sync.held.retry")}
             </button>
           </div>
+        </div>
+      ) : null}
+      {newDevices.length > 0 ? (
+        <div className="security-section">
+          <h3>
+            <AlertIcon className="icon-inline" /> {t("sync.new.heading")}
+          </h3>
+          <p className="small">{t("sync.new.lead")}</p>
+          <ul className="device-slots">
+            {newDevices.map((device) => (
+              <li key={device.id}>
+                <div>
+                  <strong><bdi>{deviceName(device.label, device.id)}</bdi></strong>
+                  <div className="small muted">{t("sync.status.added", { date: formatDate(device.added) })}</div>
+                </div>
+                <button
+                  type="button"
+                  className="button button-sm"
+                  onClick={() => void seen(device)}
+                  aria-disabled={marking || undefined}
+                  aria-label={t("sync.new.mineLabel", { name: deviceName(device.label, device.id) })}
+                >
+                  {t("sync.new.mine")}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="warning small">
+            <AlertIcon /> <span>{t("sync.new.notMine")}</span>
+          </p>
         </div>
       ) : null}
       {held.length > 0 ? (

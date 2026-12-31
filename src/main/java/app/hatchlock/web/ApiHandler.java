@@ -450,6 +450,14 @@ final class ApiHandler implements HttpHandler {
     record SyncDeviceDto(String id, String label, String added, boolean self) {
     }
 
+    /** GET /api/sync/new-devices: a computer that the user has not seen yet; the label comes from that computer. */
+    record NewDeviceDto(String id, String label, String added) {
+    }
+
+    /** POST /api/sync/new-devices/seen. */
+    record SeenDevicesRequest(List<String> ids) {
+    }
+
     /** POST /api/sync. */
     record SyncSetUpRequest(String folder, String exchange, String label) {
     }
@@ -1135,6 +1143,22 @@ final class ApiHandler implements HttpHandler {
                 requireVaults();
                 requireUnlocked();
                 Http.sendJson(exchange, 200, vaults.heldSlotChanges().stream().map(HeldSlotDto::of).toList());
+            }
+            case "GET /api/sync/new-devices" -> {
+                requireVaults();
+                requireUnlocked();
+                Http.sendJson(exchange, 200, vaults.newDevices().stream()
+                        .map(d -> new NewDeviceDto(d.id(), d.label(), d.added().toString())).toList());
+            }
+            case "POST /api/sync/new-devices/seen" -> {
+                requireVaults();
+                requireUnlocked();
+                List<String> ids = Http.readJson(exchange, SeenDevicesRequest.class).ids();
+                if (ids == null || ids.contains(null)) {
+                    throw new IllegalArgumentException("ids must be a list of device ids");
+                }
+                vaults.seenDevices(ids);
+                Http.sendNoContent(exchange);
             }
             case "POST /api/sync/slots/master" -> takeOverMaster(exchange);
             case "POST /api/sync/slots/confirm" -> decideSlotChange(exchange, SwitchableVault::confirmSlotChange);

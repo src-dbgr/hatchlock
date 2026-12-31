@@ -418,6 +418,9 @@ if it has one).
   computer, that applies on this one only after you say that it was you. Typing the new master passphrase at the unlock says so too: from
   then on the former one no longer opens the vault here. If it was **not** you, take nothing
   over, stop syncing on all computers, and see "Something leaked?" above.
+- **A new computer is announced.** When another computer starts to sync the vault, the others say so until you choose *It is mine* on
+  each. A computer whose vault was restored from a backup counts as a new one. If it is **not** yours, stop syncing on all computers, and see
+  "Something leaked?" above.
 - **Stop syncing here…** in the same dialog ends it on this computer. The vault stays, and the other computers go on.
 - A vault that syncs cannot be re-keyed: stop syncing on all computers first.
 

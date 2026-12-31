@@ -284,6 +284,26 @@ class SyncJoinTest {
         }
 
         /** The other computer holds the change in its local index only, but has seen the file that brings it. */
+        /** The computers of the vault that the user joined are no news; whoever comes in after that is (5.8). */
+        @Test
+        void onlyLaterComputersAreNew() throws Exception {
+            try (SqliteVault pc = devices.join("pc", "mac")) {
+                devices.cycle(pc);
+                devices.cycle(mac);
+                join(ExchangeFolder.nameOf(device(mac)), null, master());
+                assertEquals(3, joined().syncDetails().devices().size());
+                assertEquals(List.of(), joined().newDevices());
+                devices.cycle(joined());
+                devices.cycle(mac);
+                assertEquals(List.of("pc", "nas"), mac.newDevices().stream().map(SyncDetails.Device::label).toList());
+            }
+            try (SqliteVault late = devices.join("late", "mac")) {
+                devices.cycle(late);
+                devices.cycle(joined());
+                assertEquals(List.of("late"), joined().newDevices().stream().map(SyncDetails.Device::label).toList());
+            }
+        }
+
         @Test
         void aSlotChangeThatTheFirstFileOnlyHeldArrives() throws Exception {
             devices.publish(mac);

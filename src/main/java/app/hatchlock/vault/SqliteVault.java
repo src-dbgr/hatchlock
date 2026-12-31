@@ -241,7 +241,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         /** A sync cycle merged something that the user can see, whatever becomes of the rest of the cycle. */
         void merged();
 
-        /** {@link #heldSlotChanges} may answer something else now. */
+        /** {@link #heldSlotChanges} or {@link #newDevices} may answer something else now. */
         void slotChanges();
 
         void locked();
@@ -4642,6 +4642,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 slotMetas.putAll(addedMetas);
                 metadata = metadata.withSlots(copy);
             }
+            boolean devicesChange = newState != null && state != null && !LocalMerge.sameDevices(state.json(), newState.json());
             if (newState != null) {
                 state = newState;
                 stateRecord = newStateRecord;
@@ -4663,7 +4664,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 masterAtUnlock = null;
             }
             rememberCommit();
-            if (slotsChange || indexed && !heldSlots.equals(knownBefore)) {
+            if (slotsChange || devicesChange || indexed && !heldSlots.equals(knownBefore)) {
                 tellSlotChanges();
             }
             if (heldSlots != null) {
@@ -5581,6 +5582,44 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /**
+     * The other devices in the registry that the user of this computer has not seen yet ({@link #seenDevices}), the
+     * earliest first (concept folder-sync 5.8). They follow from the registry and what is recorded here, not from the merge
+     * that brought them: nothing that happens in between hides one, and without the record all of them are new. An id
+     * that this computer used before is none. Reads the whole state record, as {@link #syncDetails};
+     * {@link SyncEvents#slotChanges} says when to ask again.
+     *
+     * @throws IllegalStateException if the vault does not sync through a folder
+     * @throws VaultStorageException if the local files cannot be read or written
+     */
+    synchronized List<SyncDetails.Device> newDevices() {
+        requireUnlocked();
+        FolderSetup setup = requireSyncing();
+        return LocalMerge.activeDevices(state.json()).stream()
+                .filter(d -> !d.id().equals(deviceId) && !setup.retire().contains(d.id()) && !setup.known().contains(d.id()))
+                .map(d -> new SyncDetails.Device(d.id(), d.label(), d.added(), false)).toList();
+    }
+
+    /**
+     * Ends the announcement of these devices on this computer; the vault does not change, and nothing is allowed by it.
+     *
+     * @param ids those that the user was shown, so that one that joined meanwhile is still announced. Others than those in
+     *            the registry are ignored
+     * @throws IllegalStateException if the vault does not sync through a folder
+     * @throws VaultStorageException if it cannot be recorded
+     */
+    synchronized void seenDevices(java.util.Collection<String> ids) {
+        requireUnlocked();
+        Set<String> known = new java.util.TreeSet<>(requireSyncing().known());
+        known.addAll(ids);
+        known.retainAll(liveState().devices());
+        List<String> next = List.copyOf(known);
+        if (!next.equals(identity.record().folder().known())) {
+            identity.know(next);
+            tellSlotChanges();
+        }
+    }
+
+    /**
      * What a sync cycle has to know of this vault. A moment later it may be different.
      *
      * @param unlocked     which unlock this is: while it was locked, the vault file may have been replaced
@@ -6409,6 +6448,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
         requireCopyOfThisVault(repository); // the rows in memory are those of the snapshot
         setUpSync(syncFolder, exchange, label);
+        try { // they are the vault that the user joined; whoever comes in later is new
+            seenDevices(newDevices().stream().map(SyncDetails.Device::id).toList());
+        } catch (VaultStorageException e) {
+            // then they are announced, which is no reason to end the join
+        }
     }
 
     /** Lets the cycles begin, for a vault that was opened before anyone listened. */

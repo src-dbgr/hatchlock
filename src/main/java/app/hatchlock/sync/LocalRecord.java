@@ -107,6 +107,11 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
         return new LocalRecord(counters, folder.waitingFor(master));
     }
 
+    /** With exactly these devices known to the user; only with folder sync. */
+    public LocalRecord knowing(List<String> devices) {
+        return new LocalRecord(counters, folder.knowing(devices));
+    }
+
     /** Whether this device syncs this vault through a folder; not if the setup was made for another sync id. */
     public boolean syncs(LiveState live) {
         return folder != null && belongsTo(live);
@@ -129,7 +134,8 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
         FolderSetup setup = new FolderSetup(FolderSetup.mark(live.syncId()), syncFolder, exchange, label, live.epoch(),
                 folder == null || !belongsTo(live) ? List.of() : folder.publishes(),
                 folder == null || !belongsTo(live) ? List.of() : folder.retire(),
-                folder == null || !belongsTo(live) ? null : folder.waiting());
+                folder == null || !belongsTo(live) ? null : folder.waiting(),
+                folder == null || !belongsTo(live) ? List.of() : folder.known());
         return new LocalRecord(DeviceCounters.none(device), setup.renewed(device(), live));
     }
 

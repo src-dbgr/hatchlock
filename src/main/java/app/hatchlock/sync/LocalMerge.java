@@ -450,6 +450,16 @@ public final class LocalMerge {
                 .sorted(java.util.Comparator.comparing(Device::added).thenComparing(Device::id)).toList();
     }
 
+    /** Whether two state records have the same registry of devices, or none. */
+    public static boolean sameDevices(Obj a, Obj b) {
+        return java.util.Objects.equals(devicesOf(a), devicesOf(b));
+    }
+
+    private static JsonValue devicesOf(Obj state) {
+        Obj sync = Json.obj(state.get("sync"));
+        return sync == null ? null : sync.get("devices");
+    }
+
     /** Whether the registry names a device that is not marked as removed. */
     public static boolean hasActiveDevices(Obj state) {
         return SyncState.valid(state) && SyncState.of(state).devices().values().stream().anyMatch(d -> !d.has("removed"));

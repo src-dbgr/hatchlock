@@ -83,7 +83,7 @@ export interface StateInfo {
   sync?: SyncInfo | null;
   /** Another number than before: the sync changed the vault in the background, so lists are loaded again. */
   merges?: number;
-  /** Another number than before: GET /api/sync/slots may answer something else. */
+  /** Another number than before: GET /api/sync/slots and /api/sync/new-devices may answer something else. */
   slotNews?: number;
   /** While locked: a new master passphrase of another computer may open the vault too (a hint, not sealed). */
   waitingMaster?: { keyFile: boolean } | null;
@@ -154,6 +154,14 @@ export interface HeldSlot {
   /** The master passphrase or recovery code was changed here too: the own one may stay. */
   conflict: boolean;
   possible: boolean;
+}
+
+/** Another computer that syncs the vault and that the user has not seen yet (GET /api/sync/new-devices). */
+export interface NewDevice {
+  id: string;
+  /** As that computer wrote it. */
+  label: string | null;
+  added: string;
 }
 
 export interface SyncInfo {

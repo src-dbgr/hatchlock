@@ -83,6 +83,15 @@ export const sync: Translation<typeof en> = {
     "Die letzten Änderungen konnten nicht in den Ordner gebracht werden, darum synchronisiert dieser Computer weiterhin. Versuchen Sie es später nochmals, oder beenden Sie sofort: Dann fehlen den anderen Computern vielleicht die letzten Änderungen von hier, und sie zeigen diesen Computer weiterhin an.",
   "sync.leave.anyway": "Sofort beenden",
 
+  "sync.new.one": "Ein weiterer Computer synchronisiert jetzt diesen Tresor: {name}.",
+  "sync.new.several": "{number} weitere Computer synchronisieren jetzt diesen Tresor.",
+  "sync.new.heading": "Neuer Computer",
+  "sync.new.lead": "Ein Computer, den Sie hier noch nicht bestätigt haben, synchronisiert diesen Tresor. Ist es Ihrer? Den Namen hat er sich selbst gegeben.",
+  "sync.new.mine": "Das ist meiner",
+  "sync.new.mineLabel": "Das ist meiner: {name}",
+  "sync.new.notMine":
+    "Nicht Ihrer? Dann kann jemand anderes diesen Tresor öffnen und liest jede Änderung mit. Beenden Sie die Synchronisation auf allen Computern, und wählen Sie dann unter «Sicherheit» «Ist etwas bekannt geworden?».",
+
   "sync.held.banner": {
     one: "Eine Entsperrmethode dieses Tresors wurde auf einem anderen Computer geändert.",
     other: "{count} Entsperrmethoden dieses Tresors wurden auf einem anderen Computer geändert.",
@@ -138,7 +147,7 @@ export const sync: Translation<typeof en> = {
   "sync.held.keepSubmit": "Behalten",
   "sync.held.takeSubmit": "Übernehmen",
   "sync.held.needsKeyFile": "Danach braucht dieser Tresor auch auf diesem Computer diese Schlüsseldatei; eine bisherige öffnet ihn nicht mehr.",
-  "sync.held.failed": "Ob Entsperrmethoden auf einem anderen Computer geändert wurden, liess sich gerade nicht lesen.",
+  "sync.held.failed": "Ob ein anderer Computer dazugekommen ist oder Entsperrmethoden geändert hat, liess sich gerade nicht lesen.",
   "sync.held.retry": "Nochmals versuchen",
   "sync.unlock.keyFile": "Schlüsseldatei des neuen Master-Passworts",
   "sync.unlock.keyFileHint": "Nur für das neue Master-Passwort. Lassen Sie das Feld leer, wenn Sie das bisherige eingeben.",

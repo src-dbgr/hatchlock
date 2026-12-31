@@ -256,7 +256,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
 
     // ------------------------------------------------------------------ unlock methods of the other computers (5.8)
 
-    /** Another number whenever {@link #heldSlotChanges} may answer something else, and for another vault. */
+    /** Another number whenever {@link #heldSlotChanges} or {@link #newDevices} may answer something else, and for another vault. */
     public long slotNews() {
         return schedule.slotNews();
     }
@@ -270,6 +270,28 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     public synchronized List<HeldSlotChange> heldSlotChanges() {
         current.requireSynced();
         return current.heldSlotChanges();
+    }
+
+    /**
+     * The other computers that sync the vault and that the user has not seen yet ({@link SqliteVault#newDevices}).
+     *
+     * @throws RefusedException      {@link Code#SYNC_OFF} if this computer does not sync the vault
+     * @throws VaultStorageException if this computer's sync files cannot be read
+     */
+    public synchronized List<SyncDetails.Device> newDevices() {
+        current.requireSynced();
+        return current.newDevices();
+    }
+
+    /**
+     * The user has seen these computers ({@link SqliteVault#seenDevices}).
+     *
+     * @throws RefusedException      {@link Code#SYNC_OFF} if this computer does not sync the vault
+     * @throws VaultStorageException if it cannot be recorded
+     */
+    public synchronized void seenDevices(java.util.Collection<String> ids) {
+        current.requireSynced();
+        current.seenDevices(ids);
     }
 
     /**

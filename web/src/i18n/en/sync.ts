@@ -80,6 +80,16 @@ export const sync = {
     "The last changes could not be brought into the folder, so this computer still syncs. Try again later, or stop at once: the other computers may then miss the last changes made here and keep showing this computer.",
   "sync.leave.anyway": "Stop at once",
 
+  // Computers that the user has not seen yet
+  "sync.new.one": "Another computer now syncs this vault: {name}.",
+  "sync.new.several": "{number} other computers now sync this vault.",
+  "sync.new.heading": "New computer",
+  "sync.new.lead": "A computer that you have not confirmed here yet syncs this vault. Is it yours? Its name is what it calls itself.",
+  "sync.new.mine": "It is mine",
+  "sync.new.mineLabel": "It is mine: {name}",
+  "sync.new.notMine":
+    "Not yours? Then someone else can open this vault and reads every change. Stop syncing on all computers, then choose “Something leaked?” under Security.",
+
   // Unlock methods of other computers
   "sync.held.banner": {
     one: "An unlock method of this vault was changed on another computer.",
@@ -133,7 +143,7 @@ export const sync = {
   "sync.held.keepSubmit": "Keep it",
   "sync.held.takeSubmit": "Take it over",
   "sync.held.needsKeyFile": "From then on this vault needs that key file on this computer too; a former key file no longer opens it.",
-  "sync.held.failed": "Whether unlock methods were changed on another computer could not be read just now.",
+  "sync.held.failed": "Whether another computer joined or changed unlock methods could not be read just now.",
   "sync.held.retry": "Try again",
   "sync.unlock.keyFile": "Key file of the new master passphrase",
   "sync.unlock.keyFileHint": "Only for the new master passphrase. Leave it empty if you type the former one.",

@@ -25,9 +25,10 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * @param publishes this device's last publishes, at most {@link #MAX_PUBLISHES}, their numbers increasing
  * @param retire    ids this computer used before and may have published under: to be marked as removed in the registry
  * @param waiting   the master slot that waits for the user at the unlock; null for none
+ * @param known     ids of the other devices that the user of this computer has seen; every other one is new to them
  */
 public record FolderSetup(String vault, String folder, String exchange, String label, String epoch,
-                          List<Publish> publishes, List<String> retire, WaitingMaster waiting) {
+                          List<Publish> publishes, List<String> retire, WaitingMaster waiting, List<String> known) {
 
     static final int MAX_PUBLISHES = 16;
     private static final List<String> KEYS =
@@ -40,6 +41,7 @@ public record FolderSetup(String vault, String folder, String exchange, String l
     public FolderSetup {
         publishes = List.copyOf(publishes);
         retire = List.copyOf(retire);
+        known = List.copyOf(known);
     }
 
     static String mark(String syncId) {
@@ -58,7 +60,7 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         if (next.size() > MAX_PUBLISHES) {
             next.removeFirst();
         }
-        return new FolderSetup(vault, folder, exchange, label, inEpoch, next, retire, waiting);
+        return new FolderSetup(vault, folder, exchange, label, inEpoch, next, retire, waiting, known);
     }
 
     /** For a new device id in the place of {@code old}. */
@@ -70,11 +72,15 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         if (ids.size() > SyncMerge.MAX_DEVICES) { // more than a registry holds
             ids.removeFirst();
         }
-        return new FolderSetup(vault, folder, exchange, label, live.epoch(), List.of(), ids, waiting);
+        return new FolderSetup(vault, folder, exchange, label, live.epoch(), List.of(), ids, waiting, known);
     }
 
     FolderSetup waitingFor(WaitingMaster master) {
-        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, master);
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, master, known);
+    }
+
+    FolderSetup knowing(List<String> devices) {
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, devices);
     }
 
     Obj toJson() {
@@ -85,7 +91,10 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         Obj json = Json.object("vault", new Str(vault), "folder", new Str(folder), "exchange", new Str(exchange),
                 "label", new Str(label), "epoch", new Str(epoch), "publishes", new JsonValue.Arr(list),
                 "retire", SyncState.strArray(retire));
-        return waiting == null ? json : Json.with(json, "waiting", waiting.toJson());
+        if (waiting != null) {
+            json = Json.with(json, "waiting", waiting.toJson());
+        }
+        return known.isEmpty() ? json : Json.with(json, "known", SyncState.strArray(known));
     }
 
     /** @throws RuntimeException if it is not what {@link #toJson} makes */
@@ -99,16 +108,25 @@ public record FolderSetup(String vault, String folder, String exchange, String l
             publishes.add(new Publish(seq, text(IDENT, publish.get("ident"))));
             last = seq;
         }
-        List<String> retire = new ArrayList<>();
-        for (JsonValue item : ((JsonValue.Arr) json.get("retire")).items()) {
-            retire.add(text(DEVICE, item));
-        }
+        List<String> retire = devices(json.get("retire"));
+        List<String> known = json.keys().contains("known") ? devices(json.get("known")) : List.of();
+        require(known.isEmpty() != json.keys().contains("known"));
         WaitingMaster waiting = json.keys().contains("waiting") ? WaitingMaster.of((Obj) json.get("waiting")) : null;
-        require(json.members().size() == KEYS.size() + (waiting == null ? 0 : 1) && json.keys().containsAll(KEYS)
-                && publishes.size() <= MAX_PUBLISHES && retire.size() <= SyncMerge.MAX_DEVICES);
+        require(json.members().size() == KEYS.size() + (waiting == null ? 0 : 1) + (known.isEmpty() ? 0 : 1)
+                && json.keys().containsAll(KEYS)
+                && publishes.size() <= MAX_PUBLISHES);
         return new FolderSetup(text(MARK, json.get("vault")), ((Str) json.get("folder")).value(),
                 ((Str) json.get("exchange")).value(), ((Str) json.get("label")).value(),
-                text(EPOCH, json.get("epoch")), publishes, retire, waiting);
+                text(EPOCH, json.get("epoch")), publishes, retire, waiting, known);
+    }
+
+    private static List<String> devices(JsonValue value) {
+        List<String> ids = new ArrayList<>();
+        for (JsonValue item : ((JsonValue.Arr) value).items()) {
+            ids.add(text(DEVICE, item));
+        }
+        require(ids.size() <= SyncMerge.MAX_DEVICES);
+        return ids;
     }
 
     private static String text(Pattern pattern, JsonValue value) {

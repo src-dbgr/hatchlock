@@ -128,6 +128,53 @@ describe("the sync of this computer", () => {
   });
 });
 
+describe("a new computer", () => {
+  const PC = { id: "0b5e55ed", label: "PC\u202Eevil", added: "2026-12-30T09:00:00Z" };
+  const NAS = { id: "0b5e55ee", label: "", added: "2026-12-31T09:00:00Z" };
+
+  it("is announced above the list until the user says that it is theirs", async () => {
+    const mock = synced();
+    mock.server.newDevices = [PC];
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    const banner = await screen.findByRole("region", { name: "New computer" });
+    expect(within(banner).getByText(/now syncs this vault: PC\?evil\./)).toBeTruthy();
+    await user.click(within(banner).getByRole("button", { name: "Review" }));
+    const dialog = await screen.findByRole("dialog", { name: "Sync" });
+    const mine = await within(dialog).findByRole("button", { name: "It is mine: PC?evil" });
+    expect(within(dialog).getByText(/Not yours\?.*Stop syncing on all computers/)).toBeTruthy();
+    expect({ violations: await axeViolations() }).toEqual({ violations: [] });
+    expect(mock.callsTo("POST", "/api/sync/new-devices/seen"), "looking is no answer").toHaveLength(0);
+    await user.click(mine);
+    await waitFor(() => expect(screen.queryByText("New computer")).toBeNull());
+    expect(JSON.parse(text(mock.callsTo("POST", "/api/sync/new-devices/seen")[0]!.body))).toEqual({ ids: [PC.id] });
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Sync now" }));
+    expect(screen.queryByRole("region", { name: "New computer" })).toBeNull();
+  });
+
+  it("is one of several, each with its own answer", async () => {
+    const mock = synced();
+    mock.server.newDevices = [PC, NAS];
+    const { user, dialog } = await openSync();
+    expect(screen.getByText("2 other computers now sync this vault.")).toBeTruthy();
+    await user.click(await within(dialog).findByRole("button", { name: "It is mine: Computer without a name (0b5e55ee)" }));
+    await waitFor(() => expect(mock.server.newDevices).toEqual([PC]));
+    await waitFor(() => expect(within(dialog).queryByRole("button", { name: /0b5e55ee/ })).toBeNull());
+    expect(within(dialog).getByRole("button", { name: "It is mine: PC?evil" })).toBeTruthy();
+  });
+
+  it("stays announced if the answer did not arrive", async () => {
+    const mock = synced();
+    mock.server.newDevices = [PC];
+    mock.overrides.push((_, url) => (url === "/api/sync/new-devices/seen" ? new Response('{"error":"Cannot write","reason":"VAULT_STORAGE"}', { status: 500 }) : null));
+    const { user, dialog } = await openSync();
+    await user.click(await within(dialog).findByRole("button", { name: /^It is mine/ }));
+    await waitFor(() => expect(toasts()).not.toHaveLength(0));
+    expect(within(dialog).getByRole("button", { name: /^It is mine/ })).toBeTruthy();
+  });
+});
+
 describe("unlock methods of other computers", () => {
   it("are announced above the list, and nothing without them", async () => {
     const mock = synced();
