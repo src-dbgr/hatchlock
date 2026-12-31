@@ -88,6 +88,9 @@ export class MockServer {
 
   /** The remembered Pwned Passwords file (GET /api/state "breachFile"). */
   breachFile: string | null;
+  /** The folder sync of the open vault (GET /api/state "sync"); null: none. A test that plays another computer raises "merges". */
+  sync: { state: "SYNCING" | "SYNCED" | "PAUSED"; problem: string | null; complete: string | null; waiting: boolean } | null = null;
+  merges = 1;
 
   constructor(options: MockOptions = {}) {
     this.breachFile = options.breachFile ?? null;
@@ -185,7 +188,7 @@ export class MockServer {
 
     if (route === "GET /api/state") {
       const unlocked = vault.state === "UNLOCKED";
-      return json(200, { ...dir.info(), bridge: this.bridge.info(unlocked, unlocked ? vault.browserAccess : null), breachFile: this.breachFile });
+      return json(200, { ...dir.info(), bridge: this.bridge.info(unlocked, unlocked ? vault.browserAccess : null), breachFile: this.breachFile, sync: unlocked ? this.sync : null, merges: this.merges });
     }
     const browsers = this.routeBrowsers(method, path, body);
     if (browsers !== null) return browsers;

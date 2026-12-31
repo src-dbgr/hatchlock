@@ -69,21 +69,33 @@ export function Vault() {
 
   const [loadCount, setLoadCount] = useState(0);
   const reloadEntries = () => setLoadCount((n) => n + 1);
+  const loading = useRef(false);
+  /** A change made in this tab. A list that is on its way may be from before it, so it is asked for again. */
+  const changeEntries = (change: (list: Entry[]) => Entry[]) => {
+    setEntries((list) => change(list ?? []));
+    if (loading.current) reloadEntries();
+  };
 
+  // info.merges: the folder sync merged another computer's change in the background
   useEffect(() => {
     let cancelled = false;
+    loading.current = true;
     api.listEntries().then(
       (list) => {
-        if (!cancelled) setEntries(list);
+        if (cancelled) return;
+        loading.current = false;
+        setEntries(list);
       },
       (err: unknown) => {
-        if (!cancelled) handleError(err);
+        if (cancelled) return;
+        loading.current = false;
+        handleError(err);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [handleError, loadCount]);
+  }, [handleError, loadCount, info.merges]);
 
   useIdleTimeout(
     info.idleLockSeconds,
@@ -206,7 +218,7 @@ export function Vault() {
   };
 
   const upsert = (entry: Entry) => {
-    setEntries((list) => [...(list ?? []).filter((e) => e.id !== entry.id), entry].sort(compareEntries));
+    changeEntries((list) => [...list.filter((e) => e.id !== entry.id), entry].sort(compareEntries));
   };
 
   const closeDialog = () => setDialog(null);
@@ -226,7 +238,7 @@ export function Vault() {
   const remove = async (entry: Entry) => {
     try {
       await api.deleteEntry(entry.id);
-      setEntries((list) => (list ?? []).filter((e) => e.id !== entry.id));
+      changeEntries((list) => list.filter((e) => e.id !== entry.id));
       setDialog(null);
       notify(t("vault.toast.deleted", { site: entry.site }), "success");
     } catch (err) {
@@ -269,7 +281,7 @@ export function Vault() {
   const moveToTrash = async (entry: Entry) => {
     try {
       await api.trashEntry(entry.id);
-      setEntries((list) => (list ?? []).filter((e) => e.id !== entry.id));
+      changeEntries((list) => list.filter((e) => e.id !== entry.id));
       headingRef.current?.focus(); // its card, which had the focus, is gone
       notify(t("vault.toast.movedToTrash", { site: entry.site }), "success", { label: t("common.undo"), onSelect: () => void restore(entry) });
     } catch (err) {
@@ -293,7 +305,7 @@ export function Vault() {
   const deleteVersion = async (entry: Entry) => {
     try {
       await api.deleteConflictVersion(entry.id);
-      setEntries((list) => (list ?? []).filter((e) => e.id !== entry.id));
+      changeEntries((list) => list.filter((e) => e.id !== entry.id));
       setDialog(null);
       headingRef.current?.focus();
       notify(t("vault.conflict.deleted", { site: entry.site }), "success");
@@ -690,7 +702,7 @@ export function Vault() {
         ) : null}
         {dialog?.kind === "rotation" ? <RotationDialog onClose={closeDialog} entries={entries} onEntriesChanged={reloadEntries} /> : null}
         {dialog?.kind === "browsers" ? <BrowsersDialog onClose={closeDialog} /> : null}
-        {dialog?.kind === "health" ? <HealthDialog focus={dialog.focus} onClose={closeDialog} onShow={showEntry} onTrashed={(trashed) => setEntries((list) => (list ?? []).filter((e) => e.id !== trashed.id))} /> : null}
+        {dialog?.kind === "health" ? <HealthDialog focus={dialog.focus} onClose={closeDialog} onShow={showEntry} onTrashed={(trashed) => changeEntries((list) => list.filter((e) => e.id !== trashed.id))} /> : null}
         {dialog?.kind === "renameTag" ? <RenameTagDialog tag={dialog.tag} count={dialog.count} onClose={closeDialog} onRenamed={tagRenamed} /> : null}
         {dialog?.kind === "quit" ? (
           <ConfirmDialog title={t("vault.quit.title")} confirmLabel={t("vault.quit.confirm")} onClose={closeDialog} onConfirm={quit}>

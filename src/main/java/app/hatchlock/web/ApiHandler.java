@@ -64,6 +64,7 @@ import app.hatchlock.vault.MergeOutcome;
 import app.hatchlock.vault.RekeyOutcome;
 import app.hatchlock.vault.RotationList;
 import app.hatchlock.vault.SwitchableVault;
+import app.hatchlock.vault.SyncOverview;
 import app.hatchlock.vault.PasswordHealth;
 import app.hatchlock.vault.TagRename;
 import app.hatchlock.vault.UnfinishedTransactionException;
@@ -250,7 +251,15 @@ final class ApiHandler implements HttpHandler {
     record StateDto(String state, KdfDto kdf, int idleLockSeconds, int minMasterLength, KeyFileDto keyFile,
                     VaultNameDto vault, String version, TooNewDto tooNew, int format, ReadOnlyDto readOnly,
                     SlotsDto slots, RecoveryCodeDto recoveryCode, RotationStateDto rotation,
-                    BridgeService.UiState bridge, String breachFile) {
+                    BridgeService.UiState bridge, String breachFile, SyncDto sync, long merges) {
+    }
+
+    /** The folder sync while the vault is unlocked and syncs on this computer (docs/API.md, GET /api/state). */
+    record SyncDto(String state, String problem, String complete, boolean waiting) {
+        static SyncDto of(SyncOverview sync) {
+            return sync == null ? null : new SyncDto(sync.state().name(), sync.problem(),
+                    sync.complete() == null ? null : sync.complete().toString(), sync.waiting());
+        }
     }
 
     /** The open rotation list of the last re-key while unlocked: since when (ISO-8601) and how many entries are open. */
@@ -1108,7 +1117,8 @@ final class ApiHandler implements HttpHandler {
                 new VaultNameDto(currentVaultName()), Version.current().orElse(null), tooNew(), vault.format(),
                 vault.readOnly().map(ReadOnlyDto::of).orElse(null), SlotsDto.of(vault.slots()), recoveryCodeDto(),
                 vault.rotationSummary().map(r -> new RotationStateDto(r.since().toString(), r.open())).orElse(null),
-                bridge.uiState(), breachFiles.path());
+                bridge.uiState(), breachFiles.path(), vaults == null ? null : SyncDto.of(vaults.syncOverview()),
+                vaults == null ? 0 : vaults.syncMerges());
     }
 
     private TooNewDto tooNew() {

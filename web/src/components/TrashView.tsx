@@ -27,21 +27,31 @@ export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestor
   const [busyId, setBusyId] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
+  useEffect(() => headingRef.current?.focus(), []);
+
+  const [loadCount, setLoadCount] = useState(0);
+  const loading = useRef(false);
+
+  // info.merges: the folder sync merged another computer's change in the background
   useEffect(() => {
-    headingRef.current?.focus();
     let cancelled = false;
+    loading.current = true;
     api.listTrash().then(
       (list) => {
-        if (!cancelled) setEntries(list);
+        if (cancelled) return;
+        loading.current = false;
+        setEntries(list);
       },
       (err: unknown) => {
-        if (!cancelled) handleError(err);
+        if (cancelled) return;
+        loading.current = false;
+        handleError(err);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [handleError]);
+  }, [handleError, loadCount, info.merges]);
 
   const failed = (err: unknown) => {
     handleError(err);
@@ -50,6 +60,7 @@ export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestor
 
   const removeFromList = (id: string) => {
     setEntries((list) => (list ?? []).filter((e) => e.id !== id));
+    if (loading.current) setLoadCount((n) => n + 1); // that list may be from before
     headingRef.current?.focus();
   };
 
