@@ -465,6 +465,7 @@ class SyncScheduleTest {
     };
     private volatile Runnable beforePublish = () -> {
     };
+    private SnapshotsOutcome merged;
 
     /** Two computers; the app has the first one's vault, whose first cycle is done. */
     private void twoComputers(Times times) throws Exception {
@@ -503,10 +504,14 @@ class SyncScheduleTest {
         twoComputers(new Times(Duration.ofMillis(20), LONG, Duration.ofMillis(100), LONG, LONG, Duration.ZERO, Duration.ZERO,
                 Duration.ZERO));
         long before = app.syncMerges();
+        SnapshotsOutcome earlier = app.syncStatus().last().merged(); // of the first cycle
         devices.publish(pc); // the same content under another number
-        java.util.concurrent.atomic.AtomicInteger merges = new java.util.concurrent.atomic.AtomicInteger();
-        beforeMerge = merges::incrementAndGet;
-        until("it was merged", () -> merges.get() > 0);
+        until("it was merged", () -> {
+            SyncCycle.Report last = app.syncStatus().last();
+            merged = last != null && last.merged() != null && last.merged() != earlier && !last.merged().files().isEmpty() ? last.merged() : merged;
+            return merged != null;
+        });
+        assertTrue(merged.changed(), "the vault remembers the number");
         assertEquals(before, app.syncMerges(), "nothing to see");
 
         beforeMerge = () -> {
