@@ -23,6 +23,16 @@ public record SyncDetails(String folder, String exchange, String label, List<Dev
     public record Device(String id, String label, Instant added, boolean self) {
     }
 
+    /**
+     * A device that the user of this computer has not seen yet. All of it is what the device or another one wrote.
+     *
+     * @param label   null if it was removed: then nobody knows its name any more
+     * @param added   null as well
+     * @param removed when it was marked as removed; null if it was not. Its edits up to then were merged all the same
+     */
+    public record NewDevice(String id, String label, Instant added, Instant removed) {
+    }
+
     static final SyncDetails OFF = new SyncDetails(null, null, null, List.of(), null);
 
     SyncDetails copiedBy(SyncFolderCheck.CopiedBy service) {

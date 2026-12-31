@@ -278,7 +278,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
      * @throws RefusedException      {@link Code#SYNC_OFF} if this computer does not sync the vault
      * @throws VaultStorageException if this computer's sync files cannot be read
      */
-    public synchronized List<SyncDetails.Device> newDevices() {
+    public synchronized List<SyncDetails.NewDevice> newDevices() {
         current.requireSynced();
         return current.newDevices();
     }

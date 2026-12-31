@@ -159,9 +159,11 @@ export interface HeldSlot {
 /** Another computer that syncs the vault and that the user has not seen yet (GET /api/sync/new-devices). */
 export interface NewDevice {
   id: string;
-  /** As that computer wrote it. */
+  /** As that computer wrote it; null once it is removed. */
   label: string | null;
-  added: string;
+  added: string | null;
+  /** When it was removed from the sync, after its changes had arrived; null if it still syncs. */
+  removed: string | null;
 }
 
 export interface SyncInfo {

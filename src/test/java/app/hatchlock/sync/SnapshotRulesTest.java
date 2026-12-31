@@ -90,6 +90,7 @@ class SnapshotRulesTest {
         assertEquals("epoch", problem(p -> p.state.pubEpoch = OTHER_EPOCH));
         assertEquals("publisher", problem(p -> p.state.pubDev = A));
         assertEquals("publisher", problem(p -> p.state.pubSeq = 8));
+        assertEquals("unregistered", problem(p -> p.state.devices.remove(B)), "it would change entries here unannounced");
     }
 
     // ------------------------------------------------------------------ a reason to publish

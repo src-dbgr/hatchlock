@@ -587,7 +587,8 @@ class SnapshotMergeRefusalTest {
             header.dev = HexFormat.of().parseHex("ffffffff");
             asAVault(payload, header, vault -> {
                 vault.moveEntryForTest(id(vault, "s.example"));
-                vault.rewriteStateForTest(VaultState.parse(new String(vault.stateForTest().json().canonical(), UTF_8)
+                vault.rewriteStateForTest(VaultState.parse(new String(LocalMerge.registered(vault.stateForTest().json(),
+                        "ffffffff", "x", Set.of(), "2026-12-30T08:00:00Z").canonical(), UTF_8)
                         .replace("\"dev\":\"" + device(pc), "\"dev\":\"ffffffff").getBytes(UTF_8)));
             });
         });
@@ -620,6 +621,20 @@ class SnapshotMergeRefusalTest {
         } while (java.util.Arrays.compareUnsigned(bad.header().ident(), good.header().ident()) > 0);
         assertEquals(List.of(Verdict.CONTRADICTS, Verdict.MERGED), verdicts(mac.mergeSnapshots(List.of(bad, good))));
         assertEquals("[by the pc]", notes(mac, "a.example"));
+    }
+
+    /** Whoever hides from the registry would change entries here without being announced (concept 5.8). */
+    @Test
+    void aPublisherThatItsOwnRegistryDoesNotNameIsRefused() throws Exception {
+        Pulled hidden = crafted((payload, header) -> {
+            header.dev = new byte[] {0, 0, 0, 7};
+            asAVault(payload, header, vault -> vault.rewriteStateForTest(VaultState.parse(
+                    new String(vault.stateForTest().json().canonical(), UTF_8)
+                            .replace("\"dev\":\"" + device(pc), "\"dev\":\"00000007").getBytes(UTF_8))));
+        });
+        SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(hidden));
+        assertEquals(List.of(Verdict.DAMAGED), verdicts(outcome));
+        assertEquals("unregistered", outcome.files().getFirst().reason());
     }
 
     /** Together, the file of a device that another one removed is still merged; so it is one by one, whatever the ids. */

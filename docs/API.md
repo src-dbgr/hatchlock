@@ -1256,9 +1256,9 @@ until the next join starts; `JOINED` and `SYNC_JOIN_CHOICE` only until the app i
 `423 RECOVERING` in that state. `NONE` after `RUNNING` means that the app was locked: ask `GET /api/state`.
 
 #### `GET /api/sync/new-devices` – computers that the user has not seen yet
-→ `200 [{ "id": "a07e55d2", "label": "iMac", "added": "<ISO-8601>" }]`: the other computers in the vault's list, without removed ones,
-that nobody confirmed on this computer yet. After a join, those that the joined vault named already are not among them. `label` and
-`added` are what the other computer wrote. Ask when `slotNews` changes.
+→ `200 [{ "id": "a07e55d2", "label": "iMac", "added": "<ISO-8601>", "removed": null }]`: the other computers in the vault's list that
+nobody confirmed on this computer yet; after a join all of them. `removed`: when it was removed from the sync, with `label` and `added` `null`: what it
+changed before was taken in. Those removed before the sync was set up here are not listed. All of it is what the other computers wrote. Ask when `slotNews` changes.
 A help to notice a stranger, not a proof that there is none: whoever has the vault's key can also write in the name of a known computer.
 · `409 SYNC_OFF` · `500 VAULT_STORAGE` this computer's sync files cannot be read.
 

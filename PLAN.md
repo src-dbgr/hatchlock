@@ -17,36 +17,43 @@ risky: security (the notice is the threat model's measure "a new device is annou
   refuted if it could take over or allow anything.
 
 ## Design
-- **New = in the registry, not marked as removed, not an id of this computer, not in `known`.** `known` is a list of device
+- **New = in the registry, not an id of this computer, not in `known`.** That includes a device that arrives already marked as
+  removed: the snapshot that brings the mark also brings its edits (8.3), so a stranger could change entries and leave unseen.
+  A mark has no name and no date, so it is announced as removed since.  `known` is a list of device
   ids in the local configuration (`FolderSetup`). Nothing is derived from a merge event, so a crash, a lost answer or a
   restart cannot lose a notice, and every doubt (a file without the list, a configuration that came back) shows it again.
-- `known` starts empty at a set-up. A move to another folder and a new id of this computer keep it. A **join** starts with the
-  devices of the snapshot that the user chose, since they are the vault that was joined; whoever comes in later is announced.
+- A set-up and a **join** start with the ids that are marked as removed by then (history); every active computer is announced once.
+  After a join the user did not pick the file it started from (8.2), and anyone who can write the folder and has the key can offer
+  one, so nobody in its registry is taken for known. A move to another folder and a new id of this computer keep `known`.
 - Only `seenDevices(ids)` adds to it: the ids that the page showed, so that one which joined meanwhile is still announced.
   Ids that the registry does not hold are ignored, and ids no longer in it dropped, so it stays within 32.
 - Not in the sealed index: that is lost on some renames and rewritten by every merge, and ids are no secret (they are the
   names of the files in the folder). Who can write this computer's local files is no attacker of the concept (section 11).
-- Limits, to be said in the docs: whoever holds the vault's key can also write under the id of a known device; a device that was
-  marked as removed before this computer saw it is not announced (its later files are ignored).
-- `slotNews` changes whenever a merge changed the registry, and after `seenDevices` (for other tabs). `GET /api/state` stays cheap.
+- Limit, to be said in the docs: whoever holds the vault's key can also write under the id of a known device.
+- One of the user's own computers appears again after a restore, or after a new set-up following "Stop at once": the guide says so.
+- "Not yours?" names the steps that work today, as for the unlock methods: stop syncing on all computers, then "Something leaked?". A
+  re-key button would be refused while the vault syncs; the concept is aligned, also that this answer needs no re-entry.
+- `seenDevices` changes memory only after the file is written; else `500 VAULT_STORAGE`, and the notice stays.
+- `slotNews` changes in every commit that changes the registry (background merge, manual merge of a copy), and after `seenDevices` (for other tabs). `GET /api/state` stays cheap.
 
 ## Changes at a glance
 - changed: `sync/FolderSetup`, `sync/LocalRecord`, `sync/LocalMerge`, `vault/DeviceIdentity`, `vault/SqliteVault`,
   `vault/SwitchableVault`, `web/ApiHandler`; `web/src` (client, types, `SyncDialog`, `Vault`, texts en and de), `web/mock/server.ts`
-- new: `GET /api/sync/new-devices` → `[{ id, label, added }]`; `POST /api/sync/new-devices/seen` `{ "ids": […] }` → 204
+- new: `GET /api/sync/new-devices` → `[{ id, label, added, removed }]`; `POST /api/sync/new-devices/seen` `{ "ids": […] }` → 204
 - docs: `docs/API.md`, `docs/user-guide.md`, `DESIGN.md`, concept 3.1, 5.8, 9.3
 - `mergeSnapshots` → registry changed → `SyncEvents.slotChanges()` → `slotNews` → the page asks both lists
 
 ## Slices
 | # | Slice (runs on its own) | Check command | expected |
 |---|-------------------------|---------------|----------|
-| 1 | The vault knows new devices: list, seen, restart, crash, join, move, new id, removed | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest='NewDevicesTest,LocalRecordTest'` | exit 0 |
+| 1 | The vault knows new devices: list, seen, failed write, restart, join, move, leave and set-up, stop at once, new id, removed, a first snapshot that marks itself, `slotNews` (also manual merge) | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest=NewDevicesTest` | exit 0 |
 | 2 | API | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest='NewDevicesApiTest'` | exit 0 |
-| 3 | Page: banner, dialog with "Not you?", texts, mock, docs | `npm --prefix web run typecheck && npm --prefix web test -- --run syncDialog a11y` | exit 0 |
+| 3 | Page: banner, dialog with "Not you?", texts, mock, docs | `npm --prefix web run typecheck && npm --prefix web test -- --run syncDialog -t "a new computer"` (red before: no such test) | exit 0 |
 
 ## Way back
-Door: two-way. Revert the commit. A build without it does not read a configuration with `known` and takes a new device id, as after
-every unreadable configuration (3.3); only builds from main can have written one.
+Door: two-way. Revert the commit. A build without it does not read a configuration with `known`: the sync is then off there until it is
+set up again, and the old id stays in the registry. The vault loses nothing. Only builds from main can have written one, and
+it is written only once the list is not empty.
 
 ## Cleanup
 PLAN.md is removed before the merge.

@@ -451,7 +451,7 @@ final class ApiHandler implements HttpHandler {
     }
 
     /** GET /api/sync/new-devices: a computer that the user has not seen yet; the label comes from that computer. */
-    record NewDeviceDto(String id, String label, String added) {
+    record NewDeviceDto(String id, String label, String added, String removed) {
     }
 
     /** POST /api/sync/new-devices/seen. */
@@ -1148,7 +1148,8 @@ final class ApiHandler implements HttpHandler {
                 requireVaults();
                 requireUnlocked();
                 Http.sendJson(exchange, 200, vaults.newDevices().stream()
-                        .map(d -> new NewDeviceDto(d.id(), d.label(), d.added().toString())).toList());
+                        .map(d -> new NewDeviceDto(d.id(), d.label(), d.added() == null ? null : d.added().toString(),
+                                d.removed() == null ? null : d.removed().toString())).toList());
             }
             case "POST /api/sync/new-devices/seen" -> {
                 requireVaults();

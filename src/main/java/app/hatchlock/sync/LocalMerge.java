@@ -450,6 +450,19 @@ public final class LocalMerge {
                 .sorted(java.util.Comparator.comparing(Device::added).thenComparing(Device::id)).toList();
     }
 
+    /** The ids in the registry that are marked as removed, with the instant of the mark. */
+    public static java.util.SortedMap<String, java.time.Instant> removedSince(Obj state) {
+        java.util.SortedMap<String, java.time.Instant> found = new TreeMap<>();
+        if (SyncState.valid(state)) {
+            SyncState.of(state).devices().forEach((id, record) -> {
+                if (record.has("removed")) {
+                    found.put(id, java.time.Instant.parse(Json.str(record.get("removed"))));
+                }
+            });
+        }
+        return found;
+    }
+
     /** Whether two state records have the same registry of devices, or none. */
     public static boolean sameDevices(Obj a, Obj b) {
         return java.util.Objects.equals(devicesOf(a), devicesOf(b));
@@ -512,7 +525,8 @@ public final class LocalMerge {
 
     /**
      * What is wrong with the state record of a snapshot (concept 3.6 step 6), or null: it must be of this vault and
-     * say of itself what the file's header says.
+     * say of itself what the file's header says. Its publisher must be in its own registry, as {@link #published} makes
+     * sure: a device that hides there would change entries here without being announced (concept 5.8).
      */
     public static String snapshotProblem(Obj state, String syncId, String epoch, String device, long seq) {
         if (!SyncState.valid(state)) {
@@ -521,7 +535,8 @@ public final class LocalMerge {
         SyncState s = SyncState.of(state);
         return !s.vault().equals(syncId) ? "other-vault"
                 : !s.chain().getLast().equals(epoch) || !s.pub().epoch().equals(epoch) ? "epoch"
-                : !s.pub().dev().equals(device) || s.pub().seq() != seq ? "publisher" : null;
+                : !s.pub().dev().equals(device) || s.pub().seq() != seq ? "publisher"
+                : !s.devices().containsKey(device) ? "unregistered" : null;
     }
 
     /**

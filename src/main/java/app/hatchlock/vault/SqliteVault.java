@@ -5287,6 +5287,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireWritable();
         requireLocalFiles(); // they may have failed since
         LiveState before = liveState();
+        boolean anew = !identity.record().syncs(before);
         String given = deviceId;
         String device = identity.newId(heldVersions(entries.values(), tombstoneRecords), before, random);
         JsonValue.Obj next = withSetUp(before, device, setUp.label());
@@ -5305,6 +5306,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Change change = new Change();
         change.setState(VaultState.parse(next.canonical()));
         change.commit();
+        if (anew) { // who was removed by now is history, not news
+            try {
+                seenDevices(LocalMerge.removedSince(state.json()).keySet());
+            } catch (VaultStorageException e) {
+                // then they are announced
+            }
+        }
     }
 
     /**
@@ -5583,7 +5591,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /**
      * The other devices in the registry that the user of this computer has not seen yet ({@link #seenDevices}), the
-     * earliest first (concept folder-sync 5.8). They follow from the registry and what is recorded here, not from the merge
+     * earliest first, then those that are marked as removed (concept folder-sync 5.8). They follow from the registry and what is recorded here, not from the merge
      * that brought them: nothing that happens in between hides one, and without the record all of them are new. An id
      * that this computer used before is none. Reads the whole state record, as {@link #syncDetails};
      * {@link SyncEvents#slotChanges} says when to ask again.
@@ -5591,12 +5599,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @throws IllegalStateException if the vault does not sync through a folder
      * @throws VaultStorageException if the local files cannot be read or written
      */
-    synchronized List<SyncDetails.Device> newDevices() {
+    synchronized List<SyncDetails.NewDevice> newDevices() {
         requireUnlocked();
         FolderSetup setup = requireSyncing();
-        return LocalMerge.activeDevices(state.json()).stream()
-                .filter(d -> !d.id().equals(deviceId) && !setup.retire().contains(d.id()) && !setup.known().contains(d.id()))
-                .map(d -> new SyncDetails.Device(d.id(), d.label(), d.added(), false)).toList();
+        Set<String> own = new HashSet<>(setup.retire());
+        own.add(deviceId);
+        List<SyncDetails.NewDevice> found = new ArrayList<>();
+        LocalMerge.activeDevices(state.json()).forEach(d -> found.add(new SyncDetails.NewDevice(d.id(), d.label(), d.added(), null)));
+        LocalMerge.removedSince(state.json()).forEach((id, at) -> found.add(new SyncDetails.NewDevice(id, null, null, at)));
+        found.removeIf(d -> own.contains(d.id()) || setup.known().contains(d.id()));
+        return List.copyOf(found);
     }
 
     /**
@@ -6448,11 +6460,6 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
         requireCopyOfThisVault(repository); // the rows in memory are those of the snapshot
         setUpSync(syncFolder, exchange, label);
-        try { // they are the vault that the user joined; whoever comes in later is new
-            seenDevices(newDevices().stream().map(SyncDetails.Device::id).toList());
-        } catch (VaultStorageException e) {
-            // then they are announced, which is no reason to end the join
-        }
     }
 
     /** Lets the cycles begin, for a vault that was opened before anyone listened. */

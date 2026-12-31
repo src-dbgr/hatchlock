@@ -469,7 +469,7 @@ Every file in the exchange folder is **untrusted** until authenticated, whoever 
    (4.2); the last element of its epoch chain is the header's `epoch`, which is also the first 8
    bytes of SHA-256 of the payload's `token_salt`; the header's `unlock` block equals the payload's
    `vault` row parameters and its master and passkey slots; `sync.pub.dev` and `sync.pub.seq` equal
-   the header's; its manifest record hashes to `ident`. Against (K)
+   the header's; `sync.devices` names that device, removed or not (one that hid there would never be announced, 5.8); its manifest record hashes to `ident`. Against (K)
    (section 11) these checks give no authenticity: a holder of a former `DK` knows `sync.vault`
    and the chain; 7.2 handles that.
 7. The **chunks** of every attachment header that the live vault does not hold yet are read one at
@@ -884,12 +884,13 @@ service's history with an old slot secret (12.3, H3).
    * **a new recovery slot:** "Was this you? Recovery code 4 was made on MacBook on 14 Dec.";
    * **a passkey or device slot added or removed elsewhere:** "Was this you?";
    * **a new device in the registry** (4.2): "New device <label> joined sync. Not you? Re-key now." New is every device in the
-     registry that is neither removed, nor this computer under any of its ids, nor confirmed here before. The confirmed ids are in
+     registry that is neither this computer under an id it knows of, nor confirmed here before. That includes one that arrives marked as
+     removed, since the snapshot that brings the mark brings its edits too (8.3); only its id and the instant of the mark are left to show. The confirmed ids are in
      this computer's configuration (3.1), so nothing hangs on the merge that brought a device: a crash loses no notice, and a lost
-     configuration shows it again. A joining computer starts with those that the joined vault names (8.2), a set-up with none; a
-     move to another folder and a new id of this computer keep them. The answer needs no re-entry, since it changes nothing in the vault.
-     It is a help, no proof: a holder of `DK` can also write under a known id, and a device marked as removed before this one
-     saw it is not announced.
+     configuration shows it again. A set-up and a join start with those that were removed by then, so every active device is asked about once: nobody vouches for
+     the file that a join starts from (8.2). A move to another folder and a new id of this computer keep them. "Not you?" says what to do
+     (stop syncing everywhere, then re-key), since a re-key is refused while the vault syncs. Unlike the changes above and below, the answer needs
+     no re-entry: it changes nothing in the vault. It is a help, no proof: a holder of `DK` can also write under a known id.
 
    Everything but a new master also needs a re-entry with the master this device has, as every other change of the slots.
    What is applied is the very slot that was shown: if the device's next snapshot brought another one under the same id

@@ -81,14 +81,17 @@ export const sync = {
   "sync.leave.anyway": "Stop at once",
 
   // Computers that the user has not seen yet
-  "sync.new.one": "Another computer now syncs this vault: {name}.",
-  "sync.new.several": "{number} other computers now sync this vault.",
-  "sync.new.heading": "New computer",
-  "sync.new.lead": "A computer that you have not confirmed here yet syncs this vault. Is it yours? Its name is what it calls itself.",
+  "sync.new.one": "Another computer syncs this vault: {name}.",
+  "sync.new.oneRemoved": "Another computer changed this vault and was then removed from the sync: {name}.",
+  "sync.new.several": "{number} other computers sync this vault or did so.",
+  "sync.new.removed": "removed from the sync on {date}; its changes arrived before",
+  "sync.new.heading": "New computers",
+  "sync.new.lead": "You have not confirmed these computers here yet. Are they yours? A name is what the computer calls itself. One of your own shows up again after a backup was restored or the sync was set up anew.",
+  "sync.new.sameName": "Another computer in the list below has the same name: this may be that one from before, or someone who copied the name.",
   "sync.new.mine": "It is mine",
   "sync.new.mineLabel": "It is mine: {name}",
   "sync.new.notMine":
-    "Not yours? Then someone else can open this vault and reads every change. Stop syncing on all computers, then choose “Something leaked?” under Security.",
+    "Not yours? Then someone else can open this vault and read its changes. Stop syncing on all computers, then choose “Something leaked?” under Security.",
 
   // Unlock methods of other computers
   "sync.held.banner": {

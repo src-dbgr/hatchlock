@@ -44,11 +44,11 @@ class NewDevicesTest extends HeldSlots {
     }
 
     private static List<String> labels(SqliteVault vault) {
-        return vault.newDevices().stream().map(SyncDetails.Device::label).toList();
+        return vault.newDevices().stream().map(SyncDetails.NewDevice::label).toList();
     }
 
     private static void seen(SqliteVault vault) {
-        vault.seenDevices(vault.newDevices().stream().map(SyncDetails.Device::id).toList());
+        vault.seenDevices(vault.newDevices().stream().map(SyncDetails.NewDevice::id).toList());
     }
 
     private void reopenMac() throws Exception {
@@ -57,7 +57,7 @@ class NewDevicesTest extends HeldSlots {
 
     @Test
     void itIsAnnouncedUntilTheUserHasSeenItAlsoAfterARestart() throws Exception {
-        SyncDetails.Device found = mac.newDevices().getFirst();
+        SyncDetails.NewDevice found = mac.newDevices().getFirst();
         assertEquals(List.of("pc"), labels(mac));
         assertEquals(SyncedDevices.device(pc), found.id());
         reopenMac();
@@ -109,12 +109,38 @@ class NewDevicesTest extends HeldSlots {
     }
 
     @Test
-    void aRemovedOneIsNotAnnounced() throws Exception {
-        assertNull(new SyncCycle(pc, java.time.InstantSource.system()).leave(pc.syncToken()).problem());
-        listen();
+    void aKnownOneThatIsRemovedIsNoNews() throws Exception {
+        seen(mac);
+        leave(pc);
         devices.cycle(mac);
-        assertEquals(1, news);
         assertEquals(List.of(), mac.newDevices());
+    }
+
+    private static void leave(SqliteVault vault) {
+        assertNull(new SyncCycle(vault, java.time.InstantSource.system()).leave(vault.syncToken()).problem());
+    }
+
+    /** Its first and only snapshot brings edits and marks its own id: the edits are merged, so the user hears of it. */
+    @Test
+    void oneThatComesAndLeavesAtOnceIsAnnounced() throws Exception {
+        seen(mac);
+        listen();
+        try (SqliteVault stranger = devices.join("stranger", "pc")) {
+            SyncedDevices.edit(stranger, "a.example", "by a stranger");
+            String id = SyncedDevices.device(stranger);
+            leave(stranger);
+            devices.cycle(mac);
+            assertEquals("[by a stranger]", SyncedDevices.notes(mac, "a.example"));
+            assertEquals(1, news);
+            SyncDetails.NewDevice found = mac.newDevices().getFirst();
+            assertEquals(1, mac.newDevices().size());
+            assertEquals(id, found.id());
+            assertNull(found.label());
+            assertNull(found.added());
+            org.junit.jupiter.api.Assertions.assertNotNull(found.removed());
+            seen(mac);
+            assertEquals(List.of(), mac.newDevices());
+        }
     }
 
     /** This computer after its vault was restored: new to the others, not to itself, and it still knows the others. */
@@ -137,19 +163,46 @@ class NewDevicesTest extends HeldSlots {
         assertEquals(List.of(), mac.newDevices());
         everywhere();
         assertEquals(List.of(), mac.newDevices());
-        assertEquals(List.of(SyncedDevices.device(mac)), pc.newDevices().stream().map(SyncDetails.Device::id).toList());
+        assertEquals(List.of(SyncedDevices.device(mac)), pc.newDevices().stream().map(SyncDetails.NewDevice::id).toList());
     }
 
     @Test
-    void anotherFolderChangesNothingAndANewSetUpAsksAgain() throws Exception {
-        seen(mac);
+    void anotherFolderChangesNothing() throws Exception {
+        String shown = mac.newDevices().getFirst().id();
         mac.setUpSync(Files.createDirectories(dir.resolve("other")), "family", "mac");
+        assertEquals(List.of("pc"), labels(mac), "still to be answered");
+        mac.seenDevices(List.of(shown));
+        mac.setUpSync(Files.createDirectories(dir.resolve("third")), "family", "mac");
         assertEquals(List.of(), mac.newDevices());
-        mac.forgetSync(mac.syncToken());
+    }
+
+    /** Whoever was removed before a set-up is history; every active computer is asked about, also after "Stop at once". */
+    @Test
+    void aNewSetUpAsksAboutTheActiveOnesOnly() throws Exception {
+        seen(mac);
+        leave(mac);
         assertThrows(IllegalStateException.class, mac::newDevices);
         assertThrows(IllegalStateException.class, () -> mac.seenDevices(List.of()));
-        mac.setUpSync(Files.createDirectories(dir.resolve("third")), "family", "mac");
-        assertEquals(true, labels(mac).contains("pc"));
+        mac.setUpSync(devices.exchange().getParent(), "family", "mac");
+        assertEquals(List.of("pc"), labels(mac), "not the former id of this computer");
+        seen(mac);
+        mac.forgetSync(mac.syncToken());
+        mac.setUpSync(devices.exchange().getParent(), "family", "mac");
+        assertEquals(Set.of("pc", "mac"), Set.copyOf(labels(mac)), "its former id is still in use for all that anyone knows");
+    }
+
+    @Test
+    void aManualMergeTellsAsWell() throws Exception {
+        seen(mac);
+        try (SqliteVault nas = devices.join("nas", "pc")) {
+            devices.cycle(nas);
+        }
+        Path copy = dir.resolve("copy.db");
+        Files.copy(devices.file("nas"), copy);
+        listen();
+        mac.mergeCopy(copy);
+        assertNotEquals(0, news);
+        assertEquals(List.of("nas"), labels(mac));
     }
 
     /** If it cannot be recorded, it is still announced, and the vault goes on. */

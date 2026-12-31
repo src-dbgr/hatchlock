@@ -125,7 +125,7 @@ export class MockServer {
   /** The unlock methods of other computers that wait (GET /api/sync/slots); `master`: what opens a new master slot. */
   held: { change: MockHeldSlot; master?: string; keyFile?: string }[] = [];
   /** The other computers that the user has not seen yet (GET /api/sync/new-devices). */
-  newDevices: { id: string; label: string | null; added: string }[] = [];
+  newDevices: { id: string; label: string | null; added: string | null; removed: string | null }[] = [];
   slotNews = 1;
   /** What POST and GET /api/sync/join answer, one after the other; then the vault is joined. */
   joinAnswers: (MockResponse | "RUNNING" | "NONE")[] = [];
@@ -167,7 +167,7 @@ export class MockServer {
       this.sync = { state: "SYNCED", problem: null, complete: new Date(this.now()).toISOString(), waiting: false };
       this.hold(mockHeldSlot("a", "master"), { master: "a new master passphrase" });
       this.hold({ ...mockHeldSlot("b", "recovery"), conflict: true });
-      this.newDevices = [{ id: "77aa01ab", label: "iMac", added: "2026-12-02T09:00:00Z" }];
+      this.newDevices = [{ id: "77aa01ab", label: "iMac", added: "2026-12-02T09:00:00Z", removed: null }];
     }
     if (options.bridge === "off") {
       this.bridge.available = false;

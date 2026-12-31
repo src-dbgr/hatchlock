@@ -103,23 +103,24 @@ export function useHeldSlots(): HeldSlots {
     }
     let current = true;
     let timer: number | undefined;
-    Promise.all([api.heldSlots(), api.newDevices()]).then(
-      ([found, joined]) => {
-        if (!current) return;
-        setList(found);
-        setDevices(joined);
-        setFailed(false);
+    Promise.allSettled([api.heldSlots(), api.newDevices()]).then(([found, joined]) => {
+      if (!current) return;
+      const errors = [found, joined].flatMap((r): unknown[] => (r.status === "rejected" ? [r.reason] : []));
+      if (errors.some((err) => hasReason(err, "SYNC_OFF"))) return;
+      // one that cannot be read must not hide the other
+      if (found.status === "fulfilled") setList(found.value);
+      if (joined.status === "fulfilled") setDevices(joined.value);
+      setFailed(errors.length > 0);
+      if (errors.length === 0) {
         failures.current = 0;
-      },
-      (err: unknown) => {
-        if (!current || hasReason(err, "SYNC_OFF")) return;
-        setFailed(true);
-        // the toast once; a locked vault or an app that is gone always
-        if (failures.current === 0 || isFatal(err) || (err instanceof ApiError && err.kind === "locked")) handleError(err);
-        const wait = HELD_RETRIES_MS[failures.current++];
-        if (wait !== undefined) timer = window.setTimeout(reload, wait);
-      },
-    );
+        return;
+      }
+      // the toast once; a locked vault or an app that is gone always
+      const gone = errors.find((err) => isFatal(err) || (err instanceof ApiError && err.kind === "locked"));
+      if (failures.current === 0 || gone !== undefined) handleError(gone ?? errors[0]);
+      const wait = HELD_RETRIES_MS[failures.current++];
+      if (wait !== undefined) timer = window.setTimeout(reload, wait);
+    });
     return () => {
       current = false;
       window.clearTimeout(timer);
@@ -138,7 +139,7 @@ export function HeldSlotsBanner({ held: { list, devices, failed }, waits, onRevi
       <AlertIcon />
       <p>
         {count > 0 ? t("sync.held.banner", { count }) : null}
-        {devices.length === 1 ? <> <bdi>{t("sync.new.one", { name: deviceName(devices[0]!.label, devices[0]!.id) })}</bdi></> : null}
+        {devices.length === 1 ? <> <bdi>{t(devices[0]!.removed === null ? "sync.new.one" : "sync.new.oneRemoved", { name: deviceName(devices[0]!.label, devices[0]!.id) })}</bdi></> : null}
         {devices.length > 1 ? <> {t("sync.new.several", { number: devices.length })}</> : null}
         {failed ? <> {t("sync.held.failed")}</> : null}
         {waits ? <> {t("sync.unlock.waits")}</> : null}
@@ -472,7 +473,11 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
               <li key={device.id}>
                 <div>
                   <strong><bdi>{deviceName(device.label, device.id)}</bdi></strong>
-                  <div className="small muted">{t("sync.status.added", { date: formatDate(device.added) })}</div>
+                  <div className="small muted">
+                    {device.removed !== null ? t("sync.new.removed", { date: formatDate(device.removed) }) : device.added !== null ? t("sync.status.added", { date: formatDate(device.added) }) : null}
+                    {" · "}<span className="mono">{printable(device.id, 8)}</span>
+                  </div>
+                  {device.label !== null && details.devices.some((d) => d.id !== device.id && d.label === device.label) ? <p className="small">{t("sync.new.sameName")}</p> : null}
                 </div>
                 <button
                   type="button"
