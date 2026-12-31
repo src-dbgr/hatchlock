@@ -121,7 +121,8 @@ never goes backwards (section 5.1).
   folder looks synced: under `~/Library/Mobile Documents`, `~/Library/CloudStorage`, a folder with
   `.stfolder` (Syncthing), a file `.dropbox` or a folder `.dropbox.cache` (a folder `.dropbox` holds only the settings of the
   Dropbox app) or a `desktop.ini` of OneDrive, or a network mount (on Windows only a share opened by its name: a mapped
-  drive cannot be told from a disk). The warning offers to move the vault (`hatch vaults move`, the move rules of DESIGN 9.4).
+  drive cannot be told from a disk). iCloud also keeps `~/Documents` and `~/Desktop` if the user chose so. Nextcloud and iCloud
+  for Windows leave no trace that is looked for. The warning offers to move the vault (`hatch vaults move`, the move rules of DESIGN 9.4).
 * Per device and vault, a small **sync configuration** lives in the per-user, local, never-synced
   folder beside `locks` and `instances` (DESIGN 9.4): `sync/<sha256>.json` (owner-only; `<sha256>`
   as for the lock file), holding the sync folder's path, the exchange name, the device id, this device's label, and

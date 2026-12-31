@@ -97,7 +97,8 @@ final class SyncFolderCheck {
 
     /** The file systems of a network, as the system names them. On Windows a mapped drive cannot be told from a disk. */
     private static final Set<String> NETWORK_TYPES = Set.of("nfs", "nfs4", "cifs", "smb", "smb2", "smb3", "smbfs", "afpfs",
-            "webdav", "davfs", "fuse.davfs2", "fuse.sshfs", "fuse.rclone", "9p", "afs", "ceph", "fuse.glusterfs");
+            "webdav", "davfs", "fuse.davfs2", "fuse.sshfs", "fuse.rclone", "fuse.gvfsd-fuse", "afs", "ceph", "fuse.glusterfs",
+            "autofs"); // mounted on demand, so listed before the share itself
     /** Far above what the {@code desktop.ini} of a service has. */
     private static final int MAX_DESKTOP_INI = 64 * 1024;
 
@@ -129,6 +130,10 @@ final class SyncFolderCheck {
             return CopiedBy.ICLOUD;
         }
         Path above = folder.getParent();
+        if (above != null && (folder.endsWith("Documents") || folder.endsWith("Desktop"))
+                && isSame(folder, above.resolve("Library/Mobile Documents/com~apple~CloudDocs").resolve(folder.getFileName()))) {
+            return CopiedBy.ICLOUD; // "Desktop & Documents Folders": they stay in the home folder, and iCloud links to them
+        }
         if (above != null && above.endsWith(Path.of("Library", "CloudStorage"))) {
             String name = folder.getFileName().toString(); // the service and the account
             return name.startsWith("OneDrive") ? CopiedBy.ONEDRIVE : name.startsWith("Dropbox") ? CopiedBy.DROPBOX
@@ -142,6 +147,14 @@ final class SyncFolderCheck {
             return CopiedBy.DROPBOX;
         }
         return isOneDrive(folder.resolve("desktop.ini")) ? CopiedBy.ONEDRIVE : null;
+    }
+
+    private static boolean isSame(Path folder, Path other) {
+        try {
+            return Files.isSameFile(folder, other);
+        } catch (IOException | SecurityException e) { // mostly: there is no other
+            return false;
+        }
     }
 
     /** OneDrive gives its folder its own icon; Windows has such a file, for other icons, in many folders. */

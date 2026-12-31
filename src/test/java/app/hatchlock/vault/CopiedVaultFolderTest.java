@@ -25,8 +25,8 @@ class CopiedVaultFolderTest {
     @BeforeEach
     void aHomeFolder() throws Exception {
         top = Files.createDirectory(dir.resolve("top"));
-        // a temporary folder that is itself on a share or synced says nothing about the rules
-        assumeTrue(SyncFolderCheck.copiedBy(vaultIn("plain")) == null);
+        // the temporary folder of a computer that builds this is neither synced nor on a share: a failure here is a false alarm
+        assertNull(SyncFolderCheck.copiedBy(vaultIn("plain")));
     }
 
     private Path vaultIn(String folder) throws Exception {
@@ -42,6 +42,24 @@ class CopiedVaultFolderTest {
         assertEquals(CopiedBy.ONEDRIVE, SyncFolderCheck.copiedBy(vaultIn("Library/CloudStorage/OneDrive-Personal/a")));
         assertEquals(CopiedBy.DROPBOX, SyncFolderCheck.copiedBy(vaultIn("Library/CloudStorage/Dropbox")));
         assertNull(SyncFolderCheck.copiedBy(vaultIn("Library/Application Support")));
+    }
+
+    @Test
+    void theDocumentsFolderCountsOnlyIfICloudHasIt() throws Exception {
+        Path vault = vaultIn("Documents/a");
+        assertNull(SyncFolderCheck.copiedBy(vault));
+        Path cloud = Files.createDirectories(top.resolve("Library/Mobile Documents/com~apple~CloudDocs"));
+        assertNull(SyncFolderCheck.copiedBy(vault));
+        link(cloud.resolve("Documents"), top.resolve("Documents"));
+        assertEquals(CopiedBy.ICLOUD, SyncFolderCheck.copiedBy(vault));
+    }
+
+    private static void link(Path link, Path target) {
+        try {
+            Files.createSymbolicLink(link, target);
+        } catch (java.io.IOException | UnsupportedOperationException e) {
+            assumeTrue(false, "no links here");
+        }
     }
 
     @Test
@@ -82,20 +100,16 @@ class CopiedVaultFolderTest {
         Path vault = vaultIn("Sync");
         Files.createDirectory(top.resolve("Sync/.stfolder"));
         Path link = top.resolve("link");
-        try {
-            Files.createSymbolicLink(link, vault.getParent());
-        } catch (java.io.IOException | UnsupportedOperationException e) {
-            assumeTrue(false, "no links here");
-        }
+        link(link, vault.getParent());
         assertEquals(CopiedBy.SYNCTHING, SyncFolderCheck.copiedBy(link.resolve("vault.db")));
     }
 
     @Test
     void networkFileSystems() {
-        for (String type : new String[] {"nfs4", "cifs", "smbfs", "SMB3", "fuse.sshfs"}) {
+        for (String type : new String[] {"nfs4", "cifs", "smbfs", "SMB3", "fuse.sshfs", "autofs"}) {
             assertTrue(SyncFolderCheck.isNetworkType(type), type);
         }
-        for (String type : new String[] {"ext4", "apfs", "NTFS", "btrfs", "tmpfs", "overlay"}) {
+        for (String type : new String[] {"ext4", "apfs", "NTFS", "btrfs", "tmpfs", "overlay", "9p"}) {
             assertFalse(SyncFolderCheck.isNetworkType(type), type);
         }
     }
