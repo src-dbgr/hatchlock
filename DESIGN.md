@@ -2698,6 +2698,9 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   configuration under a new id, then the state key `sync` with this device in one transaction.
   `registerDevice` adds this device after it took a new id and marks an old id as removed, but only once its
   snapshot was merged: every device ignores the files of a removed one.
+* **Joining** (`POST /api/sync/join`). `JoinJob` runs `SwitchableVault.join` on a thread of its own, which owns the passphrase and the key
+  file and wipes them at the end; the request waits 15 s, and its outcome is told until the next lock.
+  One join at a time; it never switches away from a vault that the user went to after asking for it.
 * **This device's snapshot.** `SqliteVault.makeSnapshot` writes the publisher block, copies the vault to
   `sync/tmp`, compares the copy with the manifest (computed anew over its rows), wraps it in the envelope of
   docs/sync-1.md 14, and records its number locally before it hands the file out.

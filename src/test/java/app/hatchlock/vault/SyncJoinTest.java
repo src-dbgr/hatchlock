@@ -835,6 +835,17 @@ class SyncJoinTest {
             VaultLock.acquire(file()).close();
         }
 
+        /** The user locked while the request was still being read. */
+        @Test
+        void aLockBeforeItBeganEndsItToo() throws Exception {
+            SwitchableVault.Moment asked = app.moment();
+            app.announceLock();
+            app.lockVault();
+            assertEquals(Code.VAULT_STATE, assertThrows(RefusedException.class, () -> app.join("family", devices.exchange(), null,
+                    null, "nas", master(), null, asked)).code());
+            assertFalse(Files.exists(file()));
+        }
+
         @Test
         void aNameThatIsTakenOrInUse() throws Exception {
             TestVaults.create(app, master());

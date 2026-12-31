@@ -104,7 +104,7 @@ It serves the frontend (static files) and this JSON API under `/api`.
   HTML, `eval` or external resources (no CDN, no web fonts from elsewhere).
 - **Auto-lock.** After `idleLockSeconds` (default 300) without API requests the
   vault locks itself. Entry endpoints then answer `423`. Every authenticated
-  request except `GET /api/state` and `GET /api/entries/{id}/fields/{field}/code` (a one-time code,
+  request except `GET /api/state`, `GET /api/sync/join` and `GET /api/entries/{id}/fields/{field}/code` (a one-time code,
   which an open code view asks for once per period) counts as activity, including
   `POST /api/ping`, which the frontend sends (at most once a minute) while the
   user turns the wheel, types, touches or moves the mouse in the tab. (The frontend asks for the
@@ -390,8 +390,10 @@ below are all the server sends (a test checks this list against the server and t
 | `SLOT_NOT_REMOVABLE` | 409 | `kind`: `master` · `recovery` · `passkey` · `newer` | `POST /api/slots/remove` for a slot that is not a device slot of this version: the master and the recovery code have their own flows, passkeys are not removed by this version, and a slot of a newer version is kept as it is; nothing changed |
 | `SLOT_POLICY` | 409 | `problem`: `unknownSlot` · `tooMany` · `noRecovery` · `noMaster` | a change would leave a set of key slots the design does not allow |
 | `SYNC_FOLDER_INVALID` | 400 | `problem`: `network` · `relative` · `path` | not the full path of a folder on this computer: one that names another host, a relative one, or none at all |
+| `SYNC_JOINING` | 409 |  | `POST /api/sync/join` while another join runs |
+| `SYNC_JOIN_CHOICE` | 409 | `choices`, `unopened`, `unread`, `tooMany` | see `POST /api/sync/join`; nothing was created |
 | `SYNC_OFF` | 409 |  | `POST /api/sync/now` for a vault that this computer does not sync |
-| `SYNC_SETUP_REFUSED` | 409 | `problem`: `LABEL` · `FOLDER` · `NO_ANSWER` · `BUSY` · `VAULT_IN_FOLDER` · `EXCHANGE` · `EXCHANGE_TAKEN` · `REGISTRY_FULL` · `NO_ROOM` · `DAMAGED_STATE` | see `POST /api/sync`; the vault was not changed |
+| `SYNC_SETUP_REFUSED` | 409 | `problem`: `LABEL` · `FOLDER` · `NO_ANSWER` · `BUSY` · `VAULT_IN_FOLDER` · `EXCHANGE` · `EXCHANGE_TAKEN` · `REGISTRY_FULL` · `NO_ROOM` · `DAMAGED_STATE` · `NO_SNAPSHOT` · `NOT_DOWNLOADED` · `DAMAGED_SNAPSHOT` · `NAME_A_FILE` · `NOT_ALL_TRIED` | see `POST /api/sync` and, for the last five, `POST /api/sync/join`; nothing was changed |
 | `TAG_EMPTY` | 400 | `what`: `tag` · `newName` | `POST /api/tags/rename` with an empty tag |
 | `TAG_INVALID_CHARACTER` | 400 |  | a tag with a comma, control or format character, or not in NFC |
 | `TAG_TOO_LONG` | 400 | `max` | a tag is too long |
@@ -1203,6 +1205,45 @@ unlock methods from other computers that wait for a confirmation are dropped.
 - `RUNNING`: no result within 3 seconds. It goes on: `sync` becomes `null`, or gets a `problem`.
 
 · `423`, or `409 VAULT_STATE` if it is unlocked again: the vault was locked meanwhile · `500 VAULT_STORAGE` nothing has changed.
+
+#### `POST /api/sync/join` – add a synced vault to this computer
+Makes a new vault from the files that other computers put into a sync folder, syncs it through that folder, and opens it: it is then the
+current vault, unlocked, and the former one is locked. Needs no open vault. Secret frame with 7 fields:
+1. the name of the new vault (that of the current one if that is not created yet),
+2. the full path of the vault's folder **inside** the sync folder (e.g. `/home/me/Dropbox/family`),
+3. the name of one file in it, or empty,
+4. the `epoch` that the user chose, or empty,
+5. a name for this computer (1 to 48 bytes),
+6. the key file text, or empty (then the one given at the start with `--keyfile`, if any),
+7. the master passphrase of the synced vault.
+
+→ `200 { "result": "JOINED", "device": "MacBook", "publishedAt": "<ISO-8601>", "removed": false }`: the vault started from the state that this
+computer (`null` if unnamed) had put into the folder then; newer changes follow in the background. `removed`: another file says
+that this computer was removed from the sync.
+→ `202 { "result": "RUNNING", … }` after 15 seconds. The join goes on, and **may open the new vault later**, so a page must not let the
+user type into the present one meanwhile; ask `GET /api/sync/join`. A lock, quitting, or opening, creating, unlocking or recovering another vault
+ends it. If the folder never answers, no other join can start until the app is started again.
+· `409 SYNC_JOIN_CHOICE`: nothing was created, and the user has to choose, since the folder holds more than one state or files that could not
+be looked at. Repeat the request with the `epoch` **and** the `file` of the choice. Everything in it is what the files say; nobody vouches for it.
+  - `choices`: `{ "epoch", "file", "device", "publishedAt", "needsKeyFile", "recoveryCode", "slots", "removed", "others" }`: a state that
+    the passphrase opens, with its unlock methods (`slots` as in `GET /api/slots`, `recoveryCode` as in `GET /api/state` or `null`). `others`: by
+    epoch, what each other choice is to this one, e.g. `FORMER`: this one replaced it (a re-key); `OTHER_VAULT`.
+  - `unopened`: `{ "epoch", "files", "former" }`: states that the passphrase does not open; `former`: a choice says it replaced this one.
+  - `unread`: files that are not downloaded, being written or damaged. `tooMany`: there are more files than were looked at.
+
+· `409 SYNC_SETUP_REFUSED` with a `problem` of `POST /api/sync` (`EXCHANGE`: the vault's folder is missing or cannot be read) or `NO_SNAPSHOT` (no synced vault in the folder), `NOT_DOWNLOADED`,
+`DAMAGED_SNAPSHOT`, `NAME_A_FILE` (no file was tried: name one), `NOT_ALL_TRIED` (none opened, but not all were tried: wrong passphrase, missing key
+file, a file not downloaded yet, or name one)
+· `401 WRONG_MASTER` / `WRONG_KEY_FILE` · `400 KEY_FILE_REQUIRED` · `400 VALUE_REQUIRED` · `400 VAULT_NAME_INVALID` (the new name, or the folder's) / `VAULT_NAME_OF_COPY`
+· `400 SYNC_FOLDER_INVALID` · `409 VAULT_EXISTS` / `VAULT_IN_USE` · `409 KDF_MEMORY_LOW` · `409 SYNC_JOINING` another join runs
+· `409 VAULT_STATE` the app was locked or another vault opened meanwhile; mostly nothing was created, but a lock at the very end finds the new vault there, locked · `409 VAULT_TOO_NEW` / `MEMORY_LOW` / `VAULT_READ_ONLY`
+the vault cannot be opened by this version or right now · `500 VAULT_STORAGE` a file on this computer cannot be written, or an
+earlier vault of this name left a `-journal` file: another name helps · `400 KEY_FILE_INVALID` / `KEY_FILE_UNREADABLE`.
+
+#### `GET /api/sync/join` – what became of the last join
+→ `200 { "result": "NONE" | "RUNNING" | "JOINED", … }`, or the error that `POST /api/sync/join` would have answered. An outcome can be asked for
+until the next join starts; `JOINED` and `SYNC_JOIN_CHOICE` only until the app is locked. Does not count as activity for the auto-lock, which ends a join that waits for its folder.
+`423 RECOVERING` in that state. `NONE` after `RUNNING` means that the app was locked: ask `GET /api/state`.
 
 #### `POST /api/vaults/open` – switch to another vault
 Body: `{ "name": "work" }`. Locks the current vault (wiping its keys) and

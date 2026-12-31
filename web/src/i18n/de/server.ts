@@ -149,12 +149,25 @@ export const server: Translation<typeof source> = {
   "server.SYNC_SETUP_REFUSED.VAULT_IN_FOLDER":
     "Der Tresor selbst darf nicht im Sync-Ordner liegen, und der Sync-Ordner nicht bei den eigenen Dateien von Hatchlock. Wählen Sie einen anderen Ordner, oder verschieben Sie zuerst den Tresor.",
   "server.SYNC_SETUP_REFUSED.EXCHANGE":
-    "Der Ordner des Tresors lässt sich im Sync-Ordner nicht anlegen oder verwenden. Prüfen Sie, ob Sie dort schreiben dürfen, oder wählen Sie einen anderen Namen.",
+    "Der Ordner des Tresors im Sync-Ordner lässt sich nicht verwenden. Prüfen Sie den Pfad und ob Sie dort lesen und schreiben dürfen, oder wählen Sie einen anderen Ordner.",
   "server.SYNC_SETUP_REFUSED.EXCHANGE_TAKEN": "In diesem Ordner liegt bereits ein synchronisierter Tresor. Wählen Sie einen anderen Namen.",
   "server.SYNC_SETUP_REFUSED.REGISTRY_FULL":
     "Der Tresor wurde bereits auf so vielen Computern eingerichtet, wie er aufnehmen kann, frühere eingeschlossen.",
   "server.SYNC_SETUP_REFUSED.NO_ROOM": "Im Tresor ist kein Platz mehr für die Sync-Einstellungen.",
   "server.SYNC_SETUP_REFUSED.DAMAGED_STATE": "Die Sync-Einstellungen im Tresor sind beschädigt.",
+  "server.SYNC_SETUP_REFUSED.NO_SNAPSHOT":
+    "In diesem Ordner liegt kein synchronisierter Tresor. Wählen Sie den Ordner des Tresors innerhalb des Sync-Ordners.",
+  "server.SYNC_SETUP_REFUSED.NOT_DOWNLOADED":
+    "Die Dateien in diesem Ordner sind noch nicht heruntergeladen. Warten Sie, bis Ihr Synchronisationsdienst fertig ist, und versuchen Sie es nochmals.",
+  "server.SYNC_SETUP_REFUSED.DAMAGED_SNAPSHOT":
+    "Die Datei im Ordner ist beschädigt oder wurde verändert.",
+  "server.SYNC_SETUP_REFUSED.NAME_A_FILE":
+    "Hatchlock konnte nicht entscheiden, welche Datei es öffnen soll. Wählen Sie die Datei eines Ihrer Computer.",
+  "server.SYNC_SETUP_REFUSED.NOT_ALL_TRIED":
+    "Keine Datei liess sich öffnen, es konnten aber nicht alle versucht werden. Prüfen Sie Master-Passwort und Schlüsseldatei, warten Sie, bis Ihr Synchronisationsdienst fertig ist, oder wählen Sie eine Datei.",
+  "server.SYNC_JOINING":
+    "Hatchlock fügt noch einen anderen synchronisierten Tresor hinzu oder wartet auf dessen Ordner. Versuchen Sie es später nochmals, oder starten Sie Hatchlock neu.",
+  "server.SYNC_JOIN_CHOICE": "Der Ordner enthält möglicherweise mehr als einen Stand des Tresors. Wählen Sie, mit welchem Sie weiterarbeiten.",
   "server.FILE_EXISTS": "Die Datei {file} existiert bereits.",
   "server.NOT_A_COPY": "{file} ist keine Kopie dieses Tresors.",
 
