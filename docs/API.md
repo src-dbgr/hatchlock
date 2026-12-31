@@ -102,7 +102,7 @@ It serves the frontend (static files) and this JSON API under `/api`.
 
   The frontend must therefore work without inline scripts, inline styles in
   HTML, `eval` or external resources (no CDN, no web fonts from elsewhere).
-- **Auto-lock.** After `idleLockSeconds` (default 300) without API requests the
+- **Auto-lock.** After `idleLockSeconds` (default 300) without activity the
   vault locks itself. Entry endpoints then answer `423`. Every authenticated
   request counts as activity except those that a page makes without its user: `GET /api/state`, `GET /api/sync/join`,
   `GET /api/entries/{id}/fields/{field}/code` (a one-time code, which an open code view asks for once per period), and
@@ -1256,7 +1256,7 @@ earlier vault of this name left a `-journal` file: another name helps · `400 KE
 → `200 { "result": "NONE" | "RUNNING" | "JOINED", … }`, or the error that `POST /api/sync/join` would have answered. An outcome can be asked for
 until the next join starts; `JOINED` and `SYNC_JOIN_CHOICE` only until the app is locked. Does not count as activity for the auto-lock, which ends a join that waits for its folder.
 `423 RECOVERING` in that state. `NONE` after `RUNNING` means that the app was locked, also if the join still waits for its folder: it opens
-nothing any more, so ask `GET /api/state`. Another join cannot start (`SYNC_JOINING`) until the folder answers.
+nothing any more, so ask `GET /api/state`. Until the folder answers, another join cannot start (`SYNC_JOINING`), and its vault's name stays taken.
 
 #### Unlock methods from other computers
 A master passphrase, recovery code, passkey or device that another computer added or removed is never applied here by itself: it waits

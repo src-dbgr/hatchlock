@@ -301,12 +301,12 @@ export class MockServer {
 
     const dir = this.dir;
     const vault = dir.current;
-    // Auto-lock after idleLockSeconds without API requests; every request (ping included) is
-    // activity, except GET /api/state (the tab asks it when it becomes visible again).
+    // Auto-lock after idleLockSeconds without activity: every request (ping included), except those
+    // that a page makes without its user (docs/API.md, "Auto-lock").
     const now = this.now();
     if (now - this.lastRequest > vault.idleLockSeconds * 1000) vault.lock();
-    // A one-time code does not count as activity either (an open code view must not keep the vault unlocked).
-    const noActivity = method === "GET" && (url.pathname === "/api/state" || /^\/api\/entries\/[^/]+\/fields\/[^/]+\/code$/.test(url.pathname));
+    const passive = ["/api/state", "/api/sync/join", "/api/entries", "/api/trash", "/api/sync/slots"];
+    const noActivity = method === "GET" && (passive.includes(url.pathname) || /^\/api\/entries\/[^/]+\/fields\/[^/]+\/code$/.test(url.pathname));
     if (!noActivity) this.lastRequest = now;
 
     const path = url.pathname;
