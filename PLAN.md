@@ -16,34 +16,47 @@ risky — stored user data, local identity files, concurrency with running cycle
   yet (sync-1 5.2 looks at the live registry only). Refuted by a red test in slice 1.
 
 ## Design
-1. `LocalMerge`: `left(state, device, now)` puts the removed stub of this device; `published` accepts a removed device
-   only for a last snapshot.
-2. `SqliteVault`: `makeLastSnapshot()` = `makeSnapshot` with the mark in the same commit as the publisher block (heap is
-   asked for before it). `syncView` and `mergeSnapshots` get a variant for leaving that goes on although this id is
-   marked: after a crash or a failed publish the last snapshot is made again, with all edits up to then.
-3. `SyncCycle.leave()`: one cycle that takes in what is there, then publishes the last snapshot in the place of the
-   normal one, always. It starts with fresh back-off for publishing, since the user asked. All rules for the own file
-   hold: nothing over a clone's file (`SPLIT`), nothing over an unread one. Returns the report; only `published` means
-   that the others can know.
-4. `SqliteVault.forgetSync()` / `DeviceIdentity.withoutFolder`: a configuration with a new id, no counters and no folder
-   is written first, then `.hw` and `.idx` are deleted. A crash in between leaves a `.hw` beside a configuration without a
-   set-up, which already gives a new id at the next unlock. If the files cannot be written, the error is reported, the
-   old set-up stays, and leaving can be repeated.
-5. `SyncSchedule.leave(longest)` runs 3 then 4 on the schedule's thread (a dead folder must not hang the caller) and
-   waits a limited time; result DONE, NOT_OUT (reason in the status), RUNNING, LOCKED. An announced lock that does not
-   follow repeats it. `leaveAnyway()` runs only 4 at once, for a folder that is gone or a clone: the vault is not
-   marked, the others keep a stale line in the list. A cycle still running then puts nothing more into the folder,
-   since the id changed.
+1. **Mark.** `LocalMerge.left(state, device, now)` puts the removed stub (also for an id that is not registered yet).
+   `published` accepts a marked device only for a last snapshot. The mark and the publisher block are written in one
+   commit with the same instant: `removed == pub.at` with `pub.dev` = that id tells this computer's own unfinished leave
+   from a removal by another device. `SyncSetupException`/`SyncCycle.Problem` get `LEAVING` for the former.
+2. **Last snapshot.** `SqliteVault.makeLastSnapshot` = `makeSnapshot` with the mark (heap asked for before the commit).
+   If it fails before it returns, the file certainly never reached the folder: the mark is taken back with a
+   second commit, best effort, and sync goes on as before.
+3. **Repeat after a crash, a lock or a failed folder write.** Marked by this computer, and the vault is unchanged since the
+   marked snapshot: made again under the same id (if the others have the first, nothing is missing). Changed since: under a new
+   id, whose stub is in it, since the others ignore every later file of a marked id. Marked by another device: `REMOVED`,
+   never success; the user can leave without telling.
+4. **`SyncCycle.leave(token)`**: a cycle that takes in what is there, then always publishes the last snapshot in the place
+   of the normal one. One attempt past the back-off of cycles and publishing. At most 3 rounds while a round ends with
+   `more` and without a problem. All rules for the own file hold (`SPLIT`, unread). Every check for "removed" on this
+   path (syncView, mergeSnapshots, the early return after a merge, the view after the publish) lets the own mark pass, in both
+   forms of `isRemovedHere`. `registerDevice` is not called.
+5. **`SqliteVault.forgetSync`**: a configuration with a new id, no counters and no folder is written first; if that fails,
+   nothing changed and leaving can be repeated. From then on this computer has left: `.hw` and `.idx` are deleted, a
+   failure there is ignored (a leftover `.hw` beside a configuration without a set-up gives a new id at the next
+   unlock). Writes local files only, so also for a read-only vault.
+6. **Token.** A serial in `SqliteVault`, raised by `setUpSync`, `forgetSync` and a lock. A leave takes it when it is asked
+   for; the new id of 3, `makeLastSnapshot`, the publish check and the final `forgetSync` compare it under the monitor. A leave that hung
+   can so never touch a later set-up or unlock.
+7. **`SyncSchedule.leave(longest)`** runs 4 then 5 on the schedule's thread and waits a limited time. Result: LEFT (also if
+   the vault does not sync here), FAILED (reason in the status; at once for a read-only vault), RUNNING, LOCKED. An
+   announced lock that does not follow repeats it. `leaveAnyway()` cancels a waiting leave and runs 5 at once; the
+   vault is not marked, the others keep a stale line. After both: mode OFF, no problem, the result of a cycle still
+   running is dropped (`session` raised).
+8. **Re-key**: without a readable configuration only devices that are not marked count.
 
 What is lost: held changes of unlock methods from others that wait for confirmation (the vault keeps its own); said in
 the concept.
 
 ## Slices
+Tests first; each new test class or method is seen red before the code.
+
 | # | Slice (runs on its own) | Check command | expected |
 |---|-------------------------|---------------|----------|
-| 1 | 1 to 4: leaving in the engine, crash, failure, clone, set up again | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest=SyncLeaveTest,SyncCycleTest,SyncSetupTest,DeviceIdentityTest` | exit 0 |
-| 2 | 5: the schedule | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest=SyncScheduleTest` | exit 0 |
-| 3 | re-key check, concept text | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest=RekeyTest,SyncLeaveTest` | exit 0 |
+| 1 | 1 to 6 in the engine: leave, peers get the last edits, three devices, crash after the publish then edits then leave again, failure before and in the folder, removed elsewhere, clone, new id on the way, stale token, set up again, leftover `.hw` | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest=SyncLeaveTest` (new class) | exit 0 |
+| 2 | 7: the schedule, with a folder that hangs, leaveAnyway and a new set-up meanwhile | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true "-Dtest=SyncScheduleTest$Leaving"` (new nested class) | exit 0 |
+| 3 | 8 and the concept text | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest=RekeyTest#onlyDevicesThatStillSyncStopARekey` (new) | exit 0 |
 
 ## Way back
 Door: two-way — nothing calls it yet; revert the commit. No format change.
