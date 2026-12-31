@@ -1,3 +1,4 @@
+Approved: 2026-12-31 (reviewer)
 # Plan: setting up the sync never makes a lock wait for the folder
 
 ## Task
