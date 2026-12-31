@@ -1,7 +1,7 @@
 import { createRef, useEffect, useId, useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
 import { api, ApiError } from "../api/client";
-import type { Entry, EntryContent, EntryDetails, FieldSpec, NewKindEntry } from "../api/types";
-import { BUILT_IN, detailsOf, isKnownKind, KINDS, kindLabel, LIMITS, NOTE_BODY, NOTE_BODY_BYTES, noteBody, parseDateInput, parseTags, utf8Length, type FreeKind } from "../lib/entryModel";
+import type { Entry, EntryContent, EntryDetails, EntryField, FieldSpec, NewKindEntry } from "../api/types";
+import { BUILT_IN, detailsOf, isKnownKind, KINDS, kindLabel, LIMITS, NOTE_BODY, NOTE_BODY_BYTES, noteBody, parseDateInput, parseTags, sameField, utf8Length, type FreeKind } from "../lib/entryModel";
 import { safeHttpUrl } from "../lib/format";
 import { t, useI18n } from "../i18n";
 import { Dialog } from "./Dialog";
@@ -151,39 +151,42 @@ export function EditContentDialog({ entry, onClose, onSaved, onChangedElsewhere 
   // What the server has, as far as this form knows: also what a save wrote before it failed half way.
   const known = useRef(d);
   const began = useRef(d);
-  /** The field that a save of this form added for the secret text, if it failed after that. */
-  const added = useRef<string | null>(null);
+  /**
+   * The field that a save of this form wrote for the secret text, if it failed after that: as the server answered that
+   * write. Never from a later answer, which can have another tab's text already: that one must not be replaced.
+   */
+  const added = useRef<EntryField | null>(null);
   const write = async (step: () => Promise<EntryDetails>): Promise<EntryDetails> => (known.current = await confirm(step));
   const save = async (): Promise<EntryDetails> => {
     const next = content();
+    const mine = added.current;
+    const now = marking || unmarking || mine !== null ? noteBody(await api.entryDetails(entry.id)) : null;
+    // A secret text that is not this form's was written elsewhere, or this form's was removed: nothing is written.
+    if (unmarking ? now === null : mine === null ? now !== null : now === null || !sameField(now, mine)) {
+      throw new ApiError(409, t("server.ENTRY_CHANGED", { title: entry.site }), "ENTRY_CHANGED", { title: entry.site });
+    }
     if (marking) {
-      // A secret text that is not this form's was written elsewhere: it must not be replaced. Then the content first:
-      // it is refused if the entry was changed elsewhere, before anything is written.
-      const other = noteBody(await api.entryDetails(entry.id));
-      if (other !== null && other.id !== added.current) {
-        throw new ApiError(409, t("server.ENTRY_CHANGED", { title: entry.site }), "ENTRY_CHANGED", { title: entry.site });
-      }
+      // the content first: it is refused if the entry was changed elsewhere, before anything is written
       await write(() => api.editContent(entry.id, next, known.current));
       const spec: FieldSpec = { kind: "hidden", label: t("fields.builtIn.noteBody"), role: NOTE_BODY, value: null };
-      const mine = added.current;
       const saved = await write(() => (mine === null ? api.addField(entry.id, spec, form.notes) : api.updateField(entry.id, mine, spec, form.notes)));
-      added.current = noteBody(saved)?.id ?? null;
+      added.current = noteBody(saved);
       return write(() => api.editContent(entry.id, { ...next, notes: "" }, known.current));
     }
-    if (unmarking && body !== null) {
-      const text = await confirm(() => api.fieldValue(entry.id, body.id));
+    if (unmarking && now !== null) {
+      // `now` is from before the text is read: if the text is changed after that, the field is not removed
+      const text = await confirm(() => api.fieldValue(entry.id, now.id));
       next.notes = joinNotes(text, known.current.notes);
       if (next.notes.length > LIMITS.notes) {
         const why = next.notes === text ? "fields.edit.noteTooLong" : "fields.edit.notesTooLongTogether";
         throw new ApiError(400, t(why, { length: next.notes.length, max: LIMITS.notes }));
       }
       await write(() => api.editContent(entry.id, next, known.current));
-      return write(() => api.removeField(entry.id, body.id));
+      return write(() => api.removeField(entry.id, now));
     }
     const saved = await write(() => api.editContent(entry.id, next, known.current));
-    const left = added.current; // marked secret, saved half way, and unmarked again
-    if (left === null) return saved;
-    const removed = await write(() => api.removeField(entry.id, left));
+    if (mine === null) return saved;
+    const removed = await write(() => api.removeField(entry.id, mine)); // marked secret, saved half way, and unmarked again
     added.current = null;
     return removed;
   };

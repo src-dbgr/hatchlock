@@ -159,6 +159,12 @@ export function withDetails(entry: Entry, d: EntryDetails): Entry {
   return { ...entry, site: d.title, url: d.urls[0] ?? "", username: d.username, notes: d.notes, updated: d.updated, entryKind: d.kind, details: listDetails(d) };
 }
 
+/** What an edit of a field began with, as the server compares it (`was`); the hint follows from the rest. */
+export const fieldState = ({ kind, label, role, value, secretId }: EntryField) => ({ kind, label, role, value, secretId: secretId ?? null });
+
+/** Whether two versions of a field are the same, its hidden or TOTP value included. */
+export const sameField = (a: EntryField, b: EntryField): boolean => a.id === b.id && JSON.stringify(fieldState(a)) === JSON.stringify(fieldState(b));
+
 /** "4242" for a card whose number has a hint (the setting is on), else null. */
 export function cardHint(details: EntryDetails): string | null {
   const number = details.fields.find((f) => f.role === "card.number" && f.kind === "hidden");

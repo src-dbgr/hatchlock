@@ -1,16 +1,16 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { api, ApiError, isReadOnlyRefusal } from "../api/client";
+import { api, ApiError, isEntryChanged, isReadOnlyRefusal } from "../api/client";
 import type { Entry, EntryDetails, EntryField, FieldKind, FieldSpec } from "../api/types";
 import { useApp } from "../context";
 import { detailsOf, FIELD_KINDS, fieldLabel, formatDateValue, isSecretKind, LIMITS, NOTE_BODY, NOTE_BODY_BYTES, parseDateInput, utf8Length } from "../lib/entryModel";
 import { t, useI18n } from "../i18n";
 import { canReadQrCodes, QrUnsupported, readQrCode } from "../lib/qr";
 import { Dialog } from "./Dialog";
-import { FormError } from "./EntryDialogs";
+import { SubmitProblem } from "./EntryDialogs";
 import { TextField } from "./Field";
 import { AlertIcon, ArrowDownIcon, ArrowUpIcon, EditIcon, EyeIcon, PlusIcon, TrashIcon } from "./Icons";
 import { PassphraseInput } from "./PassphraseInput";
-import { useReadOnlyControl, writeTitle } from "./ReadOnly";
+import { type CopyField, useReadOnlyControl, writeTitle } from "./ReadOnly";
 import { useReprompt } from "./Reprompt";
 
 type View = { kind: "list" } | { kind: "add" } | { kind: "edit"; field: EntryField } | { kind: "remove"; field: EntryField };
@@ -21,26 +21,53 @@ const KNOWN_ROLES = /^(note\.body|card\.(holder|number|expiry|cvv|pin|brand)|id\
  * The fields of an entry: add, change, reorder and remove (each a request of its own, answered with
  * the new details). Hidden and TOTP values are typed into uncontrolled inputs and leave in a secret
  * frame; an empty value keeps the current one when a field is changed.
+ *
+ * A change of a field that was changed elsewhere is refused (409 ENTRY_CHANGED): the form keeps what was typed and the
+ * field it began with (`view.field`), the list below it gets the entry as it is now.
  */
-export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: Entry; firstTotp: boolean; onClose: () => void; onChanged: (d: EntryDetails) => void }) {
+export function FieldsDialog({ entry, firstTotp, onClose, onChanged, onChangedElsewhere }: { entry: Entry; firstTotp: boolean; onClose: () => void; onChangedElsewhere: () => void; onChanged: (d: EntryDetails) => void }) {
   const { t, rich } = useI18n();
   const { info, handleError, refreshInfo } = useApp();
   const confirm = useReprompt();
   const ro = useReadOnlyControl();
   const readOnly = info.readOnly !== null;
-  const [details, setDetails] = useState<EntryDetails>(() => detailsOf(entry));
+  const [listed] = useState<EntryDetails>(() => detailsOf(entry));
+  const [details, setDetails] = useState<EntryDetails>(listed);
+  // The list has no `secretId`, without which a field cannot be changed safely: until the details are there, only adding is possible.
+  const loading = details === listed;
   const [view, setView] = useState<View>({ kind: "list" });
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorState] = useState<string | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  const setError = (message: string | null) => {
+    setErrorState(message);
+    if (message !== null) setRefused(null);
+  };
   const [dirty, setDirty] = useState(false);
   const listRef = useRef<HTMLUListElement>(null);
   const [focusAfter, setFocusAfter] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    api.entryDetails(entry.id).then(
+      (now) => {
+        if (!cancelled) setDetails((d) => (d === listed ? now : d)); // unless a field was added first: its answer is newer
+      },
+      (err: unknown) => {
+        if (!cancelled) handleError(err);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the dialog opens
+  }, []);
+
+  useEffect(() => {
     if (focusAfter === null || view.kind !== "list") return;
     // a moved field at the top or the bottom has its arrow disabled: the other arrow, else its Edit button
     const [, id] = /^(?:up|down|edit)-(.+)$/.exec(focusAfter) ?? [];
-    const candidates = id === undefined ? [focusAfter] : [focusAfter, focusAfter.startsWith("up-") ? `down-${id}` : `up-${id}`, `edit-${id}`];
+    const candidates = id === undefined ? [focusAfter] : [focusAfter, focusAfter.startsWith("up-") ? `down-${id}` : `up-${id}`, `edit-${id}`, "add"];
     for (const key of candidates) {
       const target = listRef.current?.querySelector<HTMLButtonElement>(`[data-focus="${key}"]`) ?? document.querySelector<HTMLButtonElement>(`[data-focus="${key}"]`);
       if (target && !target.disabled) {
@@ -55,6 +82,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
   const change = async (run: () => Promise<EntryDetails>): Promise<boolean> => {
     setBusy(true);
     setError(null);
+    setRefused(null);
     try {
       const next = await confirm(run); // a hidden value that becomes text asks first (re-prompt)
       setDetails(next);
@@ -64,6 +92,11 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
       if (isReadOnlyRefusal(err)) {
         setError(err.message);
         void refreshInfo();
+      } else if (isEntryChanged(err)) {
+        setRefused(err.message);
+        onChangedElsewhere();
+        // only the list of this dialog: an open form keeps the field it began with, so that it is refused again
+        await api.entryDetails(entry.id).then(setDetails, () => undefined);
       } else if (err instanceof ApiError && err.kind === "invalid") setError(err.message);
       else handleError(err);
       return false;
@@ -75,15 +108,17 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
   const back = (focus: string | null = "add") => {
     setView({ kind: "list" });
     setError(null);
+    setRefused(null);
     setDirty(false);
     setFocusAfter(focus);
   };
 
   const move = async (index: number, by: -1 | 1) => {
-    const order = details.fields.map((f) => f.id);
+    const was = details.fields.map((f) => f.id);
+    const order = [...was];
     const [id] = order.splice(index, 1);
     order.splice(index + by, 0, id!);
-    if (await change(() => api.reorderFields(entry.id, order))) setFocusAfter(`${by < 0 ? "up" : "down"}-${id}`);
+    if (await change(() => api.reorderFields(entry.id, order, was))) setFocusAfter(`${by < 0 ? "up" : "down"}-${id}`);
   };
 
   const viewKey = view.kind === "list" ? "list" : `${view.kind}-${"field" in view ? view.field.id : ""}`;
@@ -118,7 +153,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
                       className="icon-button"
                       data-focus={`up-${f.id}`}
                       onClick={() => void move(i, -1)}
-                      disabled={busy || readOnly || i === 0}
+                      disabled={busy || loading || readOnly || i === 0}
                       aria-label={t("fields.dialog.moveUp", { label: fieldLabel(f) })}
                       title={t("fields.dialog.moveUpTitle")}
                     >
@@ -129,7 +164,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
                       className="icon-button"
                       data-focus={`down-${f.id}`}
                       onClick={() => void move(i, 1)}
-                      disabled={busy || readOnly || i === fields.length - 1}
+                      disabled={busy || loading || readOnly || i === fields.length - 1}
                       aria-label={t("fields.dialog.moveDown", { label: fieldLabel(f) })}
                       title={t("fields.dialog.moveDownTitle")}
                     >
@@ -140,7 +175,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
                       className="icon-button"
                       data-focus={`edit-${f.id}`}
                       onClick={() => setView({ kind: "edit", field: f })}
-                      disabled={busy || readOnly || !f.known}
+                      disabled={busy || loading || readOnly || !f.known}
                       aria-label={t("fields.dialog.change", { label: fieldLabel(f) })}
                       title={f.known ? writeTitle(info, t("fields.dialog.changeTitle")) : t("fields.dialog.newerField")}
                     >
@@ -150,7 +185,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
                       type="button"
                       className="icon-button"
                       onClick={() => setView({ kind: "remove", field: f })}
-                      disabled={busy || readOnly}
+                      disabled={busy || loading || readOnly}
                       aria-label={t("fields.dialog.remove", { label: fieldLabel(f) })}
                       title={writeTitle(info, t("common.remove"))}
                     >
@@ -161,7 +196,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
               ))}
             </ul>
           )}
-          <FormError message={error} />
+          <SubmitProblem error={error} refused={refused} copies={() => []} />
           <div className="dialog-actions">
             {ro.reason}
             <button type="button" className="button" onClick={onClose} disabled={busy}>
@@ -187,7 +222,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
             {rich("fields.dialog.removeQuestion", { label: <strong>{fieldLabel(view.field)}</strong> })}{" "}
             {isSecretKind(view.field.kind) ? t("fields.dialog.removeHidden") : t("fields.dialog.removeFinal")}
           </p>
-          <FormError message={error} />
+          <SubmitProblem error={error} refused={refused} copies={() => []} />
           <div className="dialog-actions">
             <button type="button" className="button" onClick={() => back(`edit-${view.field.id}`)} disabled={busy} data-autofocus>
               {t("common.cancel")}
@@ -197,7 +232,7 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
               className="button button-danger"
               disabled={busy}
               onClick={() => {
-                void change(() => api.removeField(entry.id, view.field.id)).then((ok) => {
+                void change(() => api.removeField(entry.id, view.field)).then((ok) => {
                   if (ok) back();
                 });
               }}
@@ -214,12 +249,13 @@ export function FieldsDialog({ entry, firstTotp, onClose, onChanged }: { entry: 
           firstTotp={firstTotp && !details.fields.some((f) => f.kind === "totp")}
           busy={busy}
           error={error}
+          refused={refused}
           setError={setError}
           onDirty={setDirty}
           onReveal={(field) => confirm(() => api.fieldValue(entry.id, field.id))}
           onCancel={() => back(view.kind === "edit" ? `edit-${view.field.id}` : "add")}
           onSave={async (spec, secret) => {
-            const ok = await change(() => (view.kind === "edit" ? api.updateField(entry.id, view.field.id, spec, secret) : api.addField(entry.id, spec, secret)));
+            const ok = await change(() => (view.kind === "edit" ? api.updateField(entry.id, view.field, spec, secret) : api.addField(entry.id, spec, secret)));
             if (ok) back(view.kind === "edit" ? `edit-${view.field.id}` : "add");
             return ok;
           }}
@@ -318,6 +354,7 @@ function FieldForm({
   field,
   busy,
   error,
+  refused,
   setError,
   onDirty,
   onReveal,
@@ -329,6 +366,8 @@ function FieldForm({
   firstTotp: boolean;
   busy: boolean;
   error: string | null;
+  /** The field was changed elsewhere: why nothing was saved, with Copy buttons for what was typed. */
+  refused: string | null;
   setError: (message: string | null) => void;
   onDirty: (dirty: boolean) => void;
   /** The current hidden or TOTP value of the field, on an explicit click. */
@@ -359,6 +398,8 @@ function FieldForm({
   const [acknowledged, setAcknowledged] = useState(false);
   const [converted, setConverted] = useState(false);
   const [revealing, setRevealing] = useState(false);
+  /** A hidden value was put into the visible input: it is copied like a password from then on. */
+  const [revealed, setRevealed] = useState(false);
 
   const secretValue = (): string => (noteBody ? bodyRef.current?.value : secretRef.current?.value) ?? "";
   const clearSecret = () => {
@@ -376,6 +417,7 @@ function FieldForm({
       if (kind === "text" || kind === "date") {
         if (kind === "text" && old.length > LIMITS.text) return setError(t("fields.form.textTooLong", { max: String(LIMITS.text) }));
         setValue(old);
+        setRevealed(true);
       } else if (secretRef.current) {
         secretRef.current.value = old;
         setSecretFilled(true);
@@ -414,6 +456,13 @@ function FieldForm({
     const ok = await onSave({ kind, label: label.trim(), role, value: stored }, typed);
     if (ok) clearSecret();
   };
+  const copies = (): CopyField[] =>
+    [
+      { label: t("fields.form.label"), value: () => label },
+      secret
+        ? { label: noteBody ? t("fields.secretNote.label") : kind === "totp" ? t("fields.form.totpInput") : t("fields.form.hiddenInput"), value: secretValue, secret: true }
+        : { label: kind === "date" ? t("fields.form.date") : t("fields.form.value"), value: () => value, secret: revealed },
+    ].filter((c) => c.value() !== "");
 
   return (
     <form onSubmit={(e) => void onSubmit(e)} noValidate className="form">
@@ -510,7 +559,7 @@ function FieldForm({
           ) : null}
         </>
       ) : null}
-      <FormError message={error} />
+      <SubmitProblem error={error} refused={refused} copies={copies} />
       <div className="dialog-actions">
         <button type="button" className="button" onClick={onCancel} disabled={busy}>
           {t("common.back")}

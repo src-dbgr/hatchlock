@@ -652,7 +652,7 @@ export class MockServer {
         const [spec, secret] = frameFields(body, 2);
         return json(200, vault.updateField(id, field, parseJson(Buffer.from(spec!)), utf8(secret!)));
       }
-      if (field !== null && sub === "" && method === "DELETE") return json(200, vault.removeField(id, field));
+      if (field !== null && sub === "" && method === "DELETE") return json(200, vault.removeField(id, field, body.length === 0 ? undefined : parseJson(body)));
       if (field !== null && sub === "/value" && method === "POST") return text(200, vault.fieldValue(id, field));
       if (field !== null && sub === "/code" && method === "GET") return json(200, vault.fieldCode(id, field, this.now()));
       return error(405, "Method not allowed");
