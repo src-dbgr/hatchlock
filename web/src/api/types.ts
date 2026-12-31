@@ -83,6 +83,77 @@ export interface StateInfo {
   sync?: SyncInfo | null;
   /** Another number than before: the sync changed the vault in the background, so lists are loaded again. */
   merges?: number;
+  /** Another number than before: GET /api/sync/slots may answer something else. */
+  slotNews?: number;
+  /** While locked: a new master passphrase of another computer may open the vault too (a hint, not sealed). */
+  waitingMaster?: { keyFile: boolean } | null;
+  /** After an unlock with it: it is this vault's now, or every re-entry still asks for the former one. */
+  masterAtUnlock?: "TAKEN_OVER" | "WAITS" | null;
+}
+
+/** GET /api/sync: how this computer syncs the open vault; `folder` is null if it does not. */
+export interface SyncDetails {
+  folder: string | null;
+  exchange: string | null;
+  label: string | null;
+  devices: { id: string; label: string | null; added: string; self: boolean }[];
+  /** The vault file itself seems to be copied to other computers: a reason to warn. */
+  vaultCopiedBy: string | null;
+}
+
+/** POST and GET /api/sync/join; the last three only for JOINED. */
+export interface JoinResult {
+  result: "NONE" | "RUNNING" | "JOINED";
+  device: string | null;
+  publishedAt: string | null;
+  removed: boolean | null;
+}
+
+/** A state in the folder that the passphrase opens (409 SYNC_JOIN_CHOICE); all of it is what its file says. */
+export interface JoinChoice {
+  epoch: string;
+  file: string;
+  device: string | null;
+  publishedAt: string | null;
+  needsKeyFile: boolean;
+  recoveryCode: RecoveryCodeInfo | null;
+  slots: SlotInfo[];
+  removed: boolean;
+  /** By epoch, what each other state is to this one, e.g. FORMER: this one replaced it. */
+  others: Record<string, string>;
+}
+
+/** What SYNC_JOIN_CHOICE says. */
+export interface JoinChoices {
+  choices: JoinChoice[];
+  unopened: { epoch: string; files: string[]; former: boolean }[];
+  unread: string[];
+  tooMany: boolean;
+}
+
+export interface JoinRequest {
+  name: string;
+  /** The vault's folder inside the sync folder. */
+  folder: string;
+  /** One file in it, or "". */
+  file: string;
+  /** What the user chose, or "". */
+  epoch: string;
+  label: string;
+}
+
+/** An unlock method that another computer added or removed (GET /api/sync/slots); all of it is what its file says. */
+export interface HeldSlot {
+  /** Names this change and what it would replace here. */
+  token: string;
+  slot: SlotInfo;
+  added: boolean;
+  from: { device: string; label: string | null; at: string | null }[];
+  needsKeyFile: boolean;
+  dropsKeyFile: boolean;
+  /** The master passphrase or recovery code was changed here too: the own one may stay. */
+  conflict: boolean;
+  possible: boolean;
 }
 
 export interface SyncInfo {

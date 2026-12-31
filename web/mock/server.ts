@@ -3,7 +3,7 @@ import { entropyBits } from "./entropy.ts";
 import { suggestPassphrase } from "./passphrase.ts";
 import { parseSecretFrame } from "../src/lib/secretFrame.ts";
 import { parseUnlockFrame } from "../src/lib/unlockFrame.ts";
-import { DEV_KEY_FILE, HttpError, newKeyFileText, validatePolicy, type ReadOnlyReason, type RecoveryOfferState } from "./vault.ts";
+import { DEV_KEY_FILE, HttpError, mockDevice, newKeyFileText, validatePolicy, type ReadOnlyReason, type MockSlot, type MockVault, type RecoveryOfferState } from "./vault.ts";
 import { VaultDirectory } from "./vaults.ts";
 import { MockBridge } from "./bridge.ts";
 import { pageProof, PROOF_PATH } from "../src/lib/instanceProof.ts";
@@ -57,6 +57,31 @@ export interface MockOptions {
   breachFile?: string;
   /** The browser bridge: "demo" with pairings, a notice and a request; "off" not running. Default: running, empty. */
   bridge?: "demo" | "off";
+  /** The folder sync: "demo" syncs and has two changes of unlock methods waiting. Default: not set up. */
+  sync?: "demo";
+}
+
+/** A change of an unlock method on another computer, as GET /api/sync/slots answers it. */
+export interface MockHeldSlot {
+  token: string;
+  slot: MockSlot;
+  added: boolean;
+  from: { device: string; label: string | null; at: string | null }[];
+  needsKeyFile: boolean;
+  dropsKeyFile: boolean;
+  conflict: boolean;
+  possible: boolean;
+}
+
+/** A new unlock method from "iMac"; `digit` makes its token. */
+export function mockHeldSlot(digit: string, kind: MockSlot["kind"], values: Partial<MockHeldSlot> = {}): MockHeldSlot {
+  const kindCode = { master: 1, passkey: 2, recovery: 3, device: 4 }[kind] ?? 9;
+  return {
+    token: digit.repeat(64),
+    slot: { ...mockDevice(digit.repeat(32)), kind, kindCode, platform: null, protection: null, construction: null, removable: false },
+    added: true, from: [{ device: "77aa01ab", label: "iMac", at: "2026-12-14T10:02:00Z" }],
+    needsKeyFile: false, dropsKeyFile: false, conflict: false, possible: true, ...values,
+  };
 }
 
 /** The version the mock reports (a real release, so the release-notes link works in dev). */
@@ -91,6 +116,19 @@ export class MockServer {
   /** The folder sync of the open vault (GET /api/state "sync"); null: none. A test that plays another computer raises "merges". */
   sync: { state: "SYNCING" | "SYNCED" | "PAUSED"; problem: string | null; complete: string | null; waiting: boolean } | null = null;
   merges = 1;
+  /** GET /api/sync while it syncs, and what the next POST /api/sync/leave with tellOthers answers. */
+  syncFolder: { folder: string; exchange: string; label: string } | null = null;
+  /** The vault that a join makes. */
+  joinName = "";
+  leaveResult: "LEFT" | "FAILED" | "RUNNING" = "LEFT";
+  vaultCopiedBy: string | null = null;
+  /** The unlock methods of other computers that wait (GET /api/sync/slots); `master`: what opens a new master slot. */
+  held: { change: MockHeldSlot; master?: string; keyFile?: string }[] = [];
+  slotNews = 1;
+  /** What POST and GET /api/sync/join answer, one after the other; then the vault is joined. */
+  joinAnswers: (MockResponse | "RUNNING" | "NONE")[] = [];
+  waitingMaster: { keyFile: boolean } | null = null;
+  masterAtUnlock: "TAKEN_OVER" | "WAITS" | null = null;
 
   constructor(options: MockOptions = {}) {
     this.breachFile = options.breachFile ?? null;
@@ -123,6 +161,11 @@ export class MockServer {
     this.lastRequest = this.now();
     this.bridge = new MockBridge(this.now);
     if (options.bridge === "demo") this.bridge.demo();
+    if (options.sync === "demo") {
+      this.sync = { state: "SYNCED", problem: null, complete: new Date(this.now()).toISOString(), waiting: false };
+      this.hold(mockHeldSlot("a", "master"), { master: "a new master passphrase" });
+      this.hold({ ...mockHeldSlot("b", "recovery"), conflict: true });
+    }
     if (options.bridge === "off") {
       this.bridge.available = false;
       const folder = "/home/me/.local/state/hatchlock/instances";
@@ -149,6 +192,98 @@ export class MockServer {
     } finally {
       req.body.fill(0);
     }
+  }
+
+  /** A change of an unlock method arrives from another computer. */
+  hold(change: MockHeldSlot, opens: { master?: string; keyFile?: string } = {}): void {
+    this.held.push({ change, ...opens });
+    this.slotNews++;
+  }
+
+  /** docs/API.md "Folder sync", the join included. */
+  private async routeSync(route: string, vault: MockVault, body: Buffer): Promise<MockResponse> {
+    if (route === "POST /api/sync/join" || route === "GET /api/sync/join") {
+      if (route.startsWith("POST")) this.joinName = utf8(frameFields(body, 7)[0]!);
+      await this.delay(800);
+      const next = route.startsWith("GET") && this.joinName === "" ? "NONE" : this.joinAnswers.shift();
+      const none = { device: null, publishedAt: null, removed: null };
+      if (next === "RUNNING") return json(202, { result: "RUNNING", ...none });
+      if (next === "NONE") return json(200, { result: "NONE", ...none });
+      if (next !== undefined) return next;
+      const joined = this.dir.make();
+      joined.seed(SAMPLE_MASTER, true);
+      this.dir.current.lock();
+      this.dir.add(this.joinName, joined);
+      this.dir.open({ name: this.joinName });
+      joined.state = "UNLOCKED";
+      this.sync = { state: "SYNCED", problem: null, complete: new Date(this.now()).toISOString(), waiting: false };
+      return json(200, { result: "JOINED", device: "iMac", publishedAt: "2026-12-14T10:02:00Z", removed: false });
+    }
+    vault.requireUnlocked();
+    const syncing = this.sync !== null;
+    if (route === "GET /api/sync") {
+      const at = syncing ? (this.syncFolder ?? { folder: "/home/me/Dropbox", exchange: "family", label: "MacBook" }) : null;
+      return json(200, {
+        folder: at?.folder ?? null, exchange: at?.exchange ?? null, label: at?.label ?? null,
+        devices: at === null ? [] : [
+          { id: "3f9c01ab", label: at.label, added: "2026-12-01T09:00:00Z", self: true },
+          { id: "77aa01ab", label: "iMac", added: "2026-12-02T09:00:00Z", self: false },
+        ],
+        vaultCopiedBy: this.vaultCopiedBy,
+      });
+    }
+    if (route === "POST /api/sync") {
+      const { folder, exchange, label } = parseJson(body) as { folder: string; exchange: string; label: string };
+      if (!/^(\/|[A-Za-z]:\\)/.test(folder)) throw new HttpError(400, "Not the full path of a folder on this computer", "SYNC_FOLDER_INVALID", { problem: "relative" });
+      await this.delay(500);
+      this.syncFolder = { folder, exchange, label };
+      this.sync = { state: "SYNCED", problem: null, complete: new Date(this.now()).toISOString(), waiting: false };
+      return empty();
+    }
+    if (!syncing && route !== "POST /api/sync/leave") throw new HttpError(409, "This computer does not sync the vault", "SYNC_OFF");
+    if (route === "POST /api/sync/now") return empty();
+    if (route === "POST /api/sync/leave") {
+      const { tellOthers } = parseJson(body) as { tellOthers: boolean };
+      const result = tellOthers ? this.leaveResult : "LEFT";
+      if (result === "LEFT") {
+        this.sync = null;
+        this.held = [];
+      }
+      return json(200, { result });
+    }
+    if (route === "GET /api/sync/slots") return json(200, this.held.map((h) => h.change));
+    const decide = (token: string, allowed: (c: MockHeldSlot) => boolean) => {
+      const found = this.held.find((h) => h.change.token === token);
+      const problem = found === undefined ? "GONE" : allowed(found.change) ? null : "NOT_POSSIBLE";
+      if (problem !== null) throw new HttpError(409, "This change of an unlock method cannot be made", "SLOT_CHANGE_REFUSED", { problem });
+      return found!;
+    };
+    const done = (token: string) => {
+      this.held = this.held.filter((h) => h.change.token !== token);
+      this.slotNews++;
+      return empty();
+    };
+    if (route === "POST /api/sync/slots/master") {
+      const fields = frameFields(body, 3);
+      const token = ascii(fields[0]!);
+      const found = decide(token, (c) => c.possible);
+      if (found.keyFile !== undefined && fields[1]!.length === 0) throw new HttpError(400, "This vault needs its key file", "KEY_FILE_REQUIRED");
+      if (found.keyFile !== undefined && ascii(fields[1]!).trim() !== found.keyFile) throw new HttpError(401, "Wrong key file", "WRONG_KEY_FILE");
+      await this.delay(1000);
+      if (utf8(fields[2]!) !== found.master) throw new HttpError(401, "Wrong master passphrase", "WRONG_MASTER");
+      this.masterAtUnlock = null;
+      return done(token);
+    }
+    if (route === "POST /api/sync/slots/confirm" || route === "POST /api/sync/slots/keep") {
+      const fields = frameFields(body, RE_ENTRY_FIELDS + 1);
+      const reEntry = readReEntry(fields, 0);
+      const token = ascii(fields[RE_ENTRY_FIELDS]!);
+      decide(token, (c) => (route.endsWith("/keep") ? c.conflict : c.possible));
+      await this.delay(1000);
+      vault.verifyReEntry(reEntry.keyFile, reEntry.master);
+      return done(token);
+    }
+    return error(404, "Not found");
   }
 
   private async route(req: MockRequest): Promise<MockResponse> {
@@ -188,8 +323,10 @@ export class MockServer {
 
     if (route === "GET /api/state") {
       const unlocked = vault.state === "UNLOCKED";
-      return json(200, { ...dir.info(), bridge: this.bridge.info(unlocked, unlocked ? vault.browserAccess : null), breachFile: this.breachFile, sync: unlocked ? this.sync : null, merges: this.merges });
+      return json(200, { ...dir.info(), bridge: this.bridge.info(unlocked, unlocked ? vault.browserAccess : null), breachFile: this.breachFile, sync: unlocked ? this.sync : null, merges: this.merges,
+        slotNews: this.slotNews, waitingMaster: vault.state === "LOCKED" ? this.waitingMaster : null, masterAtUnlock: unlocked ? this.masterAtUnlock : null });
     }
+    if (path === "/api/sync" || path.startsWith("/api/sync/")) return this.routeSync(route, vault, body);
     const browsers = this.routeBrowsers(method, path, body);
     if (browsers !== null) return browsers;
     if (route === "GET /api/vaults") return json(200, dir.list());
@@ -875,6 +1012,10 @@ const OCTET_ROUTES = new Set([
   "POST /api/entries/login",
   "POST /api/rotation/forget",
   "POST /api/slots/remove",
+  "POST /api/sync/slots/master",
+  "POST /api/sync/slots/confirm",
+  "POST /api/sync/slots/keep",
+  "POST /api/sync/join",
 ]);
 
 /** Replaced by PUT /api/vault/master in vault format 6: the server answers 404. */

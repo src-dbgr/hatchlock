@@ -38,6 +38,7 @@ that would load a script after the start. Server error texts are shown as the se
 | `MOCK_TOKEN` | `dev` | accepted session token |
 | `MOCK_STATE` | `unlocked` | state of the vault `vault`: `unlocked` / `locked` (sample entries) or `uninitialized` |
 | `MOCK_IDLE` | `600` | `idleLockSeconds` |
+| `MOCK_SYNC` | – | `demo`: the vault syncs, and two unlock methods were changed on another computer (the new master passphrase is `a new master passphrase`) |
 | `MOCK_KEYFILE` | – | `required`: sample vault protected with the dev key file (implies `MOCK_STATE=locked`); `preloaded`: same, as if started with `--keyfile` |
 
 The mock also has the vaults `work` (locked, needs the dev key file below) and

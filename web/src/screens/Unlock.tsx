@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import { AuthFooter } from "../components/AppVersion";
 import { Brand } from "../components/Brand";
@@ -24,8 +24,14 @@ export function Unlock({
   /** "Forgot your master passphrase?": the recover flow with the recovery code. */
   onForgot: () => void;
 }) {
-  const { info, handleError, quit } = useApp();
+  const { info, handleError, quit, refreshInfo } = useApp();
   const { t, rich } = useI18n();
+  // After a lock the state is still the one of the open vault: what the lock screen says is asked for.
+  const outdated = info.state === "UNLOCKED";
+  useEffect(() => {
+    if (outdated) void refreshInfo();
+  }, [outdated, refreshInfo]);
+  const waiting = outdated ? null : (info.waitingMaster ?? null);
   const [quitting, setQuitting] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -37,7 +43,7 @@ export function Unlock({
   const [busy, setBusy] = useState(false);
   // Show the picker also when a preloaded key file turned out wrong or the server asks for one.
   const [forcePicker, setForcePicker] = useState(false);
-  const needsPicker = (info.keyFile.required && !info.keyFile.preloaded) || forcePicker;
+  const needsPicker = (info.keyFile.required && !info.keyFile.preloaded) || forcePicker || waiting?.keyFile === true;
 
   const fail = (message: string, field: "passphrase" | "keyFile") => {
     setError(message);
@@ -49,6 +55,8 @@ export function Unlock({
   const readKeyFile = async (): Promise<Uint8Array<ArrayBuffer> | null | "invalid"> => {
     if (!needsPicker) return null;
     const read = await readKeyFileInput(fileInput.current);
+    // only the new master passphrase of another computer needs it: the one of this vault does without
+    if (read === "missing" && !forcePicker && !(info.keyFile.required && !info.keyFile.preloaded)) return null;
     return read === "missing" ? "invalid" : read;
   };
 
@@ -118,6 +126,11 @@ export function Unlock({
           <p className="muted">{t("auth.unlock.lead")}</p>
         )}
         <ReadOnlyBanner readOnly={info.readOnly} />
+        {waiting !== null ? (
+          <p className="notice" role="status">
+            {t(waiting.keyFile ? "sync.unlock.waitingKeyFile" : "sync.unlock.waiting")}
+          </p>
+        ) : null}
         <form onSubmit={submit} noValidate aria-busy={busy}>
           <PassphraseInput
             label={t("auth.master.label")}
