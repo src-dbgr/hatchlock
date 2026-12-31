@@ -151,6 +151,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private Instant complete;
     /** Another number after every merge that the user can see, never one that another vault of this process had. */
     private volatile long merges = MERGES.incrementAndGet();
+    /** The same for the unlock methods of other devices that wait for the user. */
+    private volatile long slotNews = MERGES.incrementAndGet();
     private Report last;
     private final Deque<Refused> refused = new ArrayDeque<>();
 
@@ -235,6 +237,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     }
 
     @Override
+    public void slotChanges() {
+        slotNews = MERGES.incrementAndGet();
+    }
+
+    @Override
     public synchronized void locked() {
         if (unlocked) {
             reset();
@@ -261,6 +268,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
 
     private void reset() {
         session++;
+        slotNews = MERGES.incrementAndGet();
         unlocked = false;
         mode = SqliteVault.SyncMode.OFF;
         askMode = false;
@@ -340,6 +348,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             }
         }
         return mode != SqliteVault.SyncMode.OFF;
+    }
+
+    /** Stays the same while {@link SqliteVault#heldSlotChanges} answers the same. */
+    long slotNews() {
+        return slotNews;
     }
 
     private int withinHour(Deque<Long> times) {

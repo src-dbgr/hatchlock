@@ -67,6 +67,7 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
   NEWER_SLOT: { slot: ["master", "recovery"] },
   KEY_FILE_INVALID: { problem: ["notKeyFile", "characters", "incomplete", "checksum"] },
   SLOT_POLICY: { problem: ["unknownSlot", "tooMany", "noRecovery", "noMaster"] },
+  SLOT_CHANGE_REFUSED: { problem: ["GONE", "NOT_POSSIBLE", "REMOVED_FULL", "REMOVED", "LEAVING"] },
   SLOT_NOT_REMOVABLE: { kind: ["master", "recovery", "passkey", "newer"] },
   RE_ENTRY_REQUIRED: { purpose: ["reprompt", "recoveryCode", "browser"] },
   RECOVERY_CODE_TYPO: { problem: ["LENGTH", "CHARACTER", "CHECKSUM"], letterU: ["letterU"], group: ["group"] },

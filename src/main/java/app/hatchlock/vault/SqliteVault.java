@@ -222,6 +222,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private LocalRecord local;
     private boolean localRead;
     private MasterAtUnlock masterAtUnlock;
+    /** The slot of another device that the last unlock used. */
+    private Slot typedMaster;
+    /** The unlock methods that the sync index holds, by the device that brought them; null: not read since the unlock. */
+    private java.util.SortedMap<String, SyncIndexFile.Held> heldKnown;
+    /** The last answer of {@link #waitingMaster}, and the copy that it is about. */
+    private Waiting hint;
+    private WaitingMaster hintFor;
     private Runnable beforeTakeOver = () -> {
     };
 
@@ -233,6 +240,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
         /** A sync cycle merged something that the user can see, whatever becomes of the rest of the cycle. */
         void merged();
+
+        /** {@link #heldSlotChanges} may answer something else now. */
+        void slotChanges();
 
         void locked();
     }
@@ -670,12 +680,22 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * is decided by the sync index.
      */
     synchronized Waiting waitingMaster() {
+        if (metadata == null || dataKey != null || tooNewFormat != 0) {
+            return Waiting.NONE;
+        }
         WaitingMaster waiting = recordedMaster();
-        Optional<SlotParams.Master> params = waiting == null ? Optional.empty() : masterParamsOf(List.of(slotOf(waiting)));
-        return params.map(p -> p.hasKeyFile() ? Waiting.WAITS_WITH_KEY_FILE : Waiting.WAITS).orElse(Waiting.NONE);
+        if (waiting == null) {
+            return Waiting.NONE;
+        }
+        if (waiting != hintFor) { // asked with every look at the state, and decoding costs memory
+            hint = masterParamsOf(List.of(slotOf(waiting)))
+                    .map(p -> p.hasKeyFile() ? Waiting.WAITS_WITH_KEY_FILE : Waiting.WAITS).orElse(Waiting.NONE);
+            hintFor = waiting;
+        }
+        return hint;
     }
 
-    /** After an unlock with a master passphrase of another device; null after any other. */
+    /** After an unlock with a master passphrase of another device; null after any other, or once the master changed again. */
     synchronized MasterAtUnlock masterAtUnlock() {
         return masterAtUnlock;
     }
@@ -800,14 +820,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** The user typed it, which is the confirmation. Whatever exception that ends in, the vault is open and the change waits. */
     private void takeOverTyped(Slot slot) {
         masterAtUnlock = MasterAtUnlock.WAITS;
+        typedMaster = slot;
         if (!interactive || readOnly().isPresent()) {
             return;
         }
         try {
             beforeTakeOver.run();
-            String token = HeldSlotChange.token(true, slot);
-            heldForChange(token, false);
-            takeOver(token);
+            requireSyncing(); // also finds this computer's files
+            takeOver(heldRows().stream().filter(row -> row.change().added() && row.slot().equals(slot)).findFirst()
+                    .orElseThrow().change().token());
             masterAtUnlock = MasterAtUnlock.TAKEN_OVER;
         } catch (RuntimeException e) {
             // it waits
@@ -927,6 +948,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         local = null;
         localRead = false;
         masterAtUnlock = null;
+        typedMaster = null;
+        hintFor = null;
+        heldKnown = null;
         unlockSerial = 0;
         discardPendingCode();
         if (syncEvents != null) {
@@ -1914,8 +1938,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             // a new unlock number: the browser bridge ends every session opened under the former key (its pairings stay)
             unlockSerial = UNLOCKS.incrementAndGet();
             discardPendingCode();
+            heldKnown = null; // of the former epoch
+            masterAtUnlock = null;
             rememberCommit();
             copyWaitingMaster(Map.of());
+            tellSlotChanges();
             int open = 0;
             for (StoredEntry stored : entries.values()) {
                 open += RotationDone.open(stored.v2(), since) ? 1 : 0; // every entry, unless its clock was ahead
@@ -4552,6 +4579,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             DeviceCounters counters = identity == null ? null : identity.reserve(writtenVersions());
             SyncIndexFile index = heldSlots == null ? null : syncIndex();
             boolean indexed = false;
+            boolean slotsChange = nextSlots != slots;
+            boolean masterChanges = slotsChange && masterChanges(nextSlots);
+            java.util.SortedMap<String, SyncIndexFile.Held> knownBefore = heldKnown;
+            if (index != null) {
+                heldKnown = null; // read again if this fails halfway
+            }
             try {
                 if (index != null) {
                     try {
@@ -4599,7 +4632,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 keyringIds.clear();
                 keyringIds.addAll(newKeyringIds);
             }
-            if (nextSlots != slots) {
+            if (slotsChange) {
                 List<Slot> copy = List.copyOf(nextSlots);
                 slots.clear();
                 slots.addAll(copy);
@@ -4621,12 +4654,29 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             attachmentHeaders.putAll(putAttachmentHeaders);
             manifest = committed;
             manifestRecord = write.manifest;
+            if (indexed) {
+                know(heldSlots);
+            }
+            if (masterChanges) {
+                masterAtUnlock = null;
+            }
             rememberCommit();
+            if (slotsChange || indexed && !heldSlots.equals(knownBefore)) {
+                tellSlotChanges();
+            }
             if (heldSlots != null) {
                 copyWaitingMaster(heldSlots);
             } else if (addedSlots.stream().anyMatch(slot -> slot.kind() == SlotKind.MASTER.code())) {
                 copyWaitingMaster(Map.of()); // the user set one here
             }
+        }
+
+        private boolean masterChanges(List<Slot> nextSlots) {
+            return !masterSlots(slots).equals(masterSlots(nextSlots));
+        }
+
+        private static List<Slot> masterSlots(List<Slot> of) {
+            return of.stream().filter(slot -> slot.kind() == SlotKind.MASTER.code()).toList();
         }
 
         /** The entries and tombstones this change writes, for the counters in them. */
@@ -4923,6 +4973,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         SyncIndexFile file = syncIndex();
         file.write(file.read(recordKey).with(new java.util.TreeMap<>(Map.of(device,
                 new SyncIndexFile.Held(null, List.of(slot), List.of())))), recordKey, random);
+        heldKnown = null;
+    }
+
+    /** Test hook: {@link #heldSlotChanges} as the index on disk says it. */
+    synchronized List<HeldSlotChange> heldInIndexForTest() {
+        java.util.SortedMap<String, SyncIndexFile.Held> known = heldKnown;
+        heldKnown = null;
+        try {
+            return heldSlotChanges();
+        } finally {
+            heldKnown = known;
+        }
     }
 
     /** Test hook: a master slot that this passphrase opens to {@code key} instead of the vault's data key. */
@@ -5427,6 +5489,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         syncToken = TOKENS.incrementAndGet();
         nothingNew = null;
         unreported = null;
+        masterAtUnlock = null; // nothing waits any more
     }
 
     /** How this device syncs this vault; a setup that was made for a sync id that was never saved does not count. */
@@ -5438,6 +5501,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             throw new IllegalStateException("The vault does not sync through a folder");
         }
         return identity.record().folder();
+    }
+
+    /** Whether this computer syncs the open vault through a folder, also if it may not write it. */
+    synchronized boolean isSyncing() {
+        requireUnlocked();
+        if (device() == null || identity == null) {
+            throw new VaultStorageException("Cannot write the local sync configuration");
+        }
+        return identity.record().syncs(liveState());
     }
 
     /**
@@ -6463,8 +6535,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * {@link #slotList}. The removal of a master or recovery slot is not listed while one to take its place waits: it is
      * part of that change. Rows that differ under one id are different changes.
      * <p>
-     * Not to be polled: every call reads the whole sync index, and its memory is never freed. An index that is damaged or
-     * lost counts as none: what it held comes back with the next snapshot of the device that brought it.
+     * The first call after an unlock reads the whole sync index, whose memory is never freed; from then on it is known, and
+     * {@link SyncEvents#slotChanges} says when to ask again. An index that is damaged or lost counts as none: what it held
+     * comes back with the next snapshot of the device that brought it.
      *
      * @throws IllegalStateException if the vault does not sync through a folder
      * @throws VaultStorageException if the sync index cannot be read: then nobody can tell whether something waits
@@ -6475,10 +6548,35 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return heldRows().stream().map(HeldRow::change).toList();
     }
 
+    /**
+     * What the sync index holds. Nobody else writes that file while this instance has the vault's lock; what it says about
+     * the slots and removals of the vault is judged anew by whoever asks.
+     */
+    private java.util.SortedMap<String, SyncIndexFile.Held> held() {
+        if (heldKnown == null) {
+            SyncIndexFile.Index index = syncIndex().read(recordKey);
+            heldKnown = index == null ? java.util.Collections.emptySortedMap() : index.held();
+        }
+        return heldKnown;
+    }
+
+    /** What the index holds from now on. A master that waited since the unlock may not be among it any more. */
+    private void know(java.util.SortedMap<String, SyncIndexFile.Held> held) {
+        heldKnown = held;
+        if (masterAtUnlock == MasterAtUnlock.WAITS && held.values().stream()
+                .noneMatch(brought -> brought.added().stream().anyMatch(typedMaster::equals))) {
+            masterAtUnlock = null;
+        }
+    }
+
+    private void tellSlotChanges() {
+        if (syncEvents != null) {
+            syncEvents.slotChanges();
+        }
+    }
+
     private List<HeldRow> heldRows() {
-        SyncIndexFile.Index index = syncIndex().read(recordKey);
-        java.util.SortedMap<String, SyncIndexFile.Held> held = index == null ? java.util.Collections.emptySortedMap()
-                : index.held();
+        java.util.SortedMap<String, SyncIndexFile.Held> held = held();
         Set<String> live = new HashSet<>();
         slots.forEach(slot -> live.add(slot.idHex()));
         Set<String> removed = LocalMerge.removedSlots(state.json(), LocalMerge.epoch(metadata.tokenSalt()), live);
@@ -6489,7 +6587,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     LocalMerge.labelOf(state.json(), List.of(device), null), brought.at());
             for (Slot slot : brought.added()) {
                 if (!live.contains(slot.idHex()) && !removed.contains(slot.idHex())) {
-                    String token = HeldSlotChange.token(true, slot);
+                    String token = HeldSlotChange.token(true, slot, List.of()); // the same slot of several devices is one change
                     added.put(token, slot);
                     from.computeIfAbsent(token, t -> new ArrayList<>()).add(source);
                 }
@@ -6497,11 +6595,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             brought.removed().forEach(id -> from.computeIfAbsent(id, i -> new ArrayList<>()).add(source));
         });
         List<HeldRow> rows = new ArrayList<>();
-        added.forEach((token, slot) -> rows.add(new HeldRow(addedElsewhere(token, slot, from.get(token), removed), slot)));
+        added.forEach((bytes, slot) -> rows.add(new HeldRow(addedElsewhere(slot, from.get(bytes), removed), slot)));
         for (Slot slot : slots) {
             if (removed.contains(slot.idHex())
                     && !(isOnlyOne(slot) && added.values().stream().anyMatch(other -> other.kind() == slot.kind()))) {
-                rows.add(new HeldRow(new HeldSlotChange(HeldSlotChange.token(false, slot),
+                rows.add(new HeldRow(new HeldSlotChange(HeldSlotChange.token(false, slot, List.of()),
                         SlotInfo.of(slot, slotMetas.get(slot.idHex())), false, from.getOrDefault(slot.idHex(), List.of()),
                         false, false, false, slot.kind() != SlotKind.MASTER.code() && isAllowed(slotsAfter(false, slot))),
                         slot));
@@ -6512,7 +6610,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return rows;
     }
 
-    private HeldSlotChange addedElsewhere(String token, Slot slot, List<HeldSlotChange.Source> from, Set<String> removed) {
+    private HeldSlotChange addedElsewhere(Slot slot, List<HeldSlotChange.Source> from, Set<String> removed) {
         boolean understood = understood(slot);
         boolean keyFile = false;
         boolean drops = false;
@@ -6520,7 +6618,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             keyFile = masterParams(slot).hasKeyFile();
             drops = !keyFile && masterParamsOf(slots).map(SlotParams.Master::hasKeyFile).orElse(false);
         }
-        return new HeldSlotChange(token, SlotInfo.of(slot, metaOf(slot)), true, from, keyFile, drops,
+        // what it would replace is part of the question: another own one meanwhile is another question
+        List<Slot> replaced = isOnlyOne(slot) ? slots.stream().filter(own -> own.kind() == slot.kind()).toList() : List.of();
+        return new HeldSlotChange(HeldSlotChange.token(true, slot, replaced), SlotInfo.of(slot, metaOf(slot)), true, from, keyFile, drops,
                 isOnlyOne(slot) && slots.stream().anyMatch(own -> own.kind() == slot.kind() && !removed.contains(own.idHex())),
                 understood && isAllowed(slotsAfter(true, slot)));
     }
@@ -6571,7 +6671,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             throws WrongMasterException, WrongKeyFileException {
         Slot slot = heldForChange(token, false).slot();
         if (slot.kind() != SlotKind.MASTER.code()) {
-            throw new IllegalArgumentException("not a master slot");
+            throw new app.hatchlock.message.InvalidInputException(Code.MALFORMED_REQUEST, "This change is no new master passphrase");
         }
         SlotParams.Master params = masterParams(slot);
         requireMatchingKeyFile(params, keyFile);
@@ -6592,7 +6692,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     synchronized void confirmSlotChange(ReEntry reEntry, String token) throws WrongMasterException, WrongKeyFileException {
         HeldSlotChange change = heldForChange(token, false).change();
         if (change.added() && change.slot().kindCode() == SlotKind.MASTER.code()) {
-            throw new IllegalArgumentException("a master slot must be opened");
+            throw new app.hatchlock.message.InvalidInputException(Code.MALFORMED_REQUEST,
+                    "A new master passphrase must be typed");
         }
         verifyReEntryOnly(reEntry);
         takeOver(token);
@@ -6611,6 +6712,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Slot slot = heldForChange(token, true).slot();
         Change change = new Change();
         commitSlots(change, () -> LocalMerge.slotRejected(state.json(), slot.idHex()));
+        tellSlotChanges(); // the slots of the vault and the index stay, so the commit did not
     }
 
     /** The change with this token, if it can be rejected ({@code conflict}) or taken over. */
@@ -6724,9 +6826,17 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             if (done.isVisible() && syncEvents != null) {
                 syncEvents.merged();
             }
-            if (!done.changed() && !held.equals(old == null ? Map.of() : old.held())) {
-                index.write(old == null ? SyncIndexFile.Index.withoutVectors(deviceId, held) : old.with(held), recordKey,
-                        random);
+            if (!done.changed()) {
+                java.util.SortedMap<String, SyncIndexFile.Held> knownBefore = heldKnown;
+                if (!held.equals(old == null ? Map.of() : old.held())) {
+                    heldKnown = null; // read again if this fails halfway
+                    index.write(old == null ? SyncIndexFile.Index.withoutVectors(deviceId, held) : old.with(held), recordKey,
+                            random);
+                }
+                know(held);
+                if (!held.equals(knownBefore)) {
+                    tellSlotChanges();
+                }
             }
             copyWaitingMaster(held);
             List<String> joined = result.notices().stream().filter(n -> n.startsWith("new-device "))
@@ -6750,6 +6860,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     private void use(DeviceIdentity found) {
+        heldKnown = null; // perhaps of another set-up, with an index of its own
         identity = found;
         deviceId = found == null ? null : found.device();
         deviceResolved = true;

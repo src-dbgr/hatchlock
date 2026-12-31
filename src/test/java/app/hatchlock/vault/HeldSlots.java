@@ -43,6 +43,7 @@ abstract class HeldSlots {
     void everywhere() throws Exception {
         for (SqliteVault vault : List.of(pc, mac, pc, mac, pc)) {
             assertFalse(SyncedDevices.verdicts(devices.cycle(vault)).contains(SnapshotsOutcome.Verdict.CONTRADICTS));
+            assertEquals(vault.heldInIndexForTest(), vault.heldSlotChanges(), "what is known is what the index says");
         }
     }
 

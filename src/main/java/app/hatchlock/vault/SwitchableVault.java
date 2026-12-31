@@ -254,6 +254,90 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         };
     }
 
+    // ------------------------------------------------------------------ unlock methods of the other computers (5.8)
+
+    /** Another number whenever {@link #heldSlotChanges} may answer something else, and for another vault. */
+    public long slotNews() {
+        return schedule.slotNews();
+    }
+
+    /**
+     * The unlock methods that other computers added or removed and that wait for the user.
+     *
+     * @throws RefusedException      {@link Code#SYNC_OFF} if this computer does not sync the vault
+     * @throws VaultStorageException if this computer's sync files cannot be read
+     */
+    public synchronized List<HeldSlotChange> heldSlotChanges() {
+        requireSyncing();
+        return current.heldSlotChanges();
+    }
+
+    /**
+     * Takes a master passphrase over that another computer set ({@link SqliteVault#takeOverMaster}).
+     *
+     * @throws RefusedException {@link Code#SLOT_CHANGE_REFUSED}; as for every failure, nothing was taken over
+     */
+    public synchronized void takeOverMaster(String token, Secret newMaster, KeyFile keyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        slotChange(() -> current.takeOverMaster(token, newMaster, keyFile));
+    }
+
+    /** Takes any other change over ({@link SqliteVault#confirmSlotChange}); refused as {@link #takeOverMaster}. */
+    public synchronized void confirmSlotChange(ReEntry reEntry, String token) throws WrongMasterException, WrongKeyFileException {
+        slotChange(() -> current.confirmSlotChange(reEntry, token));
+    }
+
+    /** Keeps the own one of a conflict ({@link SqliteVault#keepOwnSlot}); refused as {@link #takeOverMaster}. */
+    public synchronized void keepOwnSlot(ReEntry reEntry, String token) throws WrongMasterException, WrongKeyFileException {
+        slotChange(() -> current.keepOwnSlot(reEntry, token));
+    }
+
+    private interface SlotStep {
+        void run() throws WrongMasterException, WrongKeyFileException;
+    }
+
+    private void slotChange(SlotStep step) throws WrongMasterException, WrongKeyFileException {
+        requireSyncing();
+        try {
+            step.run();
+        } catch (SlotChangeException e) {
+            throw slotChangeRefused(e.problem().name(), e);
+        } catch (SyncSetupException e) { // this computer was removed from sync, or is about to leave it
+            throw slotChangeRefused(e.problem().name(), e);
+        }
+    }
+
+    private static RefusedException slotChangeRefused(String problem, RuntimeException cause) {
+        return new RefusedException(Code.SLOT_CHANGE_REFUSED, cause.getMessage(), java.util.Map.of("problem", problem), cause);
+    }
+
+    private void requireSyncing() {
+        if (current.state() == State.UNLOCKED && !current.isSyncing()) { // a locked one says so itself
+            throw new RefusedException(Code.SYNC_OFF, "This computer does not sync the vault");
+        }
+    }
+
+    /**
+     * For the lock screen: whether a master passphrase that another computer set may open the locked vault too. Empty if
+     * none waits, else whether it needs a key file. Only a hint, from a file that is not sealed.
+     */
+    public synchronized java.util.Optional<Boolean> waitingMasterNeedsKeyFile() {
+        return switch (current.waitingMaster()) {
+            case NONE -> java.util.Optional.empty();
+            case WAITS -> java.util.Optional.of(false);
+            case WAITS_WITH_KEY_FILE -> java.util.Optional.of(true);
+        };
+    }
+
+    /**
+     * After an unlock with a master passphrase of another computer: {@code TAKEN_OVER}, or {@code WAITS} while a re-entry
+     * still asks for the one that the vault has; null otherwise.
+     */
+    public synchronized String masterAtUnlock() {
+        SqliteVault.MasterAtUnlock found = current.masterAtUnlock();
+        return found == null ? null : found.name();
+    }
+
     /** Asks on a thread of its own, which nobody waits for longer than that. */
     private Path answerOf(java.util.concurrent.Callable<Path> question, Path syncFolder, java.time.Duration longest) {
         if (!checks.tryAcquire()) {
