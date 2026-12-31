@@ -8,7 +8,7 @@ section 14) are built; of folder sync (phase 2) only listing, reading and writin
 folder is (3.4 step 1, 3.5 steps 3 to 5, 3.6 steps 0 to 3), making this device's snapshot (3.4 step 4, 3.5 steps 1
 and 2), and what a device remembers of it (3.3: the
 configuration, the high-water file, the sequence numbers, the new device id) with the set-up and the device
-registry (8.1, 4.2, the checks of 3.1 but for the warning about a vault folder that looks synced), and one cycle
+registry (8.1, 4.2, the checks of 3.1), and one cycle
 (3.4), none of it yet used by the app: when a cycle runs (3.4 "When") is still
 missing for the user, as is a way to leave (8.3, built in the engine), of 3.3 the messages and the mark on an id that was given up, of 3.7 every deletion of a file. Section numbers of the form "DESIGN 9.4" refer to
 [DESIGN.md](../../DESIGN.md), "F7 §16" to the specification
@@ -119,8 +119,10 @@ never goes backwards (section 5.1).
   a live vault, or the local `sync/` folder below, inside the sync folder or the exchange folder (compared by real path, and
   each folder above by file identity, since a mount gives a folder a second path), and warns when the live vault's
   folder looks synced: under `~/Library/Mobile Documents`, `~/Library/CloudStorage`, a folder with
-  `.stfolder` (Syncthing), `.dropbox` or a `desktop.ini` of OneDrive, or a network mount. The
-  warning offers to move the vault (`hatch vaults move`, the move rules of DESIGN 9.4).
+  `.stfolder` (Syncthing), a file `.dropbox` or a folder `.dropbox.cache` (a folder `.dropbox` holds only the settings of the
+  Dropbox app) or a `desktop.ini` of OneDrive, or a network mount (on Windows only a share opened by its name: a mapped
+  drive cannot be told from a disk). iCloud also keeps `~/Documents` and `~/Desktop` if the user chose so. Nextcloud and iCloud
+  for Windows leave no trace that is looked for. The warning offers to move the vault (`hatch vaults move`, the move rules of DESIGN 9.4).
 * Per device and vault, a small **sync configuration** lives in the per-user, local, never-synced
   folder beside `locks` and `instances` (DESIGN 9.4): `sync/<sha256>.json` (owner-only; `<sha256>`
   as for the lock file), holding the sync folder's path, the exchange name, the device id, this device's label, and
