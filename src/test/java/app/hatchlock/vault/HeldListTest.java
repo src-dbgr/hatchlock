@@ -226,4 +226,41 @@ class HeldListTest extends HeldSlots {
         mac.confirmSlotChange(reEntry(), change.token());
         assertEquals(List.of(), mac.heldSlotChanges());
     }
+
+    /** A copy that was merged by hand says that an unlock method was removed: that now waits as well. */
+    @Test
+    void aCopyMergedByHandMovesTheNumber() throws Exception {
+        Slot shared = passkey(mac, 1);
+        mac.changeSlotsForTest(List.of(), List.of(shared));
+        everywhere();
+        pc.confirmSlotChange(reEntry(), only(pc).token());
+        everywhere();
+        pc.changeSlotsForTest(List.of(shared), List.of());
+        devices.cycle(pc); // records the removal
+        Path copy = dir.resolve("copy.db");
+        Files.copy(devices.file("pc"), copy);
+        assertEquals(List.of(), mac.heldSlotChanges());
+        listen();
+        mac.mergeCopy(copy);
+        assertEquals(false, only(mac).added());
+        assertNotEquals(0, news);
+    }
+
+    @Test
+    void aVaultThatNeverSyncedGetsNoLocalFilesByBeingAsked() throws Exception {
+        Path file = devices.file("mac").resolveSibling("plain.db");
+        try (SqliteVault plain = SqliteVault.open(file, new app.hatchlock.FastTestKdf(), SyncedDevices.RANDOM)) {
+            TestVaults.create(plain, SyncedDevices.master());
+        }
+        try (VaultLock lock = VaultLock.acquire(file)) {
+            Files.deleteIfExists(lock.syncConfig());
+        }
+        try (SqliteVault plain = SqliteVault.open(file, new app.hatchlock.FastTestKdf(), SyncedDevices.RANDOM)) {
+            plain.unlockVault(SyncedDevices.master());
+            assertEquals(false, plain.isSyncing());
+        }
+        try (VaultLock lock = VaultLock.acquire(file)) {
+            assertEquals(false, Files.exists(lock.syncConfig()));
+        }
+    }
 }

@@ -1,6 +1,7 @@
 package app.hatchlock.web;
 
 import app.hatchlock.FastTestKdf;
+import app.hatchlock.crypto.KeyFile;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.vault.ReEntry;
 import app.hatchlock.vault.RecoveryCodeOffer;
@@ -256,5 +257,65 @@ class SyncSlotsApiTest {
         refused(409, "SYNC_OFF", null, send("GET", "/api/sync/slots"));
         refused(409, "SYNC_OFF", null, send("POST", "/api/sync/slots/master", token, "", NEW));
         refused(409, "SYNC_OFF", null, send("POST", "/api/sync/slots/confirm", RE_ENTRY, "", MASTER, token));
+        refused(409, "SYNC_OFF", null, send("POST", "/api/sync/slots/keep", RE_ENTRY, "", MASTER, token));
     }
+
+    @Test
+    void inAConflictOfMastersEitherCanStay() throws Exception {
+        String mine = "the passphrase of the mac";
+        app.setMaster(new ReEntry.Master(secret(MASTER), null), secret(mine), null);
+        pc.setMaster(new ReEntry.Master(secret(MASTER), null), secret(NEW), null);
+        JsonNode change = arrives();
+        assertTrue(change.get("conflict").asBoolean());
+        refused(401, "WRONG_MASTER", null, send("POST", "/api/sync/slots/keep", RE_ENTRY, "", NEW, change.get("token").asText()));
+        done(send("POST", "/api/sync/slots/keep", RE_ENTRY, "", mine, change.get("token").asText()));
+        assertEquals(0, waiting().size());
+        app.lockVault();
+        refused(401, "WRONG_MASTER", null, unlock(NEW));
+        done(unlock(mine));
+        pc.setMaster(new ReEntry.Master(secret(NEW), null), secret("another one of the pc"), null);
+        change = arrives();
+        assertTrue(change.get("conflict").asBoolean());
+        done(send("POST", "/api/sync/slots/master", change.get("token").asText(), "", "another one of the pc"));
+        app.lockVault();
+        refused(401, "WRONG_MASTER", null, unlock(mine));
+        done(unlock("another one of the pc"));
+    }
+
+    @Test
+    void theKeyFileOfTheNewMasterIsAskedForAndADroppedOneIsSaid() throws Exception {
+        try (KeyFile keyFile = KeyFile.generate(RANDOM); KeyFile other = KeyFile.generate(RANDOM)) {
+            pc.setMaster(new ReEntry.Master(secret(MASTER), null), secret(NEW), keyFile);
+            JsonNode change = arrives();
+            String token = change.get("token").asText();
+            assertTrue(change.get("needsKeyFile").asBoolean());
+            assertFalse(change.get("dropsKeyFile").asBoolean());
+            refused(400, "KEY_FILE_REQUIRED", null, send("POST", "/api/sync/slots/master", token, "", NEW));
+            refused(401, "WRONG_KEY_FILE", null, send("POST", "/api/sync/slots/master", token, text(other), NEW));
+            assertFalse(app.requiresKeyFile());
+            done(send("POST", "/api/sync/slots/master", token, text(keyFile), NEW));
+            assertTrue(app.requiresKeyFile());
+
+            pc.setMaster(new ReEntry.Master(secret(NEW), keyFile), secret("without a key file"), null);
+            change = arrives();
+            assertTrue(change.get("dropsKeyFile").asBoolean());
+            assertTrue(app.requiresKeyFile(), "not before the user said so");
+        }
+    }
+
+    private static String text(KeyFile keyFile) {
+        return new String(keyFile.encode(), StandardCharsets.US_ASCII);
+    }
+
+    @Test
+    void aComputerThatWasRemovedDecidesNothing() throws Exception {
+        newRecoveryCode(pc);
+        String token = arrives().get("token").asText();
+        TestVaults.removeFromSync(pc, json(send("GET", "/api/sync")).at("/devices/0/id").asText());
+        TestVaults.syncCycle(pc);
+        done(send("POST", "/api/sync/now"));
+        until("removed", () -> state().at("/sync/problem").asText().equals("REMOVED"));
+        refused(409, "SLOT_CHANGE_REFUSED", "REMOVED", send("POST", "/api/sync/slots/confirm", RE_ENTRY, "", MASTER, token));
+    }
+
 }

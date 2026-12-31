@@ -827,8 +827,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         try {
             beforeTakeOver.run();
             requireSyncing(); // also finds this computer's files
-            takeOver(heldRows().stream().filter(row -> row.change().added() && row.slot().equals(slot)).findFirst()
-                    .orElseThrow().change().token());
+            String token = heldRows().stream().filter(row -> row.change().added() && row.slot().equals(slot)).findFirst()
+                    .orElseThrow().change().token();
+            heldForChange(token, false); // before a merge that would be for nothing
+            takeOver(token);
             masterAtUnlock = MasterAtUnlock.TAKEN_OVER;
         } catch (RuntimeException e) {
             // it waits
@@ -5506,6 +5508,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** Whether this computer syncs the open vault through a folder, also if it may not write it. */
     synchronized boolean isSyncing() {
         requireUnlocked();
+        if (fileLock == null || !hasDevices()) {
+            return false; // without making the local files of a vault that never synced
+        }
         if (device() == null || identity == null) {
             throw new VaultStorageException("Cannot write the local sync configuration");
         }
@@ -7310,7 +7315,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 String reason = result.excluded().getFirst().reason();
                 throw mergeRefused(reason.equals("damaged-state") ? "damaged" : reason, null);
             }
-            return applyMerge(result, live, List.of(new Source(copy, copied, other)), sha256, change -> carryIndex(change, found));
+            MergeOutcome done = applyMerge(result, live, List.of(new Source(copy, copied, other)), sha256,
+                    change -> carryIndex(change, found));
+            if (done.changed()) {
+                tellSlotChanges(); // the copy may name removed unlock methods that this vault still has
+            }
+            return done;
         } finally {
             plaintexts.forEach(SqliteVault::wipe);
         }

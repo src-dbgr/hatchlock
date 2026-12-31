@@ -1288,7 +1288,8 @@ All three: `400 MALFORMED_REQUEST` for a `token` of the wrong kind (a new master
 with `problem`: `GONE` (it does not wait any more, or another one took its place: load the list again), `NOT_POSSIBLE` (`possible` is
 false, or for `/keep` `conflict` is), `REMOVED_FULL` (no room to record one more removed method), `REMOVED` / `LEAVING` (this computer was
 removed from the sync, or is leaving it: then nothing in the list can be decided, whatever `possible` says) · `409 VAULT_READ_ONLY` / `MEMORY_LOW` /
-`MERGE_REFUSED` (the vault could not be brought up to date) · `423`, or `409 VAULT_STATE`: it was locked meanwhile · `500 VAULT_STORAGE`. After every error nothing has changed.
+`MERGE_REFUSED` (the vault could not be brought up to date) · `423`, or `409 VAULT_STATE`: it was locked meanwhile · `500 VAULT_STORAGE`. No refusal changes an unlock method; after
+`VAULT_STORAGE` load the list again.
 
 #### `POST /api/vaults/open` – switch to another vault
 Body: `{ "name": "work" }`. Locks the current vault (wiping its keys) and
