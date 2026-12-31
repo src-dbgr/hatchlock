@@ -1028,7 +1028,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * references (each record named exactly once, headers opened with the aad of their entry), the
      * chunk ids of every attachment, the attachment limit of the vault and the keyring.
      */
-    private Loaded verify7(Secret rk, Snapshot snapshot) {
+    private static Loaded verify7(Secret rk, Snapshot snapshot) {
         requireUuidIds(snapshot.entries().keySet(), "Entry");
         requireUuidIds(snapshot.secrets().keySet(), "Secret");
         requireUuidIds(snapshot.tombstones().keySet(), "Tombstone");
@@ -1554,10 +1554,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (state() != State.UNLOCKED) {
             return Optional.empty();
         }
+        return recoveryCodeOf(slots, slotMetas);
+    }
+
+    private static Optional<RecoveryCodeInfo> recoveryCodeOf(List<Slot> slots, Map<String, SlotMeta> metas) {
         return recoverySlotOf(slots).flatMap(slot -> {
             try {
                 return slot.decodedParams().map(params -> new RecoveryCodeInfo(((SlotParams.Recovery) params).sequence(),
-                        slotMetas.get(slot.idHex()) == null ? null : slotMetas.get(slot.idHex()).created()));
+                        metas.get(slot.idHex()) == null ? null : metas.get(slot.idHex()).created()));
             } catch (IllegalArgumentException e) {
                 return Optional.empty();
             }
@@ -1567,9 +1571,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     @Override
     public synchronized List<SlotInfo> slotList() {
         requireUnlocked();
+        return listOf(slots, slotMetas);
+    }
+
+    private static List<SlotInfo> listOf(List<Slot> slots, Map<String, SlotMeta> metas) {
         List<SlotInfo> list = new ArrayList<>();
         for (Slot slot : slots) {
-            list.add(SlotInfo.of(slot, slotMetas.get(slot.idHex())));
+            list.add(SlotInfo.of(slot, metas.get(slot.idHex())));
         }
         list.sort(SLOT_ORDER);
         return List.copyOf(list);
@@ -3637,11 +3645,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * (14.4); on a failure the bytes are wiped and {@link AttachmentDamagedException} is thrown.
      */
     private void readAttachment(String key, AttachmentHeader header, byte[] content) {
-        readAttachment(repository, key, header, content);
+        readAttachment(repository, recordKey, key, header, content);
     }
 
     /** {@link #readAttachment(String, AttachmentHeader, byte[])} from another file sealed under the same record key. */
-    private void readAttachment(VaultRepository from, String key, AttachmentHeader header, byte[] content) {
+    private static void readAttachment(VaultRepository from, Secret rk, String key, AttachmentHeader header, byte[] content) {
         int size = (int) header.size();
         boolean verified = false;
         try {
@@ -3654,7 +3662,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     throw new VaultCorruptedException("Chunk " + n + " has the wrong length", null);
                 }
                 try {
-                    filled[0] += RecordCipher.openInto(recordKey, AttachmentHeader.chunkAad(key, n, header.chunks()),
+                    filled[0] += RecordCipher.openInto(rk, AttachmentHeader.chunkAad(key, n, header.chunks()),
                             record, content, filled[0]);
                 } catch (InvalidRecordException e) {
                     throw new VaultCorruptedException("Chunk " + n + " was modified or is damaged", e);
@@ -5119,8 +5127,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         SyncFolderCheck.requireExchange(folder, exchange, repository.file(), local, !before.devices().isEmpty());
         unreported = null;
         syncToken = TOKENS.incrementAndGet();
+        JsonValue.Obj own = LocalMerge.seenNothing(state.json(), given, device);
+        if (own != state.json()) { // before the set-up exists: after a crash in between, no cycle may skip a file for it
+            Change alone = new Change();
+            alone.setState(VaultState.parse(own.canonical()));
+            alone.commit();
+            next = LocalMerge.seenNothing(next, given, device);
+        }
+        betweenSetUp.run();
         use(identity.syncThrough(device, folder.toString(), exchange, label,
-                LiveState.of(next, before.epoch(), before.generation())));
+                LiveState.of(next, before.epoch(), manifest.generation())));
         Change change = new Change();
         change.setState(VaultState.parse(next.canonical()));
         change.commit();
@@ -5156,6 +5172,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private boolean isRemovedHere(FolderSetup setup) {
         return LocalMerge.isRemoved(state.json(), deviceId) || !liveState().devices().contains(deviceId)
                 && !setup.retire().isEmpty() && LocalMerge.isRemoved(state.json(), setup.retire().getLast());
+    }
+
+    private Runnable betweenSetUp = () -> {
+    };
+
+    /** Test hook: runs in {@link #setUpSync} right before the set-up is written. */
+    synchronized void betweenSetUpForTest(Runnable hook) {
+        betweenSetUp = hook;
     }
 
     private void requireNotRemoved(FolderSetup setup) {
@@ -5412,8 +5436,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      */
     synchronized Path pullFolder() {
         requireUnlocked();
-        String config = fileLock.syncConfig().getFileName().toString();
-        Path folder = temporaryFolder().resolve("pull-" + config.substring(0, config.length() - ".json".length()));
+        return pullFolder(fileLock.syncConfig());
+    }
+
+    /** {@link #pullFolder()} of the vault with this local configuration, whose lock the caller holds. */
+    static Path pullFolder(Path syncConfig) {
+        String config = syncConfig.getFileName().toString();
+        Path temporary = syncConfig.resolveSibling("tmp");
+        createPrivate(temporary);
+        Path folder = temporary.resolve("pull-" + config.substring(0, config.length() - ".json".length()));
         createPrivate(folder);
         try (java.util.stream.Stream<Path> files = Files.list(folder)) {
             files.forEach(SqliteVault::deleteQuietly);
@@ -5895,18 +5926,32 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (one.rows != null) {
             return; // in the merge with all files, which was refused
         }
+        Metadata theirs = verifyRows(one, recordKey);
+        if (!Arrays.equals(theirs.tokenSalt(), metadata.tokenSalt()) || !theirs.kdf().equals(metadata.kdf())) {
+            throw LeftOut.damaged("unlock", null);
+        }
+        Envelope.Header header = one.header();
+        LiveState live = liveState();
+        String problem = LocalMerge.snapshotProblem(one.rows.state().json(), live.syncId(), live.epoch(),
+                header.devHex(), header.seq());
+        if (problem != null) {
+            throw LeftOut.damaged(problem, null);
+        }
+    }
+
+    /** The payload under its record key, and against its header but for the state record; fills {@code one.rows}. */
+    private static Metadata verifyRows(Arrived one, Secret rk) throws LeftOut {
         Snapshot rows;
         try {
-            rows = one.file.loadSnapshot7(record -> Manifest.counts7(openRecord(recordKey, Manifest.AAD, record,
+            rows = one.file.loadSnapshot7(record -> Manifest.counts7(openRecord(rk, Manifest.AAD, record,
                     "The manifest of a snapshot")));
-            one.rows = verify7(recordKey, rows);
+            one.rows = verify7(rk, rows);
         } catch (VaultStorageException e) {
             throw damagedUnlessStorage("vault", e);
         }
         Envelope.Header header = one.header();
         KdfParameters kdfParameters = rows.metadata().kdf();
-        if (!Arrays.equals(rows.metadata().tokenSalt(), metadata.tokenSalt()) || !kdfParameters.equals(metadata.kdf())
-                || !header.unlock().matches(rows.metadata().tokenSalt(), kdfParameters.memoryKiB(),
+        if (!header.unlock().matches(rows.metadata().tokenSalt(), kdfParameters.memoryKiB(),
                         kdfParameters.iterations(), kdfParameters.parallelism(), rows.slots().stream()
                                 .map(s -> new Envelope.UnlockSlot(s.id(), s.kind(), s.params(), s.wrapped())).toList())) {
             throw LeftOut.damaged("unlock", null);
@@ -5914,12 +5959,192 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (!Arrays.equals(sha256(rows.manifest()), header.ident())) {
             throw LeftOut.damaged("ident", null);
         }
-        LiveState live = liveState();
-        String problem = LocalMerge.snapshotProblem(one.rows.state().json(), live.syncId(), live.epoch(),
-                header.devHex(), header.seq());
-        if (problem != null) {
-            throw LeftOut.damaged(problem, null);
+        return rows.metadata();
+    }
+
+    // ------------------------------------------------------------------ sync: this computer joins (concept folder-sync 8.2)
+
+    /**
+     * A snapshot of another computer that its master passphrase opened and that passed every check, for a computer that
+     * has no vault yet. Whoever has it closes it, unless {@link #openJoined} took it.
+     */
+    static final class Verified implements AutoCloseable {
+        private final Envelope.Header header;
+        private final String file;
+        private final Path payload;
+        private final Metadata metadata;
+        private final Loaded rows;
+        private Secret dataKey;
+        private Secret key;
+
+        private Verified(Arrived one, Metadata metadata, Secret dataKey, Secret key) {
+            this.header = one.header();
+            this.file = one.pulled.name();
+            this.payload = one.pulled.payload();
+            this.metadata = metadata;
+            this.rows = one.rows;
+            this.dataKey = dataKey;
+            this.key = key;
         }
+
+        String file() {
+            return file;
+        }
+
+        Path payload() {
+            return payload;
+        }
+
+        String epoch() {
+            return header.epochHex();
+        }
+
+        String syncId() {
+            return LocalMerge.syncId(rows.state().json());
+        }
+
+        List<String> epochs() {
+            return LocalMerge.epochs(rows.state().json());
+        }
+
+        /** The name of the computer that made it, as it says itself; null if it has none. */
+        String label() {
+            return LocalMerge.label(rows.state().json(), header.devHex());
+        }
+
+        /** When it was made, as it says itself. */
+        String publishedAt() {
+            return LocalMerge.publishedAt(rows.state().json());
+        }
+
+        List<SlotInfo> slots() {
+            return listOf(rows.slots(), rows.metas());
+        }
+
+        Optional<RecoveryCodeInfo> recoveryCode() {
+            return recoveryCodeOf(rows.slots(), rows.metas());
+        }
+
+        boolean needsKeyFile() {
+            return masterParamsOf(rows.slots()).map(SlotParams.Master::hasKeyFile).orElse(false);
+        }
+
+        /** Wipes the keys. */
+        @Override
+        public void close() {
+            closeAll(dataKey, key);
+        }
+    }
+
+    /** The master slot of an envelope's unlock block; null if it has none or this version does not understand it. */
+    static SlotParams.Master masterOf(Envelope.UnlockSlot slot) {
+        try {
+            return slot.kind() != SlotKind.MASTER.code() ? null
+                    : SlotParams.decode(slot.kind(), slot.params()).map(SlotParams.Master.class::cast).orElse(null);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** The data key in a master slot of an envelope; null if this key does not open it. */
+    static Secret dataKeyOf(Secret slotKey, Envelope.UnlockSlot slot) {
+        try {
+            return openDataKey(slotKey, Slot.aad(SlotKind.MASTER, slot.id(), slot.params()), slot.wrapped());
+        } catch (WrongMasterException e) {
+            return null;
+        }
+    }
+
+    /** The key of the snapshots under this data key; the caller's to wipe. */
+    static byte[] snapshotKeyOf(Secret dataKey) {
+        try (Secret key = recordKeyOf(dataKey)) {
+            return SyncHashes.snapshotKey(key.bytes());
+        }
+    }
+
+    /**
+     * Everything that {@link #mergeSnapshots} and an unlock check of a file whose tag is right (concept 3.6 steps 5 to
+     * 7), for a computer that has no vault to compare it with.
+     *
+     * @param dataKey this method's; the result has it
+     * @throws SyncSetupException   {@code DAMAGED_SNAPSHOT}
+     * @throws VaultTooNewException if a newer version made it
+     * @throws VaultReadOnlyException if it has a slot that only a newer version understands: it could not be written here
+     * @throws HeapCheck.Refused    if the app has too little memory for the vault
+     */
+    static Verified verifyToJoin(ExchangeFolder.Pulled pulled, Secret dataKey) {
+        Secret key = null;
+        Verified verified = null;
+        try {
+            key = recordKeyOf(dataKey);
+            Arrived one = new Arrived(0, pulled);
+            openSnapshot(one);
+            // read twice (as the snapshot and as the vault) and then merged at once: far less than a merge of two
+            requireHeap(mergeRecordCost(one.records.count(), one.records.bytes()));
+            Metadata metadata = verifyRows(one, key);
+            Envelope.Header header = one.header();
+            String problem = LocalMerge.snapshotProblem(one.rows.state().json(),
+                    LocalMerge.syncId(one.rows.state().json()), header.epochHex(), header.devHex(), header.seq());
+            if (problem != null) {
+                throw LeftOut.damaged(problem, null);
+            }
+            if (!one.rows.slots().stream().allMatch(SqliteVault::understood)) {
+                throw new VaultReadOnlyException(newerSlot());
+            }
+            requireHeap(MERGE_CHECK_COST * one.rows.attachmentHeaders().values().stream()
+                    .mapToLong(AttachmentHeader::size).sum());
+            try {
+                requireAttachments(one.file, one.rows, Set.of(), key);
+            } catch (AttachmentDamagedException e) {
+                throw LeftOut.damaged("attachment", e);
+            } catch (VaultStorageException e) {
+                throw damagedUnlessStorage("attachment", e);
+            }
+            verified = new Verified(one, metadata, dataKey, key);
+            return verified;
+        } catch (LeftOut e) {
+            if (e.verdict == SnapshotsOutcome.Verdict.NEWER_FORMAT) {
+                throw new VaultTooNewException(VaultRepository.header(pulled.payload())
+                        .map(VaultRepository.Header::version).orElse(VaultRepository.SCHEMA_VERSION + 1));
+            }
+            throw new SyncSetupException(SyncSetupException.Problem.DAMAGED_SNAPSHOT, "The snapshot " + pulled.name()
+                    + " is damaged (" + e.getMessage() + ")", e);
+        } finally {
+            if (verified == null) {
+                closeAll(dataKey, key);
+            }
+        }
+    }
+
+    /**
+     * Opens the copy of a verified snapshot that was just put in this vault's place, and sets it up to sync through the
+     * folder it came from, as a new device. The first cycle takes in what the other files hold.
+     *
+     * @param verified its keys are this vault's from now on
+     * @throws SyncSetupException    as {@link #setUpSync}; the caller then removes the vault
+     * @throws VaultStorageException if a file cannot be read or written, or the copy is not what was verified
+     */
+    synchronized void openJoined(Verified verified, Path syncFolder, String exchange, String label) {
+        requireKnownFormat();
+        if (metadata == null || dataKey != null || fileLock == null) {
+            throw new IllegalStateException("not a vault that was just put in place");
+        }
+        Secret dk = verified.dataKey;
+        Secret rk = verified.key;
+        verified.dataKey = null;
+        verified.key = null;
+        metadata = verified.metadata;
+        install(dk, rk, verified.rows);
+        if (readOnly().isPresent()) {
+            throw new VaultReadOnlyException(readOnly().get());
+        }
+        requireCopyOfThisVault(repository); // the rows in memory are those of the snapshot
+        setUpSync(syncFolder, exchange, label);
+    }
+
+    /** Lets the cycles begin, for a vault that was opened before anyone listened. */
+    synchronized void startSync() {
+        tellUnlocked();
     }
 
     // ------------------------------------------------------------------ sync: the index (concept 5.5, 5.8 step 4)
@@ -6709,11 +6934,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * only, so a changed chunk would pass it.
      */
     private void requireNewAttachments(VaultRepository file, Loaded rows) {
+        requireAttachments(file, rows, attachmentRecords.keySet(), recordKey);
+    }
+
+    private static void requireAttachments(VaultRepository file, Loaded rows, Set<String> held, Secret rk) {
         for (Map.Entry<String, AttachmentHeader> header : rows.attachmentHeaders().entrySet()) {
-            if (!attachmentRecords.containsKey(header.getKey())) {
+            if (!held.contains(header.getKey())) {
                 byte[] content = new byte[(int) header.getValue().size()];
                 try {
-                    readAttachment(file, header.getKey(), header.getValue(), content);
+                    readAttachment(file, rk, header.getKey(), header.getValue(), content);
                 } finally {
                     wipe(content);
                 }
@@ -6929,7 +7158,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 AttachmentHeader header = AttachmentHeader.parse(headerJson);
                 byte[] content = new byte[(int) header.size()];
                 try {
-                    readAttachment(from, source, header, content);
+                    readAttachment(from, recordKey, source, header, content);
                     change.putMergedAttachment(UUID.fromString(a.getValue().entry()), a.getKey(), headerJson, header,
                             content);
                 } catch (AttachmentDamagedException e) {
