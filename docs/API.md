@@ -104,8 +104,10 @@ It serves the frontend (static files) and this JSON API under `/api`.
   HTML, `eval` or external resources (no CDN, no web fonts from elsewhere).
 - **Auto-lock.** After `idleLockSeconds` (default 300) without API requests the
   vault locks itself. Entry endpoints then answer `423`. Every authenticated
-  request except `GET /api/state`, `GET /api/sync/join` and `GET /api/entries/{id}/fields/{field}/code` (a one-time code,
-  which an open code view asks for once per period) counts as activity, including
+  request counts as activity except those that a page makes without its user: `GET /api/state`, `GET /api/sync/join`,
+  `GET /api/entries/{id}/fields/{field}/code` (a one-time code, which an open code view asks for once per period), and
+  `GET /api/entries`, `GET /api/trash` and `GET /api/sync/slots`, which it asks for again when the folder sync took something in.
+  What counts includes
   `POST /api/ping`, which the frontend sends (at most once a minute) while the
   user turns the wheel, types, touches or moves the mouse in the tab. (The frontend asks for the
   state when the tab comes back; that must not restart the idle time.) Idle
@@ -1253,7 +1255,8 @@ earlier vault of this name left a `-journal` file: another name helps · `400 KE
 #### `GET /api/sync/join` – what became of the last join
 → `200 { "result": "NONE" | "RUNNING" | "JOINED", … }`, or the error that `POST /api/sync/join` would have answered. An outcome can be asked for
 until the next join starts; `JOINED` and `SYNC_JOIN_CHOICE` only until the app is locked. Does not count as activity for the auto-lock, which ends a join that waits for its folder.
-`423 RECOVERING` in that state. `NONE` after `RUNNING` means that the app was locked: ask `GET /api/state`.
+`423 RECOVERING` in that state. `NONE` after `RUNNING` means that the app was locked, also if the join still waits for its folder: it opens
+nothing any more, so ask `GET /api/state`. Another join cannot start (`SYNC_JOINING`) until the folder answers.
 
 #### Unlock methods from other computers
 A master passphrase, recovery code, passkey or device that another computer added or removed is never applied here by itself: it waits

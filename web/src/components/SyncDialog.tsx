@@ -66,7 +66,7 @@ const NONE: readonly HeldSlot[] = [];
 
 /**
  * How soon a list that could not be read is asked for again by itself; then only when it may be another one, or the user
- * asks: each request counts as activity for the auto-lock and may cost the app memory.
+ * asks: each request may cost the app memory.
  */
 export const HELD_RETRIES_MS: readonly number[] = [15_000, 60_000];
 
