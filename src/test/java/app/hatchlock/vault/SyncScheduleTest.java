@@ -281,16 +281,18 @@ class SyncScheduleTest {
         @Test
         void leavingAnywayNeverForgetsALaterSetUp() throws Exception {
             started();
-            onToken = () -> {
-                token = 2;
-                schedule.setUp();
+            SyncSchedule.Present before = schedule.present();
+            token = 2;
+            schedule.setUp();
+            onForget = () -> {
+                throw new RefusedException(Code.VAULT_STATE, "set up anew", Map.of()); // as the vault does for a former token
             };
-            assertThrows(RefusedException.class, () -> schedule.leaveAnyway());
-            assertEquals(0, forgotten);
+            assertThrows(RefusedException.class, () -> schedule.leaveAnyway(before));
+            assertEquals(1, forgotten);
             until("it syncs", () -> count() == 2 && schedule.overview().state() == SyncOverview.State.SYNCED);
-            onToken = () -> {
+            onForget = () -> {
             };
-            schedule.leaveAnyway();
+            schedule.leaveAnyway(schedule.present());
             assertEquals(2, forgotten);
         }
 
@@ -307,6 +309,50 @@ class SyncScheduleTest {
             until("a cycle that goes well", () -> schedule.overview().state() == SyncOverview.State.SYNCED);
             leave = () -> report(null, true, false);
             assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
+        }
+
+        @Test
+        void failedLeavesDoNotCountOnceTheSyncIsGoneOrSetUpAnew() throws Exception {
+            for (boolean anew : new boolean[] {false, true}) {
+                started();
+                leave = () -> report(Problem.NO_FOLDER, false, false);
+                for (int i = 0; i < SyncSchedule.ASKED_PER_HOUR; i++) {
+                    assertEquals(SyncSchedule.Leave.FAILED, schedule.leave(Duration.ofSeconds(20)));
+                }
+                if (anew) {
+                    schedule.setUp();
+                } else {
+                    mode = SyncMode.OFF;
+                    schedule.leaveAnyway(schedule.present());
+                }
+                leave = () -> report(null, true, false);
+                assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
+                mode = SyncMode.ON;
+                schedule.locked();
+                schedule.close(Duration.ofSeconds(10), () -> { });
+            }
+        }
+
+        @Test
+        void aLeaveOrACloneIsAReasonToSetUpAgain() throws Exception {
+            started();
+            assertTrue(schedule.isSetUpWell());
+            for (Problem problem : List.of(Problem.SPLIT, Problem.LEAVING)) {
+                cycle = () -> report(problem, false, false);
+                schedule.syncNow();
+                until(problem.name(), () -> schedule.status().problem() == problem);
+                assertFalse(schedule.isSetUpWell());
+            }
+            CountDownLatch slow = new CountDownLatch(1);
+            schedule.setUp();
+            cycle = () -> report(null, true, false);
+            leave = () -> {
+                hold(slow);
+                return report(null, true, false);
+            };
+            assertEquals(SyncSchedule.Leave.RUNNING, schedule.leave(Duration.ofMillis(50)));
+            assertFalse(schedule.isSetUpWell());
+            slow.countDown();
         }
 
         /** The user moves to another folder while the last cycle, or a leave, still hangs in the former one. */
@@ -352,7 +398,7 @@ class SyncScheduleTest {
             slow.countDown();
             until("synced", () -> count() == 2 && schedule.overview().state() == SyncOverview.State.SYNCED);
             onForget = () -> schedule.setUp();
-            schedule.leaveAnyway();
+            schedule.leaveAnyway(schedule.present());
             until("still", () -> count() == 3 && schedule.overview().state() == SyncOverview.State.SYNCED);
             assertEquals(1, leaves);
         }
@@ -394,7 +440,7 @@ class SyncScheduleTest {
             assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
             until("a cycle of the new set-up", () -> count() == 2);
             onForget = this::setUpAnew;
-            schedule.leaveAnyway();
+            schedule.leaveAnyway(schedule.present());
             until("and of the next", () -> count() == 3);
         }
 
@@ -1069,7 +1115,7 @@ class SyncScheduleTest {
             hangs();
             assertEquals(SyncSchedule.Leave.RUNNING, schedule.leave(Duration.ofMillis(300)));
             assertTrue(hanging.await(20, TimeUnit.SECONDS));
-            schedule.leaveAnyway();
+            schedule.leaveAnyway(schedule.present());
             assertEquals(SyncStatus.State.OFF, schedule.status().state());
             mac.setUpSync(Files.createDirectory(dir.resolve("other cloud")), "family", "mac");
             String id = SyncedDevices.device(mac);

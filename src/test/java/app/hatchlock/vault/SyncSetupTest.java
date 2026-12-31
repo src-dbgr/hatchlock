@@ -420,11 +420,14 @@ class SyncSetupTest {
                     "2026-12-30T08:00:00Z").canonical()));
             assertThrows(IllegalStateException.class, vault::makeSnapshot);
             assertEquals(Problem.REMOVED, refused(() -> vault.registerDevice(Set.of())));
+            assertFalse(vault.syncsWellThrough(cloud.toRealPath(), "one"), "the same folder is a way back");
         }
         Files.delete(config.resolveSibling(config.getFileName().toString().replace(".json", ".hw")));
         try (SqliteVault vault = open(file)) {
             assertEquals(Problem.REMOVED, refused(() -> vault.registerDevice(Set.of())));
             vault.setUpSync(cloud, "one", "Mac"); // on purpose
+            assertTrue(vault.syncsWellThrough(cloud.toRealPath(), "one"));
+            assertFalse(vault.syncsWellThrough(cloud.toRealPath(), "two"));
             assertFalse(removed(vault, device(vault)));
         }
     }

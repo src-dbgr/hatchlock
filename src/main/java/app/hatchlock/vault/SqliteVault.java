@@ -5154,12 +5154,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @param vault            the file, for its place
      * @param local            the folder of this computer's sync files
      * @param mayHoldSnapshots whether snapshots in the exchange folder can be those of this vault's own devices
+     * @param present          the folder that the vault syncs through with this exchange name already; else null
+     * @param refusal          why there is no place for another set-up, which does not matter for the present folder; else null
      */
-    record SetUp(long token, String exchange, String label, Path vault, Path local, boolean mayHoldSnapshots) {
+    record SetUp(long token, String exchange, String label, Path vault, Path local, boolean mayHoldSnapshots,
+                 String present, SyncSetupException refusal) {
 
         /** The real path of the sync folder, with the exchange folder in it. The folder may hang, so no monitor is held. */
         Path checkFolder(Path syncFolder) {
             Path folder = SyncFolderCheck.requireSyncFolder(syncFolder, vault, local);
+            if (refusal != null && !folder.toString().equals(present)) { // before a folder is made for nothing
+                throw refusal;
+            }
             SyncFolderCheck.requireExchange(folder, exchange, vault, local, mayHoldSnapshots);
             return folder;
         }
@@ -5173,10 +5179,20 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         LocalMerge.requireLabel(label);
         VaultDirectory.requireValidName(exchange);
         LiveState now = liveState();
-        withSetUp(now, identity.newId(heldVersions(entries.values(), tombstoneRecords), now, random), label);
+        FolderSetup own = identity.record().syncs(now) ? identity.record().folder() : null;
+        String present = own != null && own.exchange().equals(exchange) ? own.folder() : null;
+        SyncSetupException refusal = null;
+        try {
+            withSetUp(now, identity.newId(heldVersions(entries.values(), tombstoneRecords), now, random), label);
+        } catch (SyncSetupException e) {
+            if (present == null) {
+                throw e;
+            }
+            refusal = e;
+        }
         // a manual merge gives a vault a sync id as well, another one on each computer, but no registry of another id
         return new SetUp(syncToken, exchange, label, repository.file(), fileLock.syncConfig().getParent(),
-                !now.devices().isEmpty());
+                !now.devices().isEmpty(), present, refusal);
     }
 
     private void requireLocalFiles() {

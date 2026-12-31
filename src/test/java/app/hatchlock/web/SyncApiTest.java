@@ -175,6 +175,18 @@ class SyncApiTest {
     }
 
     @Test
+    void theFolderOfAnotherVaultIsNotTaken() throws Exception {
+        assertEquals(204, setUp(cloud.toString(), "family", "Mac").statusCode());
+        until("synced", s -> s.path("state").asText().equals("SYNCED"));
+        app.openNew("other");
+        TestVaults.create(app, master());
+        refused(409, "SYNC_SETUP_REFUSED", "problem", "EXCHANGE_TAKEN", setUp(cloud.toString(), "family", "Mac"));
+        Files.writeString(cloud.resolve("file"), "in the way");
+        refused(409, "SYNC_SETUP_REFUSED", "problem", "EXCHANGE", setUp(cloud.toString(), "file", "Mac"));
+        assertEquals(204, setUp(cloud.toString(), "other", "Mac").statusCode());
+    }
+
+    @Test
     void whatCannotBeSetUpSaysWhy() throws Exception {
         refused(400, "VALUE_REQUIRED", "what", "folder", setUp(null, "family", "Mac"));
         refused(400, "VALUE_REQUIRED", "what", "folder", setUp("  ", "family", "Mac"));

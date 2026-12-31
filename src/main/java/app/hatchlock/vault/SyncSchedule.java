@@ -249,6 +249,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     synchronized void setUp() {
         answer(Leave.FAILED); // whoever waits for a leave: this computer syncs
         reset();
+        failedLeaves.clear(); // they were about another folder
         unlocked = true;
         mode = SqliteVault.SyncMode.ON;
         unsure = true;
@@ -348,9 +349,9 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         return times.size();
     }
 
-    /** Whether a leave waits or runs. */
-    synchronized boolean isLeaving() {
-        return wish != null;
+    /** Whether nothing speaks for setting the vault up again through the same folder: no leave, begun or failed, and no clone. */
+    synchronized boolean isSetUpWell() {
+        return wish == null && problem != Problem.LEAVING && problem != Problem.SPLIT;
     }
 
     /**
@@ -395,7 +396,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             if (wish != null && wish.token != token) {
                 answer(Leave.FAILED); // its set-up is gone
             }
-            if (wish == null && withinHour(failedLeaves) >= ASKED_PER_HOUR) {
+            if (wish == null && mode == SqliteVault.SyncMode.ON && withinHour(failedLeaves) >= ASKED_PER_HOUR) {
                 return Leave.FAILED; // the last one left its reason; leaveAnyway stays possible
             }
             Wish asked = wish == null ? new Wish(token, now()) : wish;
@@ -410,31 +411,39 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
      * Stops the sync on this computer at once and tells nobody: for a folder that is gone or hangs. A cycle that still runs
      * puts nothing more into it. Must not be called under the vault's monitor.
      *
+     * @param present the set-up that the user sees; any other one stays
      * @throws RefusedException      if the vault is locked, or was locked or set up anew meanwhile; nothing has changed
      * @throws VaultStorageException if it cannot be recorded; nothing has changed
      */
-    void leaveAnyway() {
-        long before;
+    void leaveAnyway(Present present) {
+        work.forget(present.token);
         synchronized (this) {
-            before = session;
-        }
-        long token = work.token();
-        synchronized (this) {
-            if (session != before) { // the token may name a set-up that the user did not mean
-                throw new RefusedException(Code.VAULT_STATE, "The vault was locked or its sync set up anew meanwhile", Map.of());
-            }
-        }
-        work.forget(token);
-        synchronized (this) {
-            if (session == before) { // else it was locked or set up anew since
+            if (session == present.session) { // else it was locked or set up anew since
                 hasLeft();
             }
+        }
+    }
+
+    /** The present set-up, for the schedule and for the vault. */
+    record Present(long session, long token) {
+    }
+
+    /**
+     * To be called under the monitor under which the vault is set up and locked: only then both say the same.
+     *
+     * @throws RefusedException if the vault is locked
+     */
+    Present present() {
+        long token = work.token(); // not under this object's lock
+        synchronized (this) {
+            return new Present(session, token);
         }
     }
 
     /** What a cycle still reports is about a set-up that is gone. */
     private void hasLeft() {
         answer(Leave.LEFT);
+        failedLeaves.clear();
         if (unlocked) {
             reset();
             unlocked = true;
