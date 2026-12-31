@@ -280,39 +280,34 @@ final class SyncJoin {
         files.stream().filter(seen -> seen.epoch().equals(opened.epoch()) && !carriers.contains(seen)).forEach(order::add);
         List<ExchangeFolder.Pulled> good = new ArrayList<>();
         Set<String> marked = new HashSet<>();
-        byte[] key = SqliteVault.snapshotKeyOf(dataKey);
-        try {
-            for (Seen seen : order) {
-                ExchangeFolder.Pulled pulled;
-                try {
-                    pulled = read(seen, key);
-                } catch (IOException e) {
-                    if (good.isEmpty()) {
-                        throw e;
-                    }
-                    unread.add(seen.name()); // no room on this computer for one more
-                    continue;
+        for (Seen seen : order) {
+            ExchangeFolder.Pulled pulled;
+            try {
+                pulled = read(seen, dataKey);
+            } catch (IOException e) {
+                if (good.isEmpty()) {
+                    throw e;
                 }
-                if (pulled == null) {
-                    continue;
-                }
-                Set<String> marks = SqliteVault.removedBy(pulled, dataKey);
-                if (marks == null) {
-                    unread.add(seen.name());
-                } else {
-                    marked.addAll(marks);
-                }
-                if (!carriers.contains(seen)) {
-                    Files.deleteIfExists(pulled.payload());
-                } else if (pulled.header().unlock().slots().stream().noneMatch(slot -> isSame(slot, opened.slot()))) {
-                    notDownloaded = true; // replaced: a newer one, with a master that this passphrase may not open
-                    Files.deleteIfExists(pulled.payload());
-                } else {
-                    good.add(pulled);
-                }
+                unread.add(seen.name()); // no room on this computer for one more
+                continue;
             }
-        } finally {
-            Arrays.fill(key, (byte) 0);
+            if (pulled == null) {
+                continue;
+            }
+            Set<String> marks = SqliteVault.removedBy(pulled, dataKey);
+            if (marks == null) {
+                unread.add(seen.name());
+            } else {
+                marked.addAll(marks);
+            }
+            if (!carriers.contains(seen)) {
+                Files.deleteIfExists(pulled.payload());
+            } else if (pulled.header().unlock().slots().stream().noneMatch(slot -> isSame(slot, opened.slot()))) {
+                notDownloaded = true; // replaced: a newer one, with a master that this passphrase may not open
+                Files.deleteIfExists(pulled.payload());
+            } else {
+                good.add(pulled);
+            }
         }
         good.sort(Comparator.comparing(pulled -> marked.contains(pulled.header().devHex()))); // stable
         for (ExchangeFolder.Pulled pulled : good) {
@@ -334,13 +329,13 @@ final class SyncJoin {
     }
 
     /** A file whose tag is right; null if it is not, or cannot be read now. */
-    private ExchangeFolder.Pulled read(Seen seen, byte[] key) throws IOException {
+    private ExchangeFolder.Pulled read(Seen seen, Secret dataKey) throws IOException {
         if (bytesRead > 0 && bytesRead + seen.size() > maxBytes) {
             tooMany = true;
             return null;
         }
         beforeRead.accept(seen.name());
-        ExchangeFolder.Pulled pulled = folder.read(seen.name(), seen.epoch(), key, temporary, header -> false);
+        ExchangeFolder.Pulled pulled = folder.read(seen.name(), seen.epoch(), () -> SqliteVault.snapshotKeyOf(dataKey), temporary, header -> false);
         bytesRead += pulled.bytesRead();
         if (pulled.status() == ExchangeFolder.Status.VERIFIED) {
             return pulled;

@@ -1,5 +1,6 @@
 package app.hatchlock.vault;
 
+import app.hatchlock.message.RefusedException;
 import app.hatchlock.sync.ExchangeFolder;
 import app.hatchlock.sync.ExchangeFolder.Status;
 import app.hatchlock.vault.SnapshotsOutcome.Verdict;
@@ -552,6 +553,72 @@ class SyncCycleTest {
             report = ok(macs.run());
             assertEquals(1, report.merged().files().size());
             assertEquals(List.of(), report.refused(), "it was reported");
+        }
+
+        @Test
+        void aFileThatComesAfterALockGetsNoKey() throws Exception {
+            edit(pc, "b.example", "by pc");
+            ok(pcs.run());
+            for (boolean again : new boolean[] {false, true}) {
+                long before = mac.syncToken();
+                String epoch = mac.liveStateForTest().epoch();
+                macs.beforeReadForTest(name -> {
+                    mac.lockVault();
+                    if (again) {
+                        try {
+                            mac.unlockVault(SyncedDevices.master());
+                        } catch (WrongMasterException e) {
+                            throw new AssertionError(e);
+                        }
+                    }
+                });
+                assertThrows(RefusedException.class, macs::run);
+                assertThrows(RefusedException.class, () -> mac.snapshotKey(before, epoch));
+                if (!again) {
+                    mac.unlockVault(SyncedDevices.master());
+                }
+                assertThrows(RefusedException.class, () -> mac.snapshotKey(mac.syncToken(), "0".repeat(16)));
+                assertEquals(List.of(), temporary(mac));
+                assertEquals("[one]", notes(mac, "b.example"), "nothing is merged into a later unlock");
+            }
+            macs.beforeReadForTest(name -> {
+            });
+            ok(macs.run());
+            assertEquals("[by pc]", notes(mac, "b.example"));
+        }
+
+        @Test
+        void aFileReadBeforeALockIsNotMergedIntoALaterUnlock() throws Exception {
+            try (SqliteVault tablet = devices.join("tablet", "pc")) {
+                SyncCycle tablets = cycle(tablet);
+                ok(tablets.run());
+                ok(macs.run());
+                edit(pc, "b.example", "again");
+                ok(pcs.run());
+                edit(tablet, "a.example", "again");
+                ok(tablets.run());
+                String own = own(mac).getFileName().toString();
+                List<String> read = new ArrayList<>();
+                macs.beforeReadForTest(name -> {
+                    if (!name.equals(own)) {
+                        read.add(name);
+                    }
+                    if (read.size() == 2) { // it needs no key any more
+                        Files.delete(devices.exchange().resolve(name));
+                        mac.lockVault();
+                        try {
+                            mac.unlockVault(SyncedDevices.master());
+                        } catch (WrongMasterException e) {
+                            throw new AssertionError(e);
+                        }
+                    }
+                });
+                String before = notes(mac, "a.example") + notes(mac, "b.example");
+                assertThrows(RefusedException.class, macs::run);
+                assertEquals(2, read.size());
+                assertEquals(before, notes(mac, "a.example") + notes(mac, "b.example"));
+                assertEquals(List.of(), temporary(mac));
+            }
         }
 
         @Test
