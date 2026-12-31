@@ -1,3 +1,5 @@
+Approved: 2026-12-31 (reviewer)
+
 # Plan: join a synced vault over the API
 
 ## Task
