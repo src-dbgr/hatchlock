@@ -31,6 +31,19 @@ public final class TestVaults {
         }
     }
 
+    /** Lets a computer sync its unlocked vault through {@code cloud/exchange}. */
+    public static void sync(SqliteVault vault, java.nio.file.Path cloud, String exchange, String label) {
+        vault.setUpSync(cloud, exchange, label);
+    }
+
+    /** One sync cycle, as the app runs it. */
+    public static void syncCycle(SqliteVault vault) {
+        SyncCycle.Report report = new SyncCycle(vault, java.time.InstantSource.system()).run();
+        if (report.problem() != null) {
+            throw new AssertionError(report.problem() + ": " + report.detail());
+        }
+    }
+
     /**
      * The vault's passes of the password check for the browser bridge run only when the test asks
      * ({@link #awaitHealth}), on the test's thread; call it before the vault is created or unlocked.

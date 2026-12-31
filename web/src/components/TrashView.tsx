@@ -27,8 +27,10 @@ export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestor
   const [busyId, setBusyId] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
+  useEffect(() => headingRef.current?.focus(), []);
+
+  // info.merges: the folder sync merged another computer's change in the background
   useEffect(() => {
-    headingRef.current?.focus();
     let cancelled = false;
     api.listTrash().then(
       (list) => {
@@ -41,7 +43,7 @@ export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestor
     return () => {
       cancelled = true;
     };
-  }, [handleError]);
+  }, [handleError, info.merges]);
 
   const failed = (err: unknown) => {
     handleError(err);

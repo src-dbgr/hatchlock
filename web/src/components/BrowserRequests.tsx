@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { BridgeInfo, BrowserConfirmation, BrowserNotice, BrowserPick, Entry, PendingPairing } from "../api/types";
+import type { BrowserConfirmation, BrowserNotice, BrowserPick, Entry, PendingPairing, StateInfo } from "../api/types";
 import { compareEntries, filterEntries } from "../lib/search";
 import { useApp } from "../context";
 import { formatDateTime, t, useI18n, type MessageKey } from "../i18n";
@@ -10,9 +10,10 @@ import { AlertIcon, GlobeIcon } from "./Icons";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
 import { PassphraseInput } from "./PassphraseInput";
 
-/** How often an open tab asks for the state while a pairing is pending, and while browsers are connected. */
+/** How often an open tab asks for the state while a pairing is pending, while browsers are connected, and while the vault syncs. */
 export const PAIRING_POLL_MS = 2000;
 export const SESSION_POLL_MS = 5000;
+export const SYNC_POLL_MS = 10000;
 /** "Allow once" becomes clickable only after the request was shown this long with the tab focused. */
 export const ALLOW_DELAY_MS = 1000;
 
@@ -56,15 +57,16 @@ function timeOf(iso: string): string {
 }
 
 /**
- * Asks for the state while the bridge needs it (docs/concepts/browser-extension.md 4.1, 5.2): every 2 seconds
- * while a pairing is pending, every 5 seconds while a browser is connected or a request waits (App asks as well
+ * Asks for the state while something may change it without this tab: every 2 seconds while a pairing is pending,
+ * every 5 seconds while a browser is connected or a request waits (docs/concepts/browser-extension.md 4.1, 5.2),
+ * every 10 seconds while the vault syncs through a folder (App asks as well
  * whenever the tab becomes visible or gets the focus). Asking for the state is no activity, so this never keeps
  * the vault unlocked.
  */
-function useBridgePolling(bridge: BridgeInfo | undefined, refresh: () => Promise<void>) {
+function useStatePolling({ bridge, sync }: StateInfo, refresh: () => Promise<void>) {
   const pending = bridge?.pairing != null || bridge?.pick != null;
   const busy = (bridge?.sessions ?? 0) > 0 || (bridge?.confirmations.length ?? 0) > 0;
-  const every = pending ? PAIRING_POLL_MS : busy ? SESSION_POLL_MS : 0;
+  const every = pending ? PAIRING_POLL_MS : busy ? SESSION_POLL_MS : sync != null ? SYNC_POLL_MS : 0;
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
   useEffect(() => {
@@ -117,7 +119,7 @@ function useFocusedFor(ms: number): boolean {
 export function BrowserRequests({ entries = null, onEntriesChanged }: { entries?: readonly Entry[] | null; onEntriesChanged?: () => void } = {}) {
   const { info, refreshInfo } = useApp();
   const bridge = info.bridge;
-  useBridgePolling(bridge, refreshInfo);
+  useStatePolling(info, refreshInfo);
   const pick = bridge?.pick ?? null;
   const pairing = bridge?.pairing ?? null;
   const confirmations = bridge?.confirmations ?? [];

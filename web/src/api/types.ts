@@ -79,6 +79,20 @@ export interface StateInfo {
   bridge?: BridgeInfo;
   /** The path of the Pwned Passwords file of the last check, remembered on this computer; null if none. */
   breachFile?: string | null;
+  /** The folder sync; null while locked or if this computer does not sync the vault. */
+  sync?: SyncInfo | null;
+  /** Another number than before: the sync changed the vault in the background, so lists are loaded again. */
+  merges?: number;
+}
+
+export interface SyncInfo {
+  state: "SYNCING" | "SYNCED" | "PAUSED";
+  /** Why it is paused (docs/API.md); null otherwise. */
+  problem: string | null;
+  /** ISO-8601: when everything was last taken in and published in this unlock; null if not yet. */
+  complete: string | null;
+  /** An edit has not reached the folder yet, or may not have. */
+  waiting: boolean;
 }
 
 /** A browser that asks to pair, with the code to type into the extension (shown only here). */

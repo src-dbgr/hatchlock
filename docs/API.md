@@ -721,8 +721,19 @@ Older versions (instance file `proto=1`) listen on `127.0.0.1` only, accept
   "rotation": null,
   "bridge": { "available": true, "unavailable": null, "sessions": 0, "pairing": null,
               "notices": [], "confirmations": [], "browserAccess": true },
-  "breachFile": null }
+  "breachFile": null,
+  "sync": null,
+  "merges": 1 }
 ```
+- `sync`: while the vault is unlocked and syncs through a folder on this computer, `null` otherwise:
+  `{ "state": "SYNCING" | "SYNCED" | "PAUSED", "problem": null, "complete": "<ISO-8601>", "waiting": false }`.
+  `problem` says why it is paused: `NO_FOLDER`, `REMOVED`, `LEAVING`, `SPLIT`, `OWN_FILE_UNREAD`, `NO_MEMORY`,
+  `VAULT_REFUSED`, `REGISTRY`, `TOO_LARGE`, `CANNOT_PUBLISH`, `LOCAL_FILES`, `READ_ONLY` or `UNEXPECTED`
+  (`SyncCycle.Problem`). `complete`: when everything was last taken in and published, `null` if not yet in this
+  unlock. `waiting`: an edit has not reached the folder yet, or may not have.
+- `merges`: a number that only means something compared with an earlier one: another number says that the sync merged a change of
+  another computer into the vault in the background (or that another vault is open), so the frontend loads its lists again. While `sync` is not
+  `null`, a visible tab of an unlocked vault asks for the state every 10 seconds.
 - `breachFile`: the absolute path of the Pwned Passwords file of the last successful check (`POST /api/health`),
   remembered on this computer, or `null`. In every state, also before an unlock: creating and recovering a vault
   check the new passphrase against it (`X-Breach-File`).

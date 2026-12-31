@@ -81,6 +81,16 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         return schedule.status();
     }
 
+    /** What the app shows of the folder sync, or null if this computer does not sync the vault; never waits either. */
+    public SyncOverview syncOverview() {
+        return schedule.overview();
+    }
+
+    /** Another number after every merge in the background that changed entries or settings, and for another vault. */
+    public long syncMerges() {
+        return schedule.merges();
+    }
+
     /** Never waits for a running operation: the app names its vault to a second start during a long one too. */
     public String currentName() {
         return currentName;

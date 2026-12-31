@@ -181,6 +181,40 @@ class SyncScheduleTest {
             }
         }
 
+        private Report merged(int updated, boolean changed) {
+            return new Report(null, null, List.of(), new SnapshotsOutcome(List.of(), changed, false, 0, updated, 0, List.of(),
+                    List.of(), null, List.of(), false, false), false, false, List.of(), false);
+        }
+
+        @Test
+        void onlyAMergeThatTheUserCanSeeGivesAnotherNumber() throws Exception {
+            start(only(Duration.ofMillis(1), LONG, LONG, Duration.ZERO));
+            schedule.unlocked();
+            until("the first cycle", () -> schedule.status().complete() != null);
+            long before = schedule.merges();
+            cycle = () -> merged(0, true); // what another computer has seen, for example
+            schedule.committed();
+            until("a cycle", () -> count() == 2 && schedule.status().last().merged() != null);
+            assertEquals(before, schedule.merges());
+            leave = () -> merged(1, true);
+            assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
+            assertTrue(schedule.merges() > before, "also one of the last cycle");
+        }
+
+        @Test
+        void afterAnUnlockItCountsAsSyncingUntilItIsKnown() throws Exception {
+            mode = SyncMode.OFF;
+            start(new Times(LONG, LONG, LONG, LONG, LONG, Duration.ZERO, Duration.ZERO, Duration.ZERO));
+            assertEquals(null, schedule.overview());
+            synchronized (schedule) { // the answer waits
+                schedule.unlocked();
+                assertEquals(SyncOverview.State.SYNCING, schedule.overview().state());
+            }
+            until("the answer", () -> schedule.overview() == null);
+            schedule.locked();
+            assertEquals(null, schedule.overview());
+        }
+
         @Test
         void aSetUpRightAfterALeaveSyncs() throws Exception {
             started();

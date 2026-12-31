@@ -14,6 +14,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntSupplier;
 
 /**
@@ -81,6 +82,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private static final int REFUSED_KEPT = 32;
     private static final int LEAVE_ATTEMPTS = 3;
 
+    private static final AtomicLong MERGES = new AtomicLong();
+
     private final Work work;
     private final Times times;
     /** How much of the heap is used, in percent. */
@@ -94,6 +97,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private long session;
     private SqliteVault.SyncMode mode = SqliteVault.SyncMode.OFF;
     private boolean askMode;
+    /** Since the unlock nobody found out yet whether this computer syncs the vault. */
+    private boolean undecided;
     private boolean running;
     private int suspended;
     private boolean closing;
@@ -136,6 +141,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private Problem problem;
     private String detail;
     private Instant complete;
+    /** Another number after every merge that the user can see, never one that another vault of this process had. */
+    private volatile long merges = MERGES.incrementAndGet();
     private Report last;
     private final Deque<Refused> refused = new ArrayDeque<>();
 
@@ -195,6 +202,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         unlocked = true;
         unsure = true;
         askMode = true;
+        undecided = true;
         wake();
     }
 
@@ -226,6 +234,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         unlocked = false;
         mode = SqliteVault.SyncMode.OFF;
         askMode = false;
+        undecided = false;
         wish = null;
         atOnce = false;
         earlyAt = NEVER;
@@ -255,6 +264,27 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
                 : complete == null ? SyncStatus.State.SYNCING : SyncStatus.State.SYNCED;
         return new SyncStatus(state, problem, detail, complete, mode == SqliteVault.SyncMode.ON && (unsure || out < edits),
                 List.copyOf(refused), last);
+    }
+
+    /** For the user; null if this computer does not sync the vault. Never waits either. */
+    synchronized SyncOverview overview() {
+        SyncStatus status = status();
+        return switch (status.state()) {
+            case OFF -> undecided ? new SyncOverview(SyncOverview.State.SYNCING, null, null, true) : null;
+            case SYNCING -> overview(SyncOverview.State.SYNCING, status);
+            case SYNCED -> overview(SyncOverview.State.SYNCED, status);
+            case PAUSED -> overview(SyncOverview.State.PAUSED, status);
+        };
+    }
+
+    private static SyncOverview overview(SyncOverview.State state, SyncStatus status) {
+        return new SyncOverview(state, state == SyncOverview.State.PAUSED ? status.problem().name() : null,
+                status.complete(), status.waiting());
+    }
+
+    /** Stays the same until a cycle merged something that the user can see: then lists are to be loaded anew. */
+    long merges() {
+        return merges;
     }
 
     /**
@@ -474,6 +504,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
                 running = false;
                 if (mine == session) {
                     mode = answer;
+                    undecided = false;
                     atOnce = answer == SqliteVault.SyncMode.ON; // the first cycle follows an unlock or a set-up at once
                     problem = answer == SqliteVault.SyncMode.READ_ONLY ? Problem.READ_ONLY : null;
                 }
@@ -529,6 +560,9 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             report = leave == null ? work.cycle() : work.leave(leave.token);
             failed = report.problem();
             why = report.detail();
+            if (report.merged() != null && report.merged().isVisible()) {
+                merges = MERGES.incrementAndGet();
+            }
             allOut = leave == null && (report.published() || failed == null && !report.more() && !work.unpublished());
         } catch (RefusedException e) {
             stopped = true; // the vault is locked, or is about to be
