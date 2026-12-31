@@ -268,7 +268,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
      * @throws VaultStorageException if this computer's sync files cannot be read
      */
     public synchronized List<HeldSlotChange> heldSlotChanges() {
-        requireSyncing();
+        current.requireSynced();
         return current.heldSlotChanges();
     }
 
@@ -297,7 +297,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     private synchronized void slotChange(SlotStep step) throws WrongMasterException, WrongKeyFileException {
-        requireSyncing();
+        current.requireSynced();
         try {
             step.run();
         } catch (SlotChangeException e) {
@@ -309,12 +309,6 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
 
     private static RefusedException slotChangeRefused(String problem, RuntimeException cause) {
         return new RefusedException(Code.SLOT_CHANGE_REFUSED, cause.getMessage(), java.util.Map.of("problem", problem), cause);
-    }
-
-    private synchronized void requireSyncing() {
-        if (current.state() == State.UNLOCKED && !current.isSyncing()) { // a locked one says so itself
-            throw new RefusedException(Code.SYNC_OFF, "This computer does not sync the vault");
-        }
     }
 
     /**

@@ -5505,6 +5505,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return identity.record().folder();
     }
 
+    /** @throws RefusedException {@link Code#VAULT_STATE} if the vault is locked, {@link Code#SYNC_OFF} if this computer does not sync it */
+    synchronized void requireSynced() {
+        if (!isSyncing()) {
+            throw new RefusedException(Code.SYNC_OFF, "This computer does not sync the vault");
+        }
+    }
+
     /** Whether this computer syncs the open vault through a folder, also if it may not write it. */
     synchronized boolean isSyncing() {
         requireUnlocked();
