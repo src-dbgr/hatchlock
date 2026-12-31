@@ -2689,19 +2689,19 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   kind after an unlock. For folder sync the same file can also hold the folder and the last 16 published
   snapshots, with a high-water file `sync/<sha256>.hw` beside it (`LocalRecord`, `HighWater`) and the
   sync index `sync/<sha256>.idx`, sealed under `RK` (`SyncIndexFile`; concept 5.5); nothing in the
-  app calls the set-up yet. Renaming a vault takes these files along; an error there costs the id or the index.
+  web app's pages calls the set-up yet. Renaming a vault takes these files along; an error there costs the id or the index.
   An instance without a lock (a vault in `backups/`, a read-only folder)
   has no device id and writes as a version without sync.
-* **Set-up and device registry** (not used yet). `SwitchableVault.setUpSync` looks at the folder on a thread of its own, outside
+* **Set-up and device registry** (`POST /api/sync`, `GET /api/sync`). `SwitchableVault.setUpSync` looks at the folder on a thread of its own, outside
   every monitor and for at most 10 s, then writes the set-up if the vault was neither locked nor switched meanwhile. `SqliteVault.setUpSync` refuses a folder that holds the vault or the
   local `sync/` files (`SyncFolderCheck`) and an exchange folder that another vault uses, writes the local
   configuration under a new id, then the state key `sync` with this device in one transaction.
   `registerDevice` adds this device after it took a new id and marks an old id as removed, but only once its
   snapshot was merged: every device ignores the files of a removed one.
-* **This device's snapshot** (not used yet). `SqliteVault.makeSnapshot` writes the publisher block, copies the vault to
+* **This device's snapshot.** `SqliteVault.makeSnapshot` writes the publisher block, copies the vault to
   `sync/tmp`, compares the copy with the manifest (computed anew over its rows), wraps it in the envelope of
   docs/sync-1.md 14, and records its number locally before it hands the file out.
-* **The others' snapshots** (not used yet). `SqliteVault.mergeSnapshots` takes files whose tag `ExchangeFolder.read`
+* **The others' snapshots.** `SqliteVault.mergeSnapshots` takes files whose tag `ExchangeFolder.read`
   verified. The authenticated header says whether a file is this device's own, of a removed device, older, or known;
   only a file to merge is opened. Its payload is then read like a vault at the unlock and compared with its header, this
   vault's key epoch and sync id, and every attachment that the vault lacks is checked against its digest. A file that
@@ -2724,7 +2724,8 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   of the user, at most 2 s, outside every monitor) lets the last edits out. The file lock is released only after the
   cycle ended, if need be on the schedule's thread. `GET /api/state` says how far the sync is (`SyncOverview`, without
   paths; it never waits for the folder, but like every request for a merge or snapshot in progress) and carries a number that is another one after every merge that changed entries or settings, so
-  an open tab loads its lists again. No vault can be set up to sync in the app yet, so no cycle runs.
+  an open tab loads its lists again. *Sync now* (`POST /api/sync/now`, `SyncCycle.runAsked`) starts a cycle whatever failed before, at most 6 times an hour; the waiting
+  times of single files and the budgets per hour, which bound what a hostile folder costs, stay. The web app has no page for the sync yet, so only a client of the API can set a vault up.
 * **`ext.sync` on every edit.** Every write that changes an entry's content (a new `rev`) sets
   the entry's `ext.sync` (F7 §12.3): its version vector with one more edit of this device, its
   bases, and `rev`. Edits of a version without sync since (a `rev` above `ext.sync.rev`) are

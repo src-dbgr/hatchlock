@@ -5442,6 +5442,44 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return identity.record().syncs(liveState()) ? SyncMode.ON : SyncMode.OFF;
     }
 
+    /** Whether the vault syncs through this folder already, and this computer was neither removed nor began to leave. */
+    synchronized boolean syncsWellThrough(Path folder, String exchange) {
+        if (device() == null || identity == null || !identity.record().syncs(liveState())) {
+            return false;
+        }
+        FolderSetup setup = identity.record().folder();
+        return setup.folder().equals(folder.toString()) && setup.exchange().equals(exchange) && !isRemovedHere(setup);
+    }
+
+    /**
+     * How this computer syncs the vault, for the user. Each call reads the whole state record, which costs memory that is
+     * not freed: for a dialog that opens, not to be asked again and again.
+     *
+     * @throws VaultStorageException if the local files cannot be read or written
+     */
+    synchronized SyncDetails syncDetails() {
+        requireUnlocked();
+        if (fileLock == null || !hasDevices()) {
+            return SyncDetails.OFF;
+        }
+        if (device() == null || identity == null) {
+            throw new VaultStorageException("Cannot write the local sync configuration");
+        }
+        if (!identity.record().syncs(liveState())) {
+            return SyncDetails.OFF;
+        }
+        FolderSetup setup = identity.record().folder();
+        List<LocalMerge.Device> active = LocalMerge.activeDevices(state.json());
+        List<String> ids = new ArrayList<>(setup.retire()); // this computer's, the present one last
+        ids.add(deviceId);
+        // with a new id it is in the registry under an earlier one until the next cycle; one line stands for all of them
+        String self = ids.reversed().stream().filter(id -> active.stream().anyMatch(d -> d.id().equals(id))).findFirst()
+                .orElse(null);
+        return new SyncDetails(setup.folder(), setup.exchange(), LocalMerge.labelOf(state.json(), ids, setup.label()),
+                active.stream().filter(d -> d.id().equals(self) || !ids.contains(d.id()))
+                        .map(d -> new SyncDetails.Device(d.id(), d.label(), d.added(), d.id().equals(self))).toList(), null);
+    }
+
     /**
      * What a sync cycle has to know of this vault. A moment later it may be different.
      *

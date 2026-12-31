@@ -57,7 +57,7 @@ public final class BreachList implements Closeable {
      */
     public static Path localPath(String typed) {
         String text = typed.strip();
-        boolean network = text.startsWith("\\\\") || text.startsWith("//") || text.startsWith("\\/") || text.startsWith("/\\");
+        boolean network = isNetworkPath(text);
         if (!network && !text.isEmpty()) {
             try {
                 return Path.of(text);
@@ -68,6 +68,11 @@ public final class BreachList implements Closeable {
         throw new app.hatchlock.message.InvalidInputException(app.hatchlock.message.Code.BREACH_FILE_INVALID,
                 (network ? "Not a path on this computer: " : "Not a valid path: ") + text,
                 java.util.Map.of("problem", "path", "file", text));
+    }
+
+    /** Whether a typed path names another host: {@code \\\\host\\share} of Windows, with either slash. */
+    public static boolean isNetworkPath(String text) {
+        return text.startsWith("\\\\") || text.startsWith("//") || text.startsWith("\\/") || text.startsWith("/\\");
     }
 
     /**

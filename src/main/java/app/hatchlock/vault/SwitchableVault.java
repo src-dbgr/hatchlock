@@ -183,8 +183,69 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
                 throw new RefusedException(Code.VAULT_STATE, "Another vault was opened meanwhile",
                         java.util.Map.of("state", State.LOCKED.name()));
             }
+            if (vault.syncsWellThrough(folder, exchange) && !schedule.isLeaving()
+                    && schedule.status().problem() != SyncCycle.Problem.SPLIT) {
+                return; // sent twice: every set-up takes one of the 32 places in the registry for good
+            }
             vault.setUpSync(setUp, folder);
+            schedule.setUp(); // before a lock can come in between
         }
+    }
+
+    // ------------------------------------------------------------------ what the user sees and asks of the sync
+
+    /** Short, since a request that waits takes one of the few places of the API; the leave goes on without it. */
+    private static final java.time.Duration LEAVE_ANSWERS = java.time.Duration.ofSeconds(3);
+
+    /**
+     * How this computer syncs the open vault, or that it does not.
+     *
+     * @throws RefusedException      {@link Code#VAULT_STATE} if the vault is locked
+     * @throws VaultStorageException if this computer's sync files cannot be read or written
+     */
+    public SyncDetails syncDetails() {
+        SyncDetails details;
+        Path file;
+        synchronized (this) {
+            details = current.syncDetails();
+            file = directory.fileOf(currentName);
+        }
+        return details.copiedBy(SyncFolderCheck.copiedBy(file)); // looks at every folder above it, so without the monitor
+    }
+
+    /**
+     * Starts a sync cycle in the background, also if an earlier failure would make the next one wait.
+     *
+     * @throws RefusedException {@link Code#SYNC_OFF} if this computer does not sync the open vault, or that is locked
+     */
+    public void syncNow() {
+        if (!schedule.syncNow()) {
+            throw new RefusedException(Code.SYNC_OFF, "This computer does not sync the vault");
+        }
+    }
+
+    /**
+     * Stops the sync on this computer (concept folder-sync 8.3); the vault stays as it is. The caller must not hold this
+     * object's monitor: a last cycle runs, for which this waits up to 3 s.
+     *
+     * @param tellOthers false to stop at once and publish nothing more, for a folder that is gone or hangs: the last edits
+     *                   may then be missing on the others, and they keep this computer in their lists
+     * @throws RefusedException      {@link Code#VAULT_STATE} if the vault is locked, or was locked meanwhile
+     * @throws VaultStorageException if it cannot be recorded
+     */
+    public SyncLeft leaveSync(boolean tellOthers) {
+        SyncSchedule its = schedule;
+        if (!tellOthers) {
+            its.leaveAnyway();
+            return SyncLeft.LEFT;
+        }
+        return switch (its.leave(LEAVE_ANSWERS)) {
+            case LEFT -> SyncLeft.LEFT;
+            case FAILED -> SyncLeft.FAILED;
+            case RUNNING -> SyncLeft.RUNNING;
+            case LOCKED -> throw new RefusedException(Code.VAULT_STATE, "The vault was locked meanwhile",
+                    java.util.Map.of("state", State.LOCKED.name()));
+        };
     }
 
     /** Asks on a thread of its own, which nobody waits for longer than that. */

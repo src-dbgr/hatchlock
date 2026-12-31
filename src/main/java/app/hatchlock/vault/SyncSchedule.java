@@ -31,7 +31,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     interface Work {
         SqliteVault.SyncMode mode();
 
-        Report cycle();
+        /** @param asked whether the user asks for it: {@link SyncCycle#runAsked} */
+        Report cycle(boolean asked);
 
         /** Whether the vault holds anything that is not in the last snapshot. */
         boolean unpublished();
@@ -43,7 +44,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         Report leave(long token);
 
         /** {@link SqliteVault#forgetSync}. */
-        void forget();
+        void forget(long token);
     }
 
     /** What became of a wish to stop the sync on this computer. */
@@ -77,6 +78,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
 
     /** Cycles within an hour that follow another one early. */
     static final int EARLY_PER_HOUR = 20;
+    /** Cycles within an hour that the user can ask for; as many leaves can fail, each of which may cost a snapshot too. */
+    static final int ASKED_PER_HOUR = 6;
     private static final long HOUR = TimeUnit.HOURS.toNanos(1);
     private static final long NEVER = Long.MAX_VALUE;
     private static final int REFUSED_KEPT = 32;
@@ -106,6 +109,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private Runnable afterEnd;
 
     private boolean atOnce;
+    /** What the user asked for in the last hour, and the leaves that failed since a cycle last went well. Both outlive a lock. */
+    private final Deque<Long> askedAt = new ArrayDeque<>();
+    private final Deque<Long> failedLeaves = new ArrayDeque<>();
+    /** The next cycle is one that the user asked for, or the first of a set-up. Outlives a lock. */
+    private boolean asked;
     /** A cycle that follows early, or {@link #NEVER}. */
     private long earlyAt = NEVER;
     private final Deque<Long> early = new ArrayDeque<>();
@@ -165,8 +173,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             }
 
             @Override
-            public Report cycle() {
-                return cycle.run();
+            public Report cycle(boolean asked) {
+                return asked ? cycle.runAsked() : cycle.run();
             }
 
             @Override
@@ -188,8 +196,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             }
 
             @Override
-            public void forget() {
-                vault.forgetSync(vault.syncToken());
+            public void forget(long token) {
+                vault.forgetSync(token);
             }
         };
     }
@@ -234,6 +242,22 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         }
     }
 
+    /**
+     * The open vault was just set up to sync, or to sync through another folder; called under the monitor that a lock needs
+     * as well. It begins anew: what a cycle or a leave of the former set-up still reports is not about this one.
+     */
+    synchronized void setUp() {
+        answer(Leave.FAILED); // whoever waits for a leave: this computer syncs
+        reset();
+        unlocked = true;
+        mode = SqliteVault.SyncMode.ON;
+        unsure = true;
+        askMode = true; // a leave may have forgotten it already
+        atOnce = true;
+        asked = true; // a failure in the former folder must not hold the first cycle in this one
+        wake();
+    }
+
     private void reset() {
         session++;
         unlocked = false;
@@ -264,7 +288,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     /** Never waits for the vault or for a cycle. */
     synchronized SyncStatus status() {
         SyncStatus.State state = mode == SqliteVault.SyncMode.OFF ? SyncStatus.State.OFF
-                : running && mode == SqliteVault.SyncMode.ON ? SyncStatus.State.SYNCING
+                : (running || atOnce) && mode == SqliteVault.SyncMode.ON ? SyncStatus.State.SYNCING
                 : problem != null ? SyncStatus.State.PAUSED
                 : complete == null ? SyncStatus.State.SYNCING : SyncStatus.State.SYNCED;
         return new SyncStatus(state, problem, detail, complete, mode == SqliteVault.SyncMode.ON && (unsure || out < edits),
@@ -293,6 +317,40 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     /** Stays the same until a cycle merged something that the user can see: then lists are to be loaded anew. */
     long merges() {
         return merges;
+    }
+
+    /**
+     * The user wants a cycle now, also if an earlier failure or the distance after a snapshot would make the next one wait.
+     * One that already runs is followed by another, since it may have looked at the folder before. Only
+     * {@link #ASKED_PER_HOUR} within an hour: each may cost a snapshot, whose memory is not freed. Further ones change nothing.
+     *
+     * @return false if this computer does not sync the vault
+     */
+    synchronized boolean syncNow() {
+        if (undecided) {
+            return true; // the first cycle follows by itself
+        }
+        if (mode == SqliteVault.SyncMode.ON) {
+            if (!asked && withinHour(askedAt) < ASKED_PER_HOUR) {
+                askedAt.addLast(now());
+                atOnce = true;
+                asked = true;
+                notifyAll();
+            }
+        }
+        return mode != SqliteVault.SyncMode.OFF;
+    }
+
+    private int withinHour(Deque<Long> times) {
+        while (!times.isEmpty() && times.getFirst() < now() - HOUR) {
+            times.removeFirst();
+        }
+        return times.size();
+    }
+
+    /** Whether a leave waits or runs. */
+    synchronized boolean isLeaving() {
+        return wish != null;
     }
 
     /**
@@ -337,6 +395,9 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             if (wish != null && wish.token != token) {
                 answer(Leave.FAILED); // its set-up is gone
             }
+            if (wish == null && withinHour(failedLeaves) >= ASKED_PER_HOUR) {
+                return Leave.FAILED; // the last one left its reason; leaveAnyway stays possible
+            }
             Wish asked = wish == null ? new Wish(token, now()) : wish;
             wish = asked;
             wake();
@@ -349,13 +410,25 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
      * Stops the sync on this computer at once and tells nobody: for a folder that is gone or hangs. A cycle that still runs
      * puts nothing more into it. Must not be called under the vault's monitor.
      *
-     * @throws RefusedException      if the vault is locked
+     * @throws RefusedException      if the vault is locked, or was locked or set up anew meanwhile; nothing has changed
      * @throws VaultStorageException if it cannot be recorded; nothing has changed
      */
     void leaveAnyway() {
-        work.forget();
+        long before;
         synchronized (this) {
-            hasLeft();
+            before = session;
+        }
+        long token = work.token();
+        synchronized (this) {
+            if (session != before) { // the token may name a set-up that the user did not mean
+                throw new RefusedException(Code.VAULT_STATE, "The vault was locked or its sync set up anew meanwhile", Map.of());
+            }
+        }
+        work.forget(token);
+        synchronized (this) {
+            if (session == before) { // else it was locked or set up anew since
+                hasLeft();
+            }
         }
     }
 
@@ -469,6 +542,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         Wish leave = null;
         long mine;
         long taken;
+        boolean byUser;
         synchronized (this) {
             while (!closing && !isDue()) {
                 try {
@@ -500,8 +574,10 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             mine = session;
             askMode = false;
             taken = edits;
+            byUser = asked;
             if (!ask) {
                 atOnce = false;
+                asked = false;
                 earlyAt = NEVER;
                 takenUp = taken;
             }
@@ -519,7 +595,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
                 notifyAll();
             }
         } else {
-            cycle(mine, taken, leave);
+            cycle(mine, taken, leave, byUser);
         }
         return true;
     }
@@ -558,14 +634,14 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     }
 
     /** @param leave the wish that this cycle is to fulfil; null for an ordinary cycle */
-    private void cycle(long mine, long taken, Wish leave) {
+    private void cycle(long mine, long taken, Wish leave, boolean byUser) {
         Report report = null;
         Problem failed = null;
         String why = null;
         boolean stopped = false;
         boolean allOut = false;
         try {
-            report = leave == null ? work.cycle() : work.leave(leave.token);
+            report = leave == null ? work.cycle(byUser) : work.leave(leave.token);
             failed = report.problem();
             why = report.detail();
             allOut = leave == null && (report.published() || failed == null && !report.more() && !work.unpublished());
@@ -608,6 +684,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             wish.at = endedAt + times.retry.toNanos();
             return;
         }
+        failedLeaves.addLast(now());
         if (stopped) {
             problem = Problem.LEAVING;
             detail = "The vault was about to be locked each time";
@@ -638,6 +715,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         if (report.more()) {
             followEarly(times.soon);
         } else if (failed == null) {
+            failedLeaves.clear();
             complete = clock.instant();
         }
     }
