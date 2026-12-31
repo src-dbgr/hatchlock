@@ -577,6 +577,23 @@ class ExchangeFolderTest {
     }
 
     @Test
+    void aCopyThatWasChangedHereIsNoDamageOfTheFile() throws Exception {
+        plant(B + ".hlsync", snapshot(B, 7, payload("good", 1000)));
+        List<byte[]> given = new ArrayList<>();
+        assertThrows(IOException.class, () -> folder.read(B + ".hlsync", EPOCH, () -> {
+            try (Stream<Path> files = Files.list(local)) {
+                Files.write(files.findFirst().orElseThrow(), new byte[1], StandardOpenOption.APPEND);
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+            given.add(KEY.clone());
+            return given.getLast();
+        }, local, header -> false));
+        assertArrayEquals(new byte[KEY.length], given.getFirst(), "wiped");
+        assertNothingLocal();
+    }
+
+    @Test
     void withoutAKeyNoCopyStays() throws Exception {
         plant(B + ".hlsync", snapshot(B, 7, payload("good", 1000)));
         assertThrows(IllegalStateException.class, () -> folder.read(B + ".hlsync", EPOCH, () -> {

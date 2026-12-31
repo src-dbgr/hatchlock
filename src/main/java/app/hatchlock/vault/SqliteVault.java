@@ -5717,6 +5717,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return mergeAll(pulled);
     }
 
+    /** {@link #mergeSnapshots} for a cycle: one that a lock or another set-up overtook merges nothing. */
+    synchronized SnapshotsOutcome mergeSnapshots(long token, List<ExchangeFolder.Pulled> pulled) {
+        requireSyncToken(token);
+        return mergeSnapshots(pulled);
+    }
+
     /** {@link #mergeSnapshots} for the cycle that ends the sync here ({@link #syncViewToLeave}). */
     synchronized SnapshotsOutcome mergeToLeave(long token, List<ExchangeFolder.Pulled> pulled) {
         syncViewToLeave(token);

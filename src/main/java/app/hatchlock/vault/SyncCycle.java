@@ -701,7 +701,7 @@ final class SyncCycle {
 
     private SnapshotsOutcome merge(List<Pulled> pulled) throws Stop {
         try {
-            return leaving == null ? vault.mergeSnapshots(pulled) : vault.mergeToLeave(leaving, pulled);
+            return leaving == null ? vault.mergeSnapshots(token, pulled) : vault.mergeToLeave(leaving, pulled);
         } catch (SyncSetupException e) {
             throw new Stop(problemOf(e), e);
         } catch (HeapCheck.Refused e) {
