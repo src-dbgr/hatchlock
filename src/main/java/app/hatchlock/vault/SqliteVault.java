@@ -5154,12 +5154,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @param vault            the file, for its place
      * @param local            the folder of this computer's sync files
      * @param mayHoldSnapshots whether snapshots in the exchange folder can be those of this vault's own devices
+     * @param present          the folder that the vault syncs through with this exchange name already; else null
+     * @param refusal          why there is no place for another set-up, which does not matter for the present folder; else null
      */
-    record SetUp(long token, String exchange, String label, Path vault, Path local, boolean mayHoldSnapshots) {
+    record SetUp(long token, String exchange, String label, Path vault, Path local, boolean mayHoldSnapshots,
+                 String present, SyncSetupException refusal) {
 
         /** The real path of the sync folder, with the exchange folder in it. The folder may hang, so no monitor is held. */
         Path checkFolder(Path syncFolder) {
             Path folder = SyncFolderCheck.requireSyncFolder(syncFolder, vault, local);
+            if (refusal != null && !folder.toString().equals(present)) { // before a folder is made for nothing
+                throw refusal;
+            }
             SyncFolderCheck.requireExchange(folder, exchange, vault, local, mayHoldSnapshots);
             return folder;
         }
@@ -5173,10 +5179,20 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         LocalMerge.requireLabel(label);
         VaultDirectory.requireValidName(exchange);
         LiveState now = liveState();
-        withSetUp(now, identity.newId(heldVersions(entries.values(), tombstoneRecords), now, random), label);
+        FolderSetup own = identity.record().syncs(now) ? identity.record().folder() : null;
+        String present = own != null && own.exchange().equals(exchange) ? own.folder() : null;
+        SyncSetupException refusal = null;
+        try {
+            withSetUp(now, identity.newId(heldVersions(entries.values(), tombstoneRecords), now, random), label);
+        } catch (SyncSetupException e) {
+            if (present == null) {
+                throw e;
+            }
+            refusal = e;
+        }
         // a manual merge gives a vault a sync id as well, another one on each computer, but no registry of another id
         return new SetUp(syncToken, exchange, label, repository.file(), fileLock.syncConfig().getParent(),
-                !now.devices().isEmpty());
+                !now.devices().isEmpty(), present, refusal);
     }
 
     private void requireLocalFiles() {
@@ -5440,6 +5456,44 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             throw new VaultStorageException("Cannot write the local sync configuration");
         }
         return identity.record().syncs(liveState()) ? SyncMode.ON : SyncMode.OFF;
+    }
+
+    /** Whether the vault syncs through this folder already, and this computer was neither removed nor began to leave. */
+    synchronized boolean syncsWellThrough(Path folder, String exchange) {
+        if (device() == null || identity == null || !identity.record().syncs(liveState())) {
+            return false;
+        }
+        FolderSetup setup = identity.record().folder();
+        return setup.folder().equals(folder.toString()) && setup.exchange().equals(exchange) && !isRemovedHere(setup);
+    }
+
+    /**
+     * How this computer syncs the vault, for the user. Each call reads the whole state record, which costs memory that is
+     * not freed: for a dialog that opens, not to be asked again and again.
+     *
+     * @throws VaultStorageException if the local files cannot be read or written
+     */
+    synchronized SyncDetails syncDetails() {
+        requireUnlocked();
+        if (fileLock == null || !hasDevices()) {
+            return SyncDetails.OFF;
+        }
+        if (device() == null || identity == null) {
+            throw new VaultStorageException("Cannot write the local sync configuration");
+        }
+        if (!identity.record().syncs(liveState())) {
+            return SyncDetails.OFF;
+        }
+        FolderSetup setup = identity.record().folder();
+        List<LocalMerge.Device> active = LocalMerge.activeDevices(state.json());
+        List<String> ids = new ArrayList<>(setup.retire()); // this computer's, the present one last
+        ids.add(deviceId);
+        // with a new id it is in the registry under an earlier one until the next cycle; one line stands for all of them
+        String self = ids.reversed().stream().filter(id -> active.stream().anyMatch(d -> d.id().equals(id))).findFirst()
+                .orElse(null);
+        return new SyncDetails(setup.folder(), setup.exchange(), LocalMerge.labelOf(state.json(), ids, setup.label()),
+                active.stream().filter(d -> d.id().equals(self) || !ids.contains(d.id()))
+                        .map(d -> new SyncDetails.Device(d.id(), d.label(), d.added(), d.id().equals(self))).toList(), null);
     }
 
     /**

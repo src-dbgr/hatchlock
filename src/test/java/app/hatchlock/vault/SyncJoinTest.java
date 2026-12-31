@@ -111,7 +111,7 @@ class SyncJoinTest {
                 }
 
                 @Override
-                public SyncCycle.Report cycle() {
+                public SyncCycle.Report cycle(boolean asked) {
                     throw new AssertionError();
                 }
 
@@ -131,7 +131,7 @@ class SyncJoinTest {
                 }
 
                 @Override
-                public void forget() {
+                public void forget(long token) {
                 }
             }, SyncSchedule.Times.NORMAL, () -> 0, InstantSource.system());
         });

@@ -36,6 +36,23 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
       "policy",
       "file",
       "sha256",
+      "folder",
+      "exchange",
+    ],
+  },
+  SYNC_FOLDER_INVALID: { problem: ["network", "relative", "path"] },
+  SYNC_SETUP_REFUSED: {
+    problem: [
+      "LABEL",
+      "FOLDER",
+      "NO_ANSWER",
+      "BUSY",
+      "VAULT_IN_FOLDER",
+      "EXCHANGE",
+      "EXCHANGE_TAKEN",
+      "REGISTRY_FULL",
+      "NO_ROOM",
+      "DAMAGED_STATE",
     ],
   },
   MERGE_REFUSED: {

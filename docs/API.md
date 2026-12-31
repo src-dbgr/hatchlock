@@ -389,6 +389,9 @@ below are all the server sends (a test checks this list against the server and t
 | `SLOT_NOT_FOUND` | 409 |  | `POST /api/slots/remove` with an id the vault has no slot of (removed meanwhile); nothing changed |
 | `SLOT_NOT_REMOVABLE` | 409 | `kind`: `master` · `recovery` · `passkey` · `newer` | `POST /api/slots/remove` for a slot that is not a device slot of this version: the master and the recovery code have their own flows, passkeys are not removed by this version, and a slot of a newer version is kept as it is; nothing changed |
 | `SLOT_POLICY` | 409 | `problem`: `unknownSlot` · `tooMany` · `noRecovery` · `noMaster` | a change would leave a set of key slots the design does not allow |
+| `SYNC_FOLDER_INVALID` | 400 | `problem`: `network` · `relative` · `path` | not the full path of a folder on this computer: one that names another host, a relative one, or none at all |
+| `SYNC_OFF` | 409 |  | `POST /api/sync/now` for a vault that this computer does not sync |
+| `SYNC_SETUP_REFUSED` | 409 | `problem`: `LABEL` · `FOLDER` · `NO_ANSWER` · `BUSY` · `VAULT_IN_FOLDER` · `EXCHANGE` · `EXCHANGE_TAKEN` · `REGISTRY_FULL` · `NO_ROOM` · `DAMAGED_STATE` | see `POST /api/sync`; the vault was not changed |
 | `TAG_EMPTY` | 400 | `what`: `tag` · `newName` | `POST /api/tags/rename` with an empty tag |
 | `TAG_INVALID_CHARACTER` | 400 |  | a tag with a comma, control or format character, or not in NFC |
 | `TAG_TOO_LONG` | 400 | `max` | a tag is too long |
@@ -408,7 +411,7 @@ below are all the server sends (a test checks this list against the server and t
 | `URL_NOT_REMOVABLE` | 400 | `count` | the URL of an entry with several websites cannot be removed by `PUT /api/entries/{id}` |
 | `USERNAME_ONLY_LOGIN` | 400 |  | only a login has a username |
 | `VALUE_INVALID_CHARACTER` | 400 |  | a text with an unpaired surrogate |
-| `VALUE_REQUIRED` | 400 | `what`: `master` · `newMaster` · `exportPassphrase` · `kind` · `fieldKind` · `keyFile` · `files` · `order` · `enabled` · `breachFile` · `characterClasses` · `policy` · `file` · `sha256` | a required value is empty or missing |
+| `VALUE_REQUIRED` | 400 | `what`: `master` · `newMaster` · `exportPassphrase` · `kind` · `fieldKind` · `keyFile` · `files` · `order` · `enabled` · `breachFile` · `characterClasses` · `policy` · `file` · `sha256` · `folder` · `exchange` | a required value is empty or missing |
 | `VAULT_ALREADY_CREATED` | 409 |  | `POST /api/vault` on a vault that exists |
 | `VAULT_CORRUPTED` | 500 |  | the vault data failed its integrity check |
 | `VAULT_EXISTS` | 409 |  | a vault of that name exists |
@@ -1147,6 +1150,59 @@ not merged: it stays where it is.
 · `409 COPY_CHANGED` it is not the file that was merged · `409 COPY_UNFINISHED` a `-journal` file of an
 interrupted change lies next to it · `409 UNFINISHED_TRANSACTION` the file is a vault of the folder under
 another name, and that vault has one · `423`.
+
+### Folder sync
+
+How far the sync is: `sync` in `GET /api/state`. The endpoints below need an unlocked vault (`423` otherwise). The folder may
+be a dead network share, so no request waits longer than about 10 seconds for it, and none keeps a lock waiting.
+
+#### `GET /api/sync` – how this computer syncs the open vault
+→ `200 { "folder": "/home/me/Dropbox", "exchange": "family", "label": "MacBook",
+"devices": [{ "id": "3f9c01ab", "label": "MacBook", "added": "<ISO-8601>", "self": true }], "vaultCopiedBy": null }`
+- `folder` (the sync folder), `exchange` (the vault's folder in it) and `label` (this computer's name) are `null` and
+  `devices` is empty if this computer does not sync the vault.
+- `devices`: the computers that sync the vault, without removed ones; `self` is this one. A label comes from the other computer.
+- `vaultCopiedBy`: `ICLOUD`, `DROPBOX`, `ONEDRIVE`, `SYNCTHING`, `CLOUD_STORAGE` or `NETWORK` if the folder of the vault file
+  **itself** seems to be copied to other computers, else `null`. A reason to warn, also without sync: only the sync folder may be.
+
+Each call costs memory that is not freed: ask when a dialog opens or after a change, never regularly.
+· `500 VAULT_STORAGE` this computer's sync files cannot be read.
+
+#### `POST /api/sync` – sync the open vault through a folder
+Body `{ "folder": "/home/me/Dropbox", "exchange": "family", "label": "MacBook" }`: the full path of a folder that a sync service
+or a mounted share takes to the other computers, the name of the vault's folder in it (as a vault name; made if it is
+missing) and a name for this computer (1 to 48 bytes). For a vault that syncs already, it moves the sync
+to this folder; sent again for the same folder and name it changes nothing, the label included, unless the sync there is
+paused with `REMOVED`, `LEAVING` or `SPLIT`. Every other set-up takes one of the 32 places for computers that a vault ever has.
+→ `204`; the first sync follows in the background.
+· `400 VALUE_REQUIRED` (`what`: `folder` or `exchange`) · `400 VAULT_NAME_INVALID` the exchange name
+· `400 SYNC_FOLDER_INVALID` not a full path, or a network address (`\\host\share`, `//host/…`), which is never opened
+· `409 SYNC_SETUP_REFUSED` with `problem`: `LABEL` (empty or too long), `FOLDER` (missing or unreadable), `NO_ANSWER` (within
+10 seconds), `BUSY` (three folders are still being waited for), `VAULT_IN_FOLDER` (the vault or this computer's sync files lie in it, or it
+among those), `EXCHANGE` (the vault's folder cannot be made or used), `EXCHANGE_TAKEN` (it holds another synced vault),
+`REGISTRY_FULL`, `NO_ROOM`, `DAMAGED_STATE`
+· `409 VAULT_READ_ONLY` · `423`, or `409 VAULT_STATE` if it is unlocked again: the vault was locked, switched or set up
+elsewhere meanwhile, and nothing was set up.
+
+#### `POST /api/sync/now` – sync now
+No body. Starts a sync in the background, also if an earlier failure would make the next one wait; `GET /api/state` says how it goes.
+At most 6 times within an hour, since each may cost memory that is not freed; further requests are answered the same and change nothing.
+While an earlier sync still waits for a folder that does not answer, also one that was left since, nothing else syncs until the
+folder answers or the app is started again.
+→ `204` · `409 SYNC_OFF` this computer does not sync the vault.
+
+#### `POST /api/sync/leave` – stop syncing on this computer
+Body `{ "tellOthers": true }`: brings the last changes to the others, marks this computer as removed for them, then forgets the folder. `false`
+stops at once and publishes nothing more, for a folder that is gone or does not answer: the others may miss the last changes,
+and keep this computer in their lists. The vault and the files in the folder stay. There is no default (`400`). Changes of
+unlock methods from other computers that wait for a confirmation are dropped.
+→ `200 { "result": "LEFT" | "FAILED" | "RUNNING" }`
+- `LEFT`: this computer does not sync the vault (also if it did not before).
+- `FAILED`: it still does; `sync.problem` in `GET /api/state` says why. Repeat it, or use `false`; after 6 failures within an hour it is not tried again
+  until a sync went well; `false` always works.
+- `RUNNING`: no result within 3 seconds. It goes on: `sync` becomes `null`, or gets a `problem`.
+
+· `423`, or `409 VAULT_STATE` if it is unlocked again: the vault was locked meanwhile · `500 VAULT_STORAGE` nothing has changed.
 
 #### `POST /api/vaults/open` – switch to another vault
 Body: `{ "name": "work" }`. Locks the current vault (wiping its keys) and

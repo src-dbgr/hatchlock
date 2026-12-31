@@ -318,6 +318,20 @@ final class SyncCycle {
         }
     }
 
+    /**
+     * {@link #run} for a user who asks for it, or for the first time after a set-up: the cycle and its snapshot do not wait
+     * because an earlier one failed. The caller bounds how often. What bounds the memory that single files cost stays: their own
+     * waiting times, the repairs of the own file, the budgets per hour, and the pause for want of memory.
+     */
+    synchronized Report runAsked() {
+        if (lastProblem != Problem.NO_MEMORY) {
+            cycles.reset();
+        }
+        pulling.reset();
+        publishing.reset();
+        return run();
+    }
+
     /** An edit while the last snapshot is copied needs another one. */
     private static final int LEAVE_ROUNDS = 3;
 

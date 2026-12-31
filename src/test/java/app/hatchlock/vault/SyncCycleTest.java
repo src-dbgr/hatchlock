@@ -275,6 +275,41 @@ class SyncCycleTest {
         }
 
         @Test
+        void aUserWhoAsksDoesNotWaitAfterWhatNobodyForesaw() throws Exception {
+            edit(pc, "b.example", "by pc");
+            ok(pcs.run());
+            macs.beforeMergeForTest(files -> {
+                throw new IllegalStateException("unforeseen");
+            });
+            assertThrows(IllegalStateException.class, macs::run);
+            macs.beforeMergeForTest(files -> {
+            });
+            assertEquals(Problem.UNEXPECTED, macs.run().problem());
+            ok(macs.runAsked());
+            assertEquals("[by pc]", notes(mac, "b.example"));
+        }
+
+        /** Someone else can delete it for ever, and each repair costs memory. */
+        @Test
+        void aDeletedOwnFileKeepsItsWaitingTimeThoughTheUserAsks() throws Exception {
+            Files.delete(own(mac));
+            assertTrue(ok(macs.runAsked()).published());
+            Files.delete(own(mac));
+            assertFalse(ok(macs.runAsked()).published());
+        }
+
+        @Test
+        void afterAFailedPublishAnotherFolderGetsItsFirstSnapshotAtOnce() throws Exception {
+            Files.delete(own(mac));
+            Files.createDirectory(own(mac));
+            edit(mac, "a.example", "by mac");
+            assertEquals(Problem.CANNOT_PUBLISH, macs.run().problem());
+            mac.setUpSync(Files.createDirectory(dir.resolve("other cloud")), "family", "mac");
+            assertTrue(ok(macs.runAsked()).published());
+            assertTrue(Files.exists(dir.resolve("other cloud/family").resolve(ExchangeFolder.nameOf(device(mac)))));
+        }
+
+        @Test
         void aPlantedHeaderHidesNoRealFile() throws Exception {
             edit(pc, "b.example", "by pc");
             ok(pcs.run());

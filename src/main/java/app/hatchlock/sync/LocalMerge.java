@@ -430,6 +430,26 @@ public final class LocalMerge {
                 && s.pub().at().equals(Json.str(s.devices().get(device).get("removed")));
     }
 
+    /**
+     * A device of the registry that is not marked as removed.
+     *
+     * @param label its name for the user, as any device wrote it
+     * @param added when it was registered, by its own clock
+     */
+    public record Device(String id, String label, java.time.Instant added) {
+    }
+
+    /** The devices that are not marked as removed, the earliest first. */
+    public static List<Device> activeDevices(Obj state) {
+        if (!SyncState.valid(state)) {
+            return List.of();
+        }
+        return SyncState.of(state).devices().entrySet().stream().filter(d -> !d.getValue().has("removed"))
+                .map(d -> new Device(d.getKey(), Json.str(d.getValue().get("label")),
+                        java.time.Instant.parse(Json.str(d.getValue().get("added")))))
+                .sorted(java.util.Comparator.comparing(Device::added).thenComparing(Device::id)).toList();
+    }
+
     /** Whether the registry names a device that is not marked as removed. */
     public static boolean hasActiveDevices(Obj state) {
         return SyncState.valid(state) && SyncState.of(state).devices().values().stream().anyMatch(d -> !d.has("removed"));

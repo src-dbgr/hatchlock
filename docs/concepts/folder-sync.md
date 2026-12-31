@@ -359,7 +359,7 @@ vault is unlocked and writable, because it needs `RK` and writes the live vault.
 5 s without a further write, 30 s at most), and every 30 s while the vault is unlocked; a scan reads only names and
 attributes. There is no file-system watch: on macOS Java polls for it as well, and a network share reports nothing.
 
-* **Distances.** A cycle that publishes allocates about 50 KB per entry (96 MB with 2 000), which the JVM never frees; an
+* **Distances.** (*Sync now* passes over them, at most 6 times an hour: 8.1.) A cycle that publishes allocates about 50 KB per entry (96 MB with 2 000), which the JVM never frees; an
   idle one 0.12 MB. After a cycle that published, the next one therefore waits 30 s, 2 minutes once a quarter of
   the heap is used, and 4 minutes from half of it on. A cycle that could not take everything in is followed by the next after 1 s,
   at most 20 times an hour.
@@ -1237,6 +1237,10 @@ between, a first set-up is dropped at the next unlock, and a move to another fol
 If the vault holds the publisher block of another device id (a joined or copied vault, or one that left before), it is replaced
 first, in a commit of its own, by one of this device that has published and **seen nothing**: what the other device had seen may
 include slot changes that wait for the user there and are not in its snapshot.
+A set-up through the folder that the vault syncs through already changes nothing, unless this computer was removed, began to
+leave, or shares its id with another one: every set-up takes a place in the registry for good. The API takes only paths on this computer, no
+network addresses, which would send the user's credentials to a host by being opened; a mounted share has such a path.
+*Sync now* (9.1) does not wait for the distances of 3.4 nor for an earlier failure, but only 6 times an hour.
 The dialog says what the folder will hold (a complete encrypted copy of the vault, as a backup
 would), that the sync service's version history will keep copies that open with the master
 passphrase of their time (UR 9.4), and that whoever can read the folder can guess the master

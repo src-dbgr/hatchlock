@@ -31,6 +31,8 @@ export const server = {
   "server.VALUE_REQUIRED.policy": "The password rules are missing.",
   "server.VALUE_REQUIRED.file": "Choose one of the possible conflict copies of the vault folder.",
   "server.VALUE_REQUIRED.sha256": "Merge the file first.",
+  "server.VALUE_REQUIRED.folder": "Enter the full path of the sync folder.",
+  "server.VALUE_REQUIRED.exchange": "Enter a name for the vault’s folder in the sync folder.",
 
   // ---- errors: vault state ----
   "server.NO_VAULT": "The vault does not exist yet.",
@@ -127,6 +129,25 @@ export const server = {
   "server.VAULT_NAME_INVALID": "A vault name has 1–40 characters: a–z, 0–9, - and _, starting with a letter or digit.",
   "server.VAULT_NAME_OF_COPY": "“{name}” looks like the name of a copy that Hatchlock saves, which opens read-only. Choose another name.",
   "server.SAME_NAME": "The new name is the old name.",
+
+  // ---- errors: folder sync ----
+  "server.SYNC_OFF": "This computer does not sync the vault.",
+  "server.SYNC_FOLDER_INVALID.network":
+    "Hatchlock does not open network addresses. Connect the network folder in your system first, then enter its path on this computer (on Windows with a drive letter).",
+  "server.SYNC_FOLDER_INVALID.relative": "Enter the full path of the folder, from the drive or the root on.",
+  "server.SYNC_FOLDER_INVALID.path": "This is not a valid path.",
+  "server.SYNC_SETUP_REFUSED.LABEL": "The name of this computer must not be empty and has at most 48 bytes (about 48 letters, fewer with accents or symbols).",
+  "server.SYNC_SETUP_REFUSED.FOLDER": "The sync folder does not exist, is not a folder, or cannot be read.",
+  "server.SYNC_SETUP_REFUSED.NO_ANSWER": "The folder does not answer. Check that the drive or network folder is connected, then try again.",
+  "server.SYNC_SETUP_REFUSED.BUSY": "Hatchlock is still waiting for other folders to answer. Try again later, or restart Hatchlock.",
+  "server.SYNC_SETUP_REFUSED.VAULT_IN_FOLDER":
+    "The vault itself must not be in the sync folder, nor the sync folder among Hatchlock’s own files. Choose another folder, or move the vault first.",
+  "server.SYNC_SETUP_REFUSED.EXCHANGE":
+    "The vault’s folder cannot be created or used in the sync folder. Check that you may write there, or choose another name.",
+  "server.SYNC_SETUP_REFUSED.EXCHANGE_TAKEN": "This folder already holds a synced vault. Choose another name.",
+  "server.SYNC_SETUP_REFUSED.REGISTRY_FULL": "The vault has already been set up on as many computers as it can hold, former ones included.",
+  "server.SYNC_SETUP_REFUSED.NO_ROOM": "The vault has no room left for the sync settings.",
+  "server.SYNC_SETUP_REFUSED.DAMAGED_STATE": "The sync settings in the vault are damaged.",
   "server.FILE_EXISTS": "The file {file} already exists.",
   "server.NOT_A_COPY": "{file} is not a copy of this vault.",
 

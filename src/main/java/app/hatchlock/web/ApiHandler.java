@@ -405,6 +405,28 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
+    /** GET /api/sync: how this computer syncs the open vault; {@code folder} null if it does not. */
+    record SyncDetailsDto(String folder, String exchange, String label, List<SyncDeviceDto> devices, String vaultCopiedBy) {
+        static SyncDetailsDto of(app.hatchlock.vault.SyncDetails d) {
+            return new SyncDetailsDto(d.folder(), d.exchange(), d.label(), d.devices().stream()
+                    .map(e -> new SyncDeviceDto(e.id(), e.label(), e.added().toString(), e.self())).toList(), d.vaultCopiedBy());
+        }
+    }
+
+    record SyncDeviceDto(String id, String label, String added, boolean self) {
+    }
+
+    /** POST /api/sync. */
+    record SyncSetUpRequest(String folder, String exchange, String label) {
+    }
+
+    /** POST /api/sync/leave; {@code tellOthers} has no default, since false may leave edits behind. */
+    record SyncLeaveRequest(Boolean tellOthers) {
+    }
+
+    record SyncLeftDto(String result) {
+    }
+
     /** POST /api/vault/merge: a file of {@code conflictCopies} (GET /api/vaults), by its name. */
     record MergeRequest(String file) {
     }
@@ -792,6 +814,9 @@ final class ApiHandler implements HttpHandler {
             sendCoded(exchange, 409, e.getMessage(), e);
         } catch (CopyChangedException e) {
             sendCoded(exchange, 409, e.getMessage(), e);
+        } catch (app.hatchlock.sync.SyncSetupException e) {
+            Http.sendError(exchange, 409, "The folder sync cannot be set up", Code.SYNC_SETUP_REFUSED.name(),
+                    Map.of("problem", e.problem().name()));
         } catch (VaultStorageException e) {
             sendError(exchange, 500, "The vault database could not be accessed", Code.VAULT_STORAGE);
         } catch (IllegalArgumentException e) {
@@ -1026,6 +1051,19 @@ final class ApiHandler implements HttpHandler {
             case "POST /api/vaults/rename" -> renameVault(exchange);
             case "POST /api/vaults/delete" -> deleteVault(exchange);
             case "POST /api/vaults/backup" -> backupVault(exchange);
+            case "GET /api/sync" -> {
+                requireVaults();
+                requireUnlocked();
+                Http.sendJson(exchange, 200, SyncDetailsDto.of(vaults.syncDetails()));
+            }
+            case "POST /api/sync" -> setUpSync(exchange);
+            case "POST /api/sync/now" -> {
+                requireVaults();
+                requireUnlocked();
+                vaults.syncNow();
+                Http.sendNoContent(exchange);
+            }
+            case "POST /api/sync/leave" -> leaveSync(exchange);
             case "POST /api/vault/merge" -> mergeCopy(exchange);
             case "POST /api/vault/merge/trash" -> trashConflictCopy(exchange);
             default -> routeEntry(exchange, method, path);
@@ -1333,6 +1371,57 @@ final class ApiHandler implements HttpHandler {
         VaultNameDto request = Http.readJson(exchange, VaultNameDto.class);
         Path trashed = vaults.delete(request.name()); // CurrentVaultException for the open vault
         Http.sendJson(exchange, 200, new TrashedDto(trashed.toString()));
+    }
+
+    /** Lets this computer sync the open vault through a folder (concept folder-sync 8.1); waits up to 10 s for the folder. */
+    private void setUpSync(HttpExchange exchange) throws IOException {
+        requireVaults();
+        requireUnlocked();
+        SyncSetUpRequest request = Http.readJson(exchange, SyncSetUpRequest.class);
+        if (request.exchange() == null || request.exchange().isEmpty()) {
+            throw new InvalidInputException(Code.VALUE_REQUIRED, "The name of the vault's folder is missing",
+                    Map.of("what", "exchange"));
+        }
+        vaults.setUpSync(syncFolder(request.folder()), request.exchange(), request.label() == null ? null : request.label().strip());
+        Http.sendNoContent(exchange);
+    }
+
+    /**
+     * The folder as the user typed it. A path that names another host is refused, as for the Pwned Passwords file: opening
+     * it contacts that host, on Windows with the user's credentials. A share that the system has mounted has a local path.
+     */
+    private static Path syncFolder(String typed) {
+        String text = typed == null ? "" : typed.strip();
+        if (text.isEmpty()) {
+            throw new InvalidInputException(Code.VALUE_REQUIRED, "The folder is missing", Map.of("what", "folder"));
+        }
+        String problem;
+        if (app.hatchlock.health.BreachList.isNetworkPath(text)) {
+            problem = "network";
+        } else {
+            try {
+                Path path = Path.of(text);
+                if (path.isAbsolute()) {
+                    return path;
+                }
+                problem = "relative";
+            } catch (java.nio.file.InvalidPathException e) {
+                problem = "path";
+            }
+        }
+        throw new InvalidInputException(Code.SYNC_FOLDER_INVALID, "Not the full path of a folder on this computer",
+                Map.of("problem", problem));
+    }
+
+    /** Stops the sync on this computer (concept folder-sync 8.3); waits up to 3 s for a last cycle. */
+    private void leaveSync(HttpExchange exchange) throws IOException {
+        requireVaults();
+        requireUnlocked();
+        Boolean tellOthers = Http.readJson(exchange, SyncLeaveRequest.class).tellOthers();
+        if (tellOthers == null) {
+            throw new IllegalArgumentException("tellOthers must be true or false");
+        }
+        Http.sendJson(exchange, 200, new SyncLeftDto(vaults.leaveSync(tellOthers).name()));
     }
 
     /**

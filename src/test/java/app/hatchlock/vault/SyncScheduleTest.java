@@ -77,12 +77,14 @@ class SyncScheduleTest {
         private volatile int leaves;
         private volatile long token = 1;
         private volatile long leftToken;
+        private volatile long forgotten;
         private volatile Runnable onToken = () -> {
         };
         private volatile Runnable onForget = () -> {
         };
         private volatile int heap;
         private volatile int asked;
+        private volatile boolean lastByUser;
         private SyncSchedule schedule;
 
         private void start(Times times) {
@@ -94,7 +96,8 @@ class SyncScheduleTest {
                 }
 
                 @Override
-                public Report cycle() {
+                public Report cycle(boolean byUser) {
+                    lastByUser = byUser;
                     synchronized (cycles) {
                         cycles.add(System.nanoTime());
                     }
@@ -120,7 +123,8 @@ class SyncScheduleTest {
                 }
 
                 @Override
-                public void forget() {
+                public void forget(long of) {
+                    forgotten = of;
                     onForget.run();
                 }
             }, times, () -> heap, InstantSource.system());
@@ -214,6 +218,219 @@ class SyncScheduleTest {
         }
 
         @Test
+        void theUserGetsACycleAtOnce() throws Exception {
+            assertEquals(null, started2(SyncMode.OFF));
+            assertFalse(schedule.syncNow(), "nothing to sync");
+            mode = SyncMode.ON;
+            schedule.unlocked();
+            until("the first cycle", () -> schedule.status().complete() != null);
+            assertFalse(lastByUser);
+            synchronized (schedule) { // its thread waits
+                assertTrue(schedule.syncNow());
+                assertEquals(SyncOverview.State.SYNCING, schedule.overview().state(), "the page sees it at once");
+            }
+            until("the cycle", () -> count() == 2 && schedule.overview().state() == SyncOverview.State.SYNCED);
+            assertTrue(lastByUser);
+            quiet(2);
+        }
+
+        /** The schedule of a vault that names devices, once it knows how this computer syncs it. */
+        private SyncOverview started2(SyncMode first) throws Exception {
+            mode = first;
+            start(only(LONG, LONG, LONG, LONG));
+            schedule.unlocked();
+            until("the answer", () -> asked == 1 && schedule.overview() == null);
+            return schedule.overview();
+        }
+
+        /** It may have looked at the folder before the user's change arrived there. */
+        @Test
+        void aRunningCycleIsFollowedByTheOneTheUserAskedFor() throws Exception {
+            CountDownLatch slow = new CountDownLatch(1);
+            cycle = () -> {
+                hold(slow);
+                return report(null, true, false);
+            };
+            start(only(LONG, LONG, LONG, LONG));
+            schedule.unlocked();
+            until("the first cycle", () -> count() == 1);
+            assertTrue(schedule.syncNow());
+            assertTrue(schedule.syncNow());
+            slow.countDown();
+            until("one more, whatever the distance", () -> count() == 2);
+            assertTrue(lastByUser);
+            quiet(2);
+        }
+
+        @Test
+        void theUserCannotUseUpTheMemory() throws Exception {
+            cycle = () -> report(null, true, false);
+            start(only(LONG, LONG, LONG, LONG));
+            schedule.unlocked();
+            until("the first cycle", () -> schedule.status().complete() != null);
+            for (int i = 1; i <= SyncSchedule.ASKED_PER_HOUR; i++) {
+                int wanted = i + 1;
+                assertTrue(schedule.syncNow());
+                until("cycle " + wanted, () -> count() == wanted && schedule.overview().state() == SyncOverview.State.SYNCED);
+            }
+            assertTrue(schedule.syncNow());
+            quiet(SyncSchedule.ASKED_PER_HOUR + 1);
+        }
+
+        /** Another tab sets the vault up right before: only what the user saw may be forgotten. */
+        @Test
+        void leavingAnywayNeverForgetsALaterSetUp() throws Exception {
+            started();
+            SyncSchedule.Present before = schedule.present();
+            token = 2;
+            schedule.setUp();
+            onForget = () -> {
+                throw new RefusedException(Code.VAULT_STATE, "set up anew", Map.of()); // as the vault does for a former token
+            };
+            assertThrows(RefusedException.class, () -> schedule.leaveAnyway(before));
+            assertEquals(1, forgotten);
+            until("it syncs", () -> count() == 2 && schedule.overview().state() == SyncOverview.State.SYNCED);
+            onForget = () -> {
+            };
+            schedule.leaveAnyway(schedule.present());
+            assertEquals(2, forgotten);
+        }
+
+        @Test
+        void leavesThatFailCannotUseUpTheMemoryEither() throws Exception {
+            started();
+            leave = () -> report(Problem.CANNOT_PUBLISH, false, false);
+            for (int i = 0; i < SyncSchedule.ASKED_PER_HOUR + 3; i++) {
+                assertEquals(SyncSchedule.Leave.FAILED, schedule.leave(Duration.ofSeconds(20)));
+            }
+            assertEquals(SyncSchedule.ASKED_PER_HOUR, leaves);
+            assertEquals(Problem.CANNOT_PUBLISH, schedule.status().problem());
+            assertTrue(schedule.syncNow());
+            until("a cycle that goes well", () -> schedule.overview().state() == SyncOverview.State.SYNCED);
+            leave = () -> report(null, true, false);
+            assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
+        }
+
+        @Test
+        void failedLeavesDoNotCountOnceTheSyncIsGoneOrSetUpAnew() throws Exception {
+            for (boolean anew : new boolean[] {false, true}) {
+                started();
+                leave = () -> report(Problem.NO_FOLDER, false, false);
+                for (int i = 0; i < SyncSchedule.ASKED_PER_HOUR; i++) {
+                    assertEquals(SyncSchedule.Leave.FAILED, schedule.leave(Duration.ofSeconds(20)));
+                }
+                if (anew) {
+                    schedule.setUp();
+                } else {
+                    mode = SyncMode.OFF;
+                    schedule.leaveAnyway(schedule.present());
+                }
+                leave = () -> report(null, true, false);
+                assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
+                mode = SyncMode.ON;
+                schedule.locked();
+                schedule.close(Duration.ofSeconds(10), () -> { });
+            }
+        }
+
+        @Test
+        void aLeaveOrACloneIsAReasonToSetUpAgain() throws Exception {
+            started();
+            assertTrue(schedule.isSetUpWell());
+            for (Problem problem : List.of(Problem.SPLIT, Problem.LEAVING)) {
+                cycle = () -> report(problem, false, false);
+                schedule.syncNow();
+                until(problem.name(), () -> schedule.status().problem() == problem);
+                assertFalse(schedule.isSetUpWell());
+            }
+            CountDownLatch slow = new CountDownLatch(1);
+            schedule.setUp();
+            cycle = () -> report(null, true, false);
+            leave = () -> {
+                hold(slow);
+                return report(null, true, false);
+            };
+            assertEquals(SyncSchedule.Leave.RUNNING, schedule.leave(Duration.ofMillis(50)));
+            assertFalse(schedule.isSetUpWell());
+            slow.countDown();
+        }
+
+        /** The user moves to another folder while the last cycle, or a leave, still hangs in the former one. */
+        @Test
+        void whatTheFormerSetUpReportsIsNotAboutTheNewOne() throws Exception {
+            for (Problem late : new Problem[] {Problem.NO_FOLDER, null}) {
+                CountDownLatch slow = new CountDownLatch(1);
+                cycle = () -> {
+                    hold(slow);
+                    return report(late, false, false);
+                };
+                int before = count();
+                start(only(LONG, LONG, LONG, LONG));
+                schedule.unlocked();
+                until("the old cycle", () -> count() == before + 1);
+                schedule.setUp();
+                CountDownLatch second = new CountDownLatch(1);
+                cycle = () -> {
+                    hold(second);
+                    return report(null, true, false);
+                };
+                slow.countDown();
+                until("the new cycle", () -> count() == before + 2);
+                assertEquals(SyncOverview.State.SYNCING, schedule.overview().state());
+                assertEquals(null, schedule.overview().complete());
+                second.countDown();
+                until("synced", () -> schedule.overview().state() == SyncOverview.State.SYNCED);
+                schedule.locked();
+                schedule.close(Duration.ofSeconds(10), () -> { });
+            }
+        }
+
+        @Test
+        void aLeaveOfTheFormerSetUpEndsNothing() throws Exception {
+            started();
+            CountDownLatch slow = new CountDownLatch(1);
+            leave = () -> {
+                hold(slow);
+                throw new RefusedException(Code.VAULT_STATE, "set up anew", Map.of());
+            };
+            assertEquals(SyncSchedule.Leave.RUNNING, schedule.leave(Duration.ofMillis(50)));
+            schedule.setUp();
+            slow.countDown();
+            until("synced", () -> count() == 2 && schedule.overview().state() == SyncOverview.State.SYNCED);
+            onForget = () -> schedule.setUp();
+            schedule.leaveAnyway(schedule.present());
+            until("still", () -> count() == 3 && schedule.overview().state() == SyncOverview.State.SYNCED);
+            assertEquals(1, leaves);
+        }
+
+        @Test
+        void aFirstSetUpCountsAsSyncingFromTheStart() throws Exception {
+            start(only(LONG, LONG, LONG, LONG));
+            synchronized (schedule) {
+                schedule.setUp();
+                assertEquals(SyncOverview.State.SYNCING, schedule.overview().state());
+                assertTrue(schedule.syncNow());
+            }
+            until("synced", () -> schedule.overview().state() == SyncOverview.State.SYNCED);
+        }
+
+        @Test
+        void aMoveToAnotherFolderForgetsTheProblemAndSyncsAtOnce() throws Exception {
+            cycle = () -> report(Problem.NO_FOLDER, false, false);
+            start(only(LONG, LONG, LONG, LONG));
+            schedule.unlocked();
+            until("the problem", () -> schedule.overview().state() == SyncOverview.State.PAUSED);
+            cycle = () -> report(null, true, false);
+            synchronized (schedule) {
+                schedule.setUp();
+                assertEquals(SyncOverview.State.SYNCING, schedule.overview().state());
+            }
+            until("synced", () -> schedule.overview().state() == SyncOverview.State.SYNCED);
+            assertEquals(2, count());
+            assertTrue(lastByUser);
+        }
+
+        @Test
         void aSetUpRightAfterALeaveSyncs() throws Exception {
             started();
             leave = () -> {
@@ -223,7 +440,7 @@ class SyncScheduleTest {
             assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
             until("a cycle of the new set-up", () -> count() == 2);
             onForget = this::setUpAnew;
-            schedule.leaveAnyway();
+            schedule.leaveAnyway(schedule.present());
             until("and of the next", () -> count() == 3);
         }
 
@@ -898,7 +1115,7 @@ class SyncScheduleTest {
             hangs();
             assertEquals(SyncSchedule.Leave.RUNNING, schedule.leave(Duration.ofMillis(300)));
             assertTrue(hanging.await(20, TimeUnit.SECONDS));
-            schedule.leaveAnyway();
+            schedule.leaveAnyway(schedule.present());
             assertEquals(SyncStatus.State.OFF, schedule.status().state());
             mac.setUpSync(Files.createDirectory(dir.resolve("other cloud")), "family", "mac");
             String id = SyncedDevices.device(mac);

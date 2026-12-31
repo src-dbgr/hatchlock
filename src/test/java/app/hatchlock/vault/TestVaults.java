@@ -36,6 +36,11 @@ public final class TestVaults {
         vault.setUpSync(cloud, exchange, label);
     }
 
+    /** The names of the computers that sync the vault. */
+    public static java.util.List<String> syncDevices(SqliteVault vault) {
+        return vault.syncDetails().devices().stream().map(SyncDetails.Device::label).toList();
+    }
+
     /** One sync cycle, as the app runs it. */
     public static void syncCycle(SqliteVault vault) {
         SyncCycle.Report report = new SyncCycle(vault, java.time.InstantSource.system()).run();

@@ -27,6 +27,8 @@ export const server: Translation<typeof source> = {
   "server.VALUE_REQUIRED.policy": "Die Passwortregeln fehlen.",
   "server.VALUE_REQUIRED.file": "Wählen Sie eine der möglichen Konfliktkopien des Tresorordners.",
   "server.VALUE_REQUIRED.sha256": "Führen Sie die Datei zuerst zusammen.",
+  "server.VALUE_REQUIRED.folder": "Geben Sie den vollständigen Pfad des Sync-Ordners ein.",
+  "server.VALUE_REQUIRED.exchange": "Geben Sie einen Namen für den Ordner des Tresors im Sync-Ordner ein.",
 
   // ---- Fehler: Zustand des Tresors ----
   "server.NO_VAULT": "Der Tresor existiert noch nicht.",
@@ -130,6 +132,29 @@ export const server: Translation<typeof source> = {
   "server.VAULT_NAME_OF_COPY":
     "«{name}» sieht aus wie der Name einer Kopie, die Hatchlock speichert und schreibgeschützt öffnet. Wählen Sie einen anderen Namen.",
   "server.SAME_NAME": "Der neue Name ist der alte.",
+
+  // ---- Fehler: Synchronisation über einen Ordner ----
+  "server.SYNC_OFF": "Dieser Computer synchronisiert den Tresor nicht.",
+  "server.SYNC_FOLDER_INVALID.network":
+    "Hatchlock öffnet keine Netzwerkadressen. Verbinden Sie den Netzwerkordner zuerst in Ihrem System und geben Sie dann seinen Pfad auf diesem Computer ein (unter Windows mit einem Laufwerksbuchstaben).",
+  "server.SYNC_FOLDER_INVALID.relative": "Geben Sie den vollständigen Pfad des Ordners ein, ab dem Laufwerk oder dem obersten Ordner.",
+  "server.SYNC_FOLDER_INVALID.path": "Das ist kein gültiger Pfad.",
+  "server.SYNC_SETUP_REFUSED.LABEL":
+    "Der Name dieses Computers darf nicht leer sein und hat höchstens 48 Bytes (etwa 48 Buchstaben, weniger mit Umlauten oder Symbolen).",
+  "server.SYNC_SETUP_REFUSED.FOLDER": "Der Sync-Ordner existiert nicht, ist kein Ordner oder lässt sich nicht lesen.",
+  "server.SYNC_SETUP_REFUSED.NO_ANSWER":
+    "Der Ordner antwortet nicht. Prüfen Sie, ob das Laufwerk oder der Netzwerkordner verbunden ist, und versuchen Sie es nochmals.",
+  "server.SYNC_SETUP_REFUSED.BUSY":
+    "Hatchlock wartet noch auf die Antwort anderer Ordner. Versuchen Sie es später nochmals, oder starten Sie Hatchlock neu.",
+  "server.SYNC_SETUP_REFUSED.VAULT_IN_FOLDER":
+    "Der Tresor selbst darf nicht im Sync-Ordner liegen, und der Sync-Ordner nicht bei den eigenen Dateien von Hatchlock. Wählen Sie einen anderen Ordner, oder verschieben Sie zuerst den Tresor.",
+  "server.SYNC_SETUP_REFUSED.EXCHANGE":
+    "Der Ordner des Tresors lässt sich im Sync-Ordner nicht anlegen oder verwenden. Prüfen Sie, ob Sie dort schreiben dürfen, oder wählen Sie einen anderen Namen.",
+  "server.SYNC_SETUP_REFUSED.EXCHANGE_TAKEN": "In diesem Ordner liegt bereits ein synchronisierter Tresor. Wählen Sie einen anderen Namen.",
+  "server.SYNC_SETUP_REFUSED.REGISTRY_FULL":
+    "Der Tresor wurde bereits auf so vielen Computern eingerichtet, wie er aufnehmen kann, frühere eingeschlossen.",
+  "server.SYNC_SETUP_REFUSED.NO_ROOM": "Im Tresor ist kein Platz mehr für die Sync-Einstellungen.",
+  "server.SYNC_SETUP_REFUSED.DAMAGED_STATE": "Die Sync-Einstellungen im Tresor sind beschädigt.",
   "server.FILE_EXISTS": "Die Datei {file} existiert bereits.",
   "server.NOT_A_COPY": "{file} ist keine Kopie dieses Tresors.",
 
