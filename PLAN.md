@@ -1,3 +1,5 @@
+Approved: 2026-12-31 (reviewer)
+
 # Plan: a computer joins a synced vault
 
 ## Task
