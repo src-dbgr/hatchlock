@@ -1,3 +1,4 @@
+Approved: 2026-12-31 (reviewer)
 # Plan: Say when a new computer joined the sync
 
 ## Task
