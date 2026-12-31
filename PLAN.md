@@ -29,12 +29,18 @@ computers read, and it touches the threads of the schedule.
 - `vault/SyncDetails` (new, public record), `vault/SqliteVault.syncDetails()`, `sync/LocalMerge.activeDevices`.
 - `vault/SyncSchedule.setUp()`: a new session, mode ON, first cycle at once and `asked`; a pending leave is answered FAILED.
   So nothing that a cycle or leave of the former set-up still reports counts. Called in the same `synchronized` block of
-  `SwitchableVault` as `vault.setUpSync` (lock order SwitchableVault, vault, schedule). `leaveAnyway` ends only the session it began in.
-- `vault/SyncSchedule.syncNow()`: at once and past the distance after a snapshot, at most 6 times an hour; more change nothing.
+  `SwitchableVault` as `vault.setUpSync` (lock order SwitchableVault, vault, schedule). `leaveAnyway` reads session and token together at the start, as `leave` does, and forgets only the
+  set-up of that token; else it is refused with VAULT_STATE and changes nothing.
+- `vault/SyncSchedule.syncNow()`: at once and past the distance after a snapshot, at most 6 times an hour, also across
+  locks; more are answered the same and change nothing. The first cycle of a set-up does not count, and its `asked` outlives a lock.
+  Leaves that failed are bounded likewise (6 an hour until a cycle goes well); leaving without telling never is.
 - `vault/SyncCycle.runAsked()` (`Work.cycle(boolean asked)`): resets `cycles` (not after NO_MEMORY), `pulling` and `publishing`.
   `waiting`, `Name.failures`, `repairs` and the budgets per hour stay.
 - A set-up through the same real folder and exchange name changes nothing (a double click must not use up one of the 32
-  registry places), unless this computer is REMOVED, LEAVING or SPLIT.
+  registry places), unless this computer is REMOVED, LEAVING or SPLIT, or a leave
+  still waits or runs: then a real set-up is made, which ends the leave.
+- Network addresses: all four prefixes of `BreachList.localPath`. Error answers carry `problem` and a fixed text, no paths.
+- Concept 8.1 gets the rules for repeated set-ups, network addresses and "sync now".
 
 | Answer | When |
 |---|---|
@@ -54,6 +60,9 @@ computers read, and it touches the threads of the schedule.
 | 1 | "Sync now" and "set up" in the schedule and the cycle | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest='SyncScheduleTest,SyncCycleTest,SyncLeaveTest,SyncJoinTest'` | exit 0 |
 | 2 | Details, "sync now" and leaving on the open vault | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest='SyncSetUpInAppTest'` | exit 0 |
 | 3 | The endpoints with their codes and texts, on a real server with two vaults and a folder | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest='SyncApiTest,CodeTest'` and `npm --prefix web test -- serverMessages` | exit 0 |
+
+Named tests: stale cycle and leave of a former set-up, set-up between the steps of `leaveAnyway`, seventh "sync now", failing
+leaves, a move after a failed publish, the same set-up sent twice, every refusal over HTTP.
 
 Final gate: `mvn -B verify` with nothing but the 8 IPv6 tests failing here, and CI on three systems.
 
