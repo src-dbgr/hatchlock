@@ -1,3 +1,4 @@
+Approved: 2026-12-31 (reviewer)
 # Plan: the folder sync in the web app
 
 ## Task
