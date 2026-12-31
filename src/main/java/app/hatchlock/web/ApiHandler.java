@@ -1568,7 +1568,8 @@ final class ApiHandler implements HttpHandler {
         if (longest.isZero()) {
             Http.sendJson(exchange, 200, JoinDto.NONE);
         } else {
-            sendError(exchange, 409, "The app was locked meanwhile", Code.VAULT_STATE);
+            Http.sendError(exchange, 409, "The app was locked meanwhile", Code.VAULT_STATE.name(),
+                    Map.of("state", VaultService.State.LOCKED.name()));
         }
     }
 
