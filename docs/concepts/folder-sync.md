@@ -887,7 +887,7 @@ service's history with an old slot secret (12.3, H3).
      registry that is neither this computer under an id it knows of, nor confirmed here before. That includes one that arrives marked as
      removed, since the snapshot that brings the mark brings its edits too (8.3); only its id and the instant of the mark are left to show. The confirmed ids are in
      this computer's configuration (3.1), so nothing hangs on the merge that brought a device: a crash loses no notice, and a lost
-     configuration shows it again. A set-up and a join start with those that were removed by then, so every active device is asked about once: nobody vouches for
+     configuration asks about every active device again. A set-up and a join start with those that were removed by then (a question about one of them that was still open ends there), so every active device is asked about once: nobody vouches for
      the file that a join starts from (8.2). A move to another folder and a new id of this computer keep them. "Not you?" says what to do
      (stop syncing everywhere, then re-key), since a re-key is refused while the vault syncs. Unlike the changes above and below, the answer needs
      no re-entry: it changes nothing in the vault. It is a help, no proof: a holder of `DK` can also write under a known id.

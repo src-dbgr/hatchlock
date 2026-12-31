@@ -1261,7 +1261,7 @@ nothing any more, so ask `GET /api/state`. Until the folder answers, another joi
 #### `GET /api/sync/new-devices` – computers that the user has not seen yet
 → `200 [{ "id": "a07e55d2", "label": "iMac", "added": "<ISO-8601>", "removed": null }]`: the other computers in the vault's list that
 nobody confirmed on this computer yet; after a join all of them. `removed`: when it was removed from the sync, with `label` and `added` `null`: what it
-changed before was taken in. Those removed before the sync was set up here are not listed. All of it is what the other computers wrote. Ask when `slotNews` changes.
+changed before was taken in. Those removed before the sync was set up here, or set up here again, are not listed. All of it is what the other computers wrote. Ask when `slotNews` changes.
 A help to notice a stranger, not a proof that there is none: whoever has the vault's key can also write in the name of a known computer.
 · `409 SYNC_OFF` · `500 VAULT_STORAGE` this computer's sync files cannot be read.
 

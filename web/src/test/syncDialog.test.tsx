@@ -142,7 +142,7 @@ describe("a new computer", () => {
     expect(within(banner).getByText(/syncs this vault: PC\?evil\./)).toBeTruthy();
     await user.click(within(banner).getByRole("button", { name: "Review" }));
     const dialog = await screen.findByRole("dialog", { name: "Sync" });
-    const mine = await within(dialog).findByRole("button", { name: "It is mine: PC?evil" });
+    const mine = await within(dialog).findByRole("button", { name: "It is mine: PC?evil, 0b5e55ed" });
     expect(within(dialog).getByText(/Not yours\?.*Stop syncing on all computers/)).toBeTruthy();
     expect({ violations: await axeViolations() }).toEqual({ violations: [] });
     expect(mock.callsTo("POST", "/api/sync/new-devices/seen"), "looking is no answer").toHaveLength(0);
@@ -158,30 +158,30 @@ describe("a new computer", () => {
     mock.server.newDevices = [PC, NAS];
     const { user, dialog } = await openSync();
     expect(screen.getByText("2 other computers sync this vault or did so.")).toBeTruthy();
-    await user.click(await within(dialog).findByRole("button", { name: "It is mine: Computer without a name (0b5e55ee)" }));
+    await user.click(await within(dialog).findByRole("button", { name: "It is mine: Computer without a name (0b5e55ee), 0b5e55ee" }));
     await waitFor(() => expect(mock.server.newDevices).toEqual([PC]));
     await waitFor(() => expect(within(dialog).queryByRole("button", { name: /0b5e55ee/ })).toBeNull());
-    expect(within(dialog).getByRole("button", { name: "It is mine: PC?evil" })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "It is mine: PC?evil, 0b5e55ed" })).toBeTruthy();
   });
 
   it("is announced too if it was removed after its changes arrived", async () => {
     const mock = synced();
     mock.server.newDevices = [{ id: "0b5e55ef", label: null, added: null, removed: "2026-12-31T12:00:00Z" }];
     const { user, dialog } = await openSync();
-    expect(screen.getByText(/changed this vault and was then removed from the sync: Computer without a name \(0b5e55ef\)/)).toBeTruthy();
+    expect(screen.getByText(/synced this vault and was then removed from the sync: Computer without a name \(0b5e55ef\)/)).toBeTruthy();
     expect(await within(dialog).findByText(/^removed from the sync on .*2026/)).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: /^It is mine/ }));
     await waitFor(() => expect(mock.server.newDevices).toHaveLength(0));
   });
 
   it("says when it has the name of another one", async () => {
-    synced().server.newDevices = [{ ...PC, label: "MacBook" }, NAS];
+    synced().server.newDevices = [{ ...PC, label: "macBook  " }, NAS];
     const { dialog } = await openSync();
     expect(await within(dialog).findAllByText(/has the same name/)).toHaveLength(1);
     expect(within(dialog).getByText("0b5e55ed")).toBeTruthy();
   });
 
-  it.each([["/api/sync/slots", "It is mine: PC?evil"], ["/api/sync/new-devices", "Decide: New recovery code"]])("is not hidden by the other list, nor hides it: %s fails", async (failing, shown) => {
+  it.each([["/api/sync/slots", "It is mine: PC?evil, 0b5e55ed"], ["/api/sync/new-devices", "Decide: New recovery code"]])("is not hidden by the other list, nor hides it: %s fails", async (failing, shown) => {
     const mock = synced();
     mock.server.newDevices = [PC];
     mock.server.hold(mockHeldSlot("a", "recovery"));

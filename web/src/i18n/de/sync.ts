@@ -84,14 +84,14 @@ export const sync: Translation<typeof en> = {
   "sync.leave.anyway": "Sofort beenden",
 
   "sync.new.one": "Ein weiterer Computer synchronisiert diesen Tresor: {name}.",
-  "sync.new.oneRemoved": "Ein weiterer Computer hat diesen Tresor geändert und wurde danach aus der Synchronisation entfernt: {name}.",
+  "sync.new.oneRemoved": "Ein weiterer Computer hat diesen Tresor synchronisiert und wurde danach aus der Synchronisation entfernt: {name}.",
   "sync.new.several": "{number} weitere Computer synchronisieren diesen Tresor oder haben es getan.",
-  "sync.new.removed": "am {date} aus der Synchronisation entfernt; seine Änderungen kamen vorher an",
+  "sync.new.removed": "am {date} aus der Synchronisation entfernt; frühere Änderungen von ihm können in diesem Tresor sein",
   "sync.new.heading": "Neue Computer",
   "sync.new.lead": "Diese Computer haben Sie hier noch nicht bestätigt. Sind es Ihre? Den Namen gibt sich jeder Computer selbst. Einer Ihrer eigenen erscheint erneut, wenn eine Sicherungskopie wiederhergestellt oder die Synchronisation neu eingerichtet wurde.",
   "sync.new.sameName": "Ein anderer Computer in der Liste unten heisst gleich: Das kann derselbe von früher sein oder jemand, der den Namen kopiert hat.",
   "sync.new.mine": "Das ist meiner",
-  "sync.new.mineLabel": "Das ist meiner: {name}",
+  "sync.new.mineLabel": "Das ist meiner: {name}, {id}",
   "sync.new.notMine":
     "Nicht Ihrer? Dann kann jemand anderes diesen Tresor öffnen und Änderungen mitlesen. Beenden Sie die Synchronisation auf allen Computern, und wählen Sie dann unter «Sicherheit» «Ist etwas bekannt geworden?».",
 

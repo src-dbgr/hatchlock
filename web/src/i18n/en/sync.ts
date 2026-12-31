@@ -82,14 +82,14 @@ export const sync = {
 
   // Computers that the user has not seen yet
   "sync.new.one": "Another computer syncs this vault: {name}.",
-  "sync.new.oneRemoved": "Another computer changed this vault and was then removed from the sync: {name}.",
+  "sync.new.oneRemoved": "Another computer synced this vault and was then removed from the sync: {name}.",
   "sync.new.several": "{number} other computers sync this vault or did so.",
-  "sync.new.removed": "removed from the sync on {date}; its changes arrived before",
+  "sync.new.removed": "removed from the sync on {date}; changes it made before may be in this vault",
   "sync.new.heading": "New computers",
   "sync.new.lead": "You have not confirmed these computers here yet. Are they yours? A name is what the computer calls itself. One of your own shows up again after a backup was restored or the sync was set up anew.",
   "sync.new.sameName": "Another computer in the list below has the same name: this may be that one from before, or someone who copied the name.",
   "sync.new.mine": "It is mine",
-  "sync.new.mineLabel": "It is mine: {name}",
+  "sync.new.mineLabel": "It is mine: {name}, {id}",
   "sync.new.notMine":
     "Not yours? Then someone else can open this vault and read its changes. Stop syncing on all computers, then choose “Something leaked?” under Security.",
 

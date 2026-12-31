@@ -195,6 +195,12 @@ export function deviceName(label: string | null, id: string): string {
   return id === "" ? translate("sync.status.nameless") : translate("sync.status.unnamed", { id: printable(id, 8) });
 }
 
+/** Whether two names look the same. */
+function sameName(a: string | null, b: string | null): boolean {
+  const shown = (label: string | null) => printable(label ?? "", MAX_NAME).normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+  return shown(a) !== "" && shown(a) === shown(b);
+}
+
 type View = "main" | "leave" | "decide";
 
 /** Sets the folder sync up, says how it goes, ends it, and asks about unlock methods of other computers. */
@@ -477,14 +483,14 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
                     {device.removed !== null ? t("sync.new.removed", { date: formatDate(device.removed) }) : device.added !== null ? t("sync.status.added", { date: formatDate(device.added) }) : null}
                     {" · "}<span className="mono">{printable(device.id, 8)}</span>
                   </div>
-                  {device.label !== null && details.devices.some((d) => d.id !== device.id && d.label === device.label) ? <p className="small">{t("sync.new.sameName")}</p> : null}
+                  {device.label !== null && details.devices.some((d) => d.id !== device.id && sameName(d.label, device.label)) ? <p className="small">{t("sync.new.sameName")}</p> : null}
                 </div>
                 <button
                   type="button"
                   className="button button-sm"
                   onClick={() => void seen(device)}
                   aria-disabled={marking || undefined}
-                  aria-label={t("sync.new.mineLabel", { name: deviceName(device.label, device.id) })}
+                  aria-label={t("sync.new.mineLabel", { name: deviceName(device.label, device.id), id: printable(device.id, 8) })}
                 >
                   {t("sync.new.mine")}
                 </button>
