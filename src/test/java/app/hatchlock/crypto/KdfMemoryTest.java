@@ -85,4 +85,15 @@ class KdfMemoryTest {
         assertArrayEquals(expected, scrypt.get(60, TimeUnit.SECONDS));
         assertArrayEquals(argon2("waiting"), argon2.get(60, TimeUnit.SECONDS));
     }
+
+    /** Parameters from a file nobody vouches for: refused before a block is created, which would never be freed. */
+    @Test
+    void aRunThatTheHeapHasNoRoomForIsRefusedBeforeItBegins() {
+        KdfMemory pool = new KdfMemory();
+        Argon2idKdf kdf = new Argon2idKdf(pool);
+        KdfParameters most = new KdfParameters(2 * 1024 * 1024, 1, 1); // 2 GiB, all of the tests' heap
+        org.junit.jupiter.api.Assertions.assertThrows(app.hatchlock.message.RefusedException.class, () -> kdf.requireMemory(most));
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> kdf.requireMemory(KdfParameters.MINIMUM));
+        org.junit.jupiter.api.Assertions.assertEquals(0, pool.blocksCreated());
+    }
 }

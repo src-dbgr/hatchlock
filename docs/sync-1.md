@@ -689,7 +689,9 @@ Files are ordered: first the files whose name is `<device id>.hlsync` with a dev
 registry (when joining, with no registry: every such name), sorted by name as bytes; then all others,
 sorted by name as bytes. Going down this list, each file's master slot is a candidate unless an earlier
 candidate had the same `(epoch, slot id, params)`; at most **3** candidates are tried per typed
-passphrase, the first that opens ends the search.
+passphrase, the first that opens ends the search (when joining: the search in its epoch, FS 8.2). One run is tried
+on every distinct `wrapped` that files carry for this slot. When joining, a slot is no candidate if its key file is missing, or
+if it needs more memory than F7's default and the user did not pick its file.
 
 ## 15. Limits
 

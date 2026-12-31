@@ -33,6 +33,7 @@ public final class Argon2idKdf implements KeyDerivationFunction {
      * so no two runs of either function use the memory at the same time.
      */
     private final KdfMemory blockPool;
+    private static final double HEAP_LIMIT = 0.80;
 
     public Argon2idKdf() {
         this(KdfMemory.SHARED);
@@ -47,6 +48,16 @@ public final class Argon2idKdf implements KeyDerivationFunction {
         blockPool.lock();
         try {
             return derive(passphrase, salt, parameters);
+        } finally {
+            blockPool.unlock();
+        }
+    }
+
+    @Override
+    public void requireMemory(KdfParameters parameters) {
+        blockPool.lock();
+        try {
+            blockPool.requireRoomFor(parameters.memoryKiB(), HEAP_LIMIT, "Argon2id");
         } finally {
             blockPool.unlock();
         }

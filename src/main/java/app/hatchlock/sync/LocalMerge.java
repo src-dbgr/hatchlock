@@ -279,6 +279,48 @@ public final class LocalMerge {
         return state;
     }
 
+    /**
+     * The state record of a vault that another device published and that now becomes this device's: with a publisher block
+     * of its own that has published and seen nothing. What the other device had seen says nothing about what this one
+     * still has to take in: a slot change that waits for the user there is not in the vault.
+     *
+     * @param given  this device's id so far, whose block stays
+     * @param device its id from now on
+     * @return {@code state} itself if there is no sync state or the block is this device's
+     */
+    public static Obj seenNothing(Obj state, String given, String device) {
+        if (!SyncState.valid(state)) {
+            return state;
+        }
+        SyncState s = SyncState.of(state);
+        if (s.pub().dev().equals(given)) {
+            return state;
+        }
+        return withSyncState(state, s.with(s.chain(), s.since(), s.devices(), s.slots(), s.removedSlots(), s.lww(),
+                s.merge(), s.forgot(), new SyncState.Pub(device, s.chain().getLast(), 0, null, new TreeMap<>())));
+    }
+
+    /** The devices that a state record marks as removed; none if it has no valid {@code sync}. */
+    public static Set<String> removedDevices(Obj state) {
+        Set<String> removed = new java.util.HashSet<>();
+        if (SyncState.valid(state)) {
+            SyncState s = SyncState.of(state);
+            s.devices().keySet().stream().filter(id -> isRemoved(s, id)).forEach(removed::add);
+        }
+        return removed;
+    }
+
+    /** The epochs of a state record with a valid {@code sync}, the present one last. */
+    public static List<String> epochs(Obj state) {
+        return List.copyOf(SyncState.of(state).chain());
+    }
+
+    /** The name that the registry has for a device; null if it has none. */
+    public static String label(Obj state, String device) {
+        Obj record = deviceRecord(state, device);
+        return record == null || !record.has("label") ? null : Json.str(record.get("label"));
+    }
+
     private static void requireValid(Obj state) {
         if (!SyncState.valid(state)) {
             throw new SyncSetupException(Problem.DAMAGED_STATE, "The vault's sync state is damaged");

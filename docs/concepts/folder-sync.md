@@ -1231,6 +1231,9 @@ only. An exchange folder that may hold snapshots is refused ("join instead", 8.2
 devices already: a sync id alone does not say that the files are this vault's, since a manual merge draws another one on
 each computer (and takes no registry over from a copy with another sync id). The local configuration is written before the vault, under a new device id: after a crash in
 between, a first set-up is dropped at the next unlock, and a move to another folder is completed by the next cycle.
+If the vault holds the publisher block of another device id (a joined or copied vault, or one that left before), it is replaced
+first, in a commit of its own, by one of this device that has published and **seen nothing**: what the other device had seen may
+include slot changes that wait for the user there and are not in its snapshot.
 The dialog says what the folder will hold (a complete encrypted copy of the vault, as a backup
 would), that the sync service's version history will keep copies that open with the master
 passphrase of their time (UR 9.4), and that whoever can read the folder can guess the master
@@ -1239,17 +1242,36 @@ kept off the cloud, or passkeys only once they exist.
 
 ### 8.2 Joining from another device
 
-*Add this computer to a synced vault*: choose the exchange folder; the app lists the snapshots
-(by file name only: nothing is authenticated yet); the user types the master passphrase; the
-app tries the master slots of the envelopes' `unlock` blocks, one candidate per distinct
-`(epoch, slot id, params)`, in this order: canonical file names (`<id>.hlsync`) first, sorted by
-name, then the others; file times are not used (anyone with the folder sets them). It stops at
-the first slot that opens and tries at most **3** candidates per typed passphrase ("The passphrase
-opened none of the first three copies; try again or choose a copy"; the user can pick a file). It
-then derives `RK` and checks the tag over the whole file before SQLite sees the payload (3.2). It
-then authenticates and verifies every snapshot of the folder with that key (3.6), merges them, and
-writes the result as a new local vault (a name of the user's choice), without the envelope, with a
-new device id and a new high-water file (3.3). It then publishes.
+*Add this computer to a synced vault*: choose the exchange folder, type the master passphrase, name the new vault and this
+computer (`SwitchableVault.join`, `SyncJoin`). Nothing in the folder is authenticated yet, so:
+
+1. **Headers only.** The headers of at most 64 files are read, those named `<id>.hlsync` first. They give the master slots to try,
+   one candidate per distinct `(epoch, slot id, params)`, canonical file names first, sorted by name; file times are not used
+   (anyone with the folder sets them). At most **3** candidates are tried per typed passphrase, each with one Argon2id run, which is
+   tried on every distinct wrap that a file carries for that slot: a planted copy of a real slot id with a broken wrap hides
+   nothing. A slot that needs a key file that was not given is no candidate. Neither is one that asks for more memory than
+   the vaults of this app, since the JVM never gives memory back, unless the user picked its file. The user can always pick a file. If none opened and not all were tried or downloaded, the
+   answer says so, and not only that the passphrase is wrong.
+2. **The tag, then everything else.** Of the files with the opened slot the first whose tag is right is taken (at most 512 MiB are read
+   in all). SQLite sees the payload only then, and it must pass all of 3.6 and an unlock's checks, with the digest of every
+   attachment, on a private copy. The other files of its epoch are read as well: a computer that one of them marks as removed (7.4)
+   is passed over, or its later edits, which the others ignore, would come in under the new device's id. If no other opens, the
+   user is asked. The mark that a computer set on itself when it left (8.3) does not count.
+3. **A question where there is a choice.** If the folder holds files of another epoch as well, whether they open or not, files whose
+   epoch cannot be told (not downloaded yet, cut, damaged), or more files than were looked at, nothing is created. The user
+   sees each epoch that opened with its device, time and slots, and what the epochs are to each other by their chains, and the other files, and picks an
+   **epoch**, not a file name, which could stand for another file by then. This is on purpose stricter than 7.2: a chain is
+   what its writer claims, and the passphrase from before a re-key would otherwise join, and publish under, the
+   key that the re-key was made for. A planted header or a stale file costs one question.
+4. **The vault.** The payload becomes a new local vault, under a name that never replaces another, and is set up
+   through the same folder (8.1): a new device id, new local files, nothing seen yet. If a step fails, the vault is removed again;
+   a crash leaves at most a complete vault, which syncs from its next unlock on or can be set up through the folder (8.1).
+5. **The first cycle** follows at once, merges the other snapshots and publishes. The vault exists before that merge, as a complete copy of one
+   snapshot, so a file that arrives late or a folder that fails holds nobody up. The user is told from which
+   device's snapshot, of which time, it started.
+
+If the app is locked meanwhile, the join ends and leaves nothing. While the folder does not answer, its keys stay in memory
+until it does.
 
 **Slots when joining.** The new vault takes the **slot set of the snapshot whose master slot the
 typed passphrase opened**, as it is in that file (its `removedSlots` included). Every difference in
@@ -1259,10 +1281,7 @@ new vault without that. A snapshot whose author filled `removedSlots` to remove 
 everywhere (12.4, N2) therefore cannot lock a joining device out.
 
 A joining device has no history: if every file in the folder is old (rolled back, 6.1), it starts
-from the old state and catches up as soon as another device publishes. If the folder holds
-snapshots of more than one epoch that the typed passphrase opens, the device does not choose: it
-shows each epoch with its device, time and slots, and the user picks (as in 7.3). A file of an
-epoch whose chain the chosen one extends is ignored (7.2).
+from the old state and catches up as soon as another device publishes.
 
 ### 8.3 Leaving
 
@@ -1272,7 +1291,7 @@ delete the file, as for a removed device (7.4). Deleting it at once would delete
 The device then forgets its sync configuration: it is written anew, with a new device id and without a folder, and the high-water file
 and the sync index are deleted. The live vault stays as it is. Its registry stays too, so it can be set up again through the
 same folder and merges what happened meanwhile; a re-key is possible at once. Changes of unlock methods that still wait for
-a confirmation (5.8) are dropped, and the vault keeps its own. The data that went through the folder stays in the
+a confirmation (5.8) are dropped, and the vault keeps its own; after a new set-up they are offered again. The data that went through the folder stays in the
 service's history.
 
 * **A last cycle** takes in what is there and then publishes, under all rules for the own file (3.4): never over a clone's

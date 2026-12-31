@@ -428,6 +428,26 @@ final class VaultRepository {
     /** The tables of format 7 whose rows are (id TEXT, record BLOB), with the length of their ids and records. */
     private static final List<String> RECORD_TABLES = List.of("entries", "secrets", "tombstones", "attachments", "chunks");
 
+    /**
+     * Only the state record, after the schema and the bounds of the vault row were checked.
+     *
+     * @throws VaultCorruptedException if the schema or a bound is broken
+     */
+    byte[] loadStateRecord() {
+        try (Connection connection = connect()) {
+            requireVaultSchema(connection);
+            requireBound(connection, "SELECT COUNT(*) != 1 FROM vault", "the vault table must have one row");
+            requireBound(connection, VAULT_ROW_OUT_OF_BOUNDS, "a value of the vault table is out of bounds");
+            try (PreparedStatement select = connection.prepareStatement("SELECT state_record FROM vault");
+                 ResultSet row = select.executeQuery()) {
+                row.next();
+                return row.getBytes(1);
+            }
+        } catch (SQLException e) {
+            throw new VaultStorageException("Cannot read " + file, e);
+        }
+    }
+
     private Snapshot readSnapshot7(Connection connection, Function<byte[], Manifest.Counts> openManifest)
             throws SQLException {
         if (schemaVersion(connection) != SCHEMA_VERSION) {

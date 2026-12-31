@@ -21,6 +21,7 @@ import java.security.SecureRandom;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -194,6 +195,73 @@ public final class ExchangeFolder implements Closeable {
         return new Scan(List.copyOf(files), excess, more, List.copyOf(placeholders), unusable, first);
     }
 
+    /**
+     * The files for a device that knows no other yet (sync-1, 14.5): those with the name of a snapshot first, before the
+     * cut to {@link #MAX_FILES}, then the others. Also what cannot be read is listed, with the size 0: the caller must not
+     * take a folder for whole that is not.
+     *
+     * @return {@code excess} is only whether names were left out (0 or 1)
+     */
+    public Scan scanToJoin() throws IOException {
+        Comparator<String> order = Comparator.comparing((String name) -> !isCanonical(name))
+                .thenComparing(ExchangeFolder::compareAsBytes);
+        TreeSet<String> names = new TreeSet<>(order);
+        TreeSet<String> placeholders = new TreeSet<>(order);
+        int[] excess = {0};
+        boolean more = list(name -> {
+            if (name == null) {
+                return;
+            }
+            boolean placeholder = name.startsWith(".") && name.endsWith(PLACEHOLDER)
+                    && name.length() > 1 + PLACEHOLDER.length();
+            if (!placeholder && isTransient(name)) {
+                return;
+            }
+            TreeSet<String> to = placeholder ? placeholders : names;
+            to.add(placeholder ? name.substring(1, name.length() - PLACEHOLDER.length()) : name);
+            if (to.size() > MAX_FILES) {
+                to.pollLast();
+                excess[0] = 1;
+            }
+        });
+        List<Entry> files = new ArrayList<>();
+        int unusable = 0;
+        for (String name : names) {
+            Stat stat;
+            try {
+                stat = access.stat(name);
+            } catch (Failure | IllegalArgumentException e) {
+                unusable++;
+                files.add(new Entry(name, 0, 0, 0)); // reading it tells why
+                continue;
+            }
+            if (stat != null && stat.hidden()) {
+                continue;
+            }
+            if (stat == null || !stat.regular()) {
+                unusable++;
+                files.add(new Entry(name, 0, 0, 0));
+            } else if (!stat.local()) {
+                placeholders.add(name);
+            } else {
+                Stamp stamp = stat.stamp();
+                files.add(new Entry(name, stamp.size(), stamp.seconds(), stamp.nanos()));
+            }
+        }
+        // a placeholder of a file that is no snapshot is nobody's business
+        placeholders.removeIf(name -> !isLikeSnapshot(name));
+        return new Scan(List.copyOf(files), excess[0], more, List.copyOf(placeholders), unusable, null);
+    }
+
+    /** Whether a name is that of a snapshot or like a sync tool's copy of one. */
+    public static boolean isLikeSnapshot(String name) {
+        return name.toLowerCase(Locale.ROOT).contains(SUFFIX);
+    }
+
+    private static boolean isCanonical(String name) {
+        return name.endsWith(SUFFIX) && DEVICE.matcher(name.substring(0, name.length() - SUFFIX.length())).matches();
+    }
+
     private boolean exists(String name) throws IOException {
         try {
             return access.stat(name) != null;
@@ -335,6 +403,11 @@ public final class ExchangeFolder implements Closeable {
                 case EXISTS, OTHER -> Status.UNREADABLE;
             }, null);
         }
+    }
+
+    /** Only the header of a file, which nothing vouches for: {@code OTHER_EPOCH} with a header, or why there is none. */
+    public Pulled header(String name) throws IOException {
+        return read(name, "", null, null, header -> true);
     }
 
     private Pulled read(String name, long file, String epoch, byte[] snapshotKey, Path temporaryFolder,

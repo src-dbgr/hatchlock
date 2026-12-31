@@ -429,6 +429,30 @@ final class DeviceIdentity {
         }
     }
 
+    /**
+     * Removes what an earlier vault left under a name that no vault has now, or a join that failed. As in {@link #follow}
+     * there is no moment in which an old configuration looks valid. The caller holds the lock of the name.
+     *
+     * @throws VaultStorageException if something stays
+     */
+    static void forget(Path config) {
+        Path high = highFile(config);
+        try {
+            if (!Files.isDirectory(config.getParent())
+                    || Files.notExists(config) && Files.notExists(high) && Files.notExists(indexFile(config))) {
+                return;
+            }
+            write(high, AGREES_WITH_NOTHING, true);
+            Files.deleteIfExists(config);
+            Files.deleteIfExists(indexFile(config));
+            syncFolder(config.getParent());
+            Files.deleteIfExists(high);
+            syncFolder(config.getParent());
+        } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
+            throw new VaultStorageException("Cannot remove the old sync files " + config + ": " + e.getMessage(), e);
+        }
+    }
+
     private static Path highFile(Path config) {
         return beside(config, ".hw");
     }
