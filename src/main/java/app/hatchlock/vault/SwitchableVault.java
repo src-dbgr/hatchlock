@@ -4,6 +4,8 @@ import app.hatchlock.crypto.KdfParameters;
 import app.hatchlock.crypto.KeyDerivationFunction;
 import app.hatchlock.crypto.KeyFile;
 import app.hatchlock.crypto.Secret;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.RefusedException;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.sync.LocalMerge;
@@ -140,9 +142,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     /**
      * @param device      the name of the computer whose snapshot the vault started from; null if it has none
      * @param publishedAt when that was made: what is newer comes with the other files of the folder, if they are there
-     * @param locked      whether the app was locked meanwhile: the vault is there, and locked
      */
-    public record Joined(String device, String publishedAt, boolean locked) {
+    public record Joined(String device, String publishedAt) {
     }
 
     /**
@@ -150,11 +151,13 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
      * it. The vault starts as a copy of one snapshot; the first cycle, which follows by itself, takes in the others.
      * <p>
      * Slow, for the key derivation and since the folder may hang: this object's monitor is held only at the end, so a lock
-     * gets through. The caller must not hold it. Whatever fails, no vault stays, and the current one is as it was.
+     * gets through and ends the join, whose keys are wiped as soon as the folder answers. The caller must not hold it. Whatever
+     * fails, no vault stays, and the current one is as it was (but for a recovery code that was offered to create it).
      *
      * @param name     the name of the new vault, which may be that of the current one if it is not created yet
      * @param exchange the exchange folder itself, in which the snapshots lie
-     * @param file     a file to try first, or null; needed only if {@link SyncSetupException.Problem#NAME_A_FILE} says so
+     * @param file     the file whose unlock method is tried, or null. Needed if a {@link SyncSetupException} says
+     *                 {@code NAME_A_FILE} or {@code NOT_ALL_TRIED}, and with an epoch: {@link JoinChoiceException.Choice#file}
      * @param epoch    what the user chose after a {@link JoinChoiceException}, else null
      * @param label    the name of this computer
      * @throws JoinChoiceException      if the user has to choose; the call is then repeated with an epoch
@@ -164,16 +167,28 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
      * @throws SyncSetupException       if the folder, the label or the snapshots do not allow it
      * @throws VaultExistsException     if there is a vault with this name
      * @throws VaultInUseException      if another instance holds the name, or another join is running
+     * @throws RefusedException         {@link Code#VAULT_STATE} if the app was locked meanwhile
      */
     public Joined join(String name, Path exchange, String file, String epoch, String label, Secret master, KeyFile keyFile)
             throws WrongMasterException, WrongKeyFileException {
-        return join(name, exchange, file, epoch, label, master, keyFile, () -> {
+        return join(name, exchange, file, epoch, label, master, keyFile, new JoinSteps() {
         });
     }
 
-    /** {@link #join}, running {@code beforeSwitch} when the vault is ready (tests). */
+    /** What a test does between the steps of {@link #join}. */
+    interface JoinSteps {
+        default void beforeRead(String file) {
+        }
+
+        default void placed(Path vault) throws IOException {
+        }
+
+        default void beforeSwitch() {
+        }
+    }
+
     Joined join(String name, Path exchange, String file, String epoch, String label, Secret master, KeyFile keyFile,
-                Runnable beforeSwitch) throws WrongMasterException, WrongKeyFileException {
+                JoinSteps steps) throws WrongMasterException, WrongKeyFileException {
         VaultDirectory.requireNewName(name);
         LocalMerge.requireLabel(label);
         Path chosen = exchange.toAbsolutePath().normalize();
@@ -183,30 +198,33 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         String exchangeName = VaultDirectory.requireValidName(chosen.getFileName().toString());
         long before = locks.get();
         VaultLock lock = reserve(name);
+        Path config = lock.syncConfig();
         SqliteVault next = null;
         boolean placed = false;
-        boolean done = false;
-        Path config = lock.syncConfig();
+        boolean[] switched = {false};
         try {
             Path temporary = SqliteVault.pullFolder(config); // also makes the local folder that is checked next
             Path syncFolder = SyncFolderCheck.requireSyncFolder(chosen.getParent(), directory.path(), config.getParent());
             try (SqliteVault.Verified verified = SyncJoin.find(syncFolder.resolve(exchangeName), file, epoch, master,
-                    keyFile, kdf, temporary)) {
-                DeviceIdentity.forget(config);
+                    keyFile, kdf, temporary, SyncJoin.MAX_BYTES, steps::beforeRead)) {
+                requireNoLockSince(before);
                 directory.putInPlace(verified.payload(), name, () -> {
                 });
                 placed = true;
-                next = SqliteVault.adopt(directory.fileOf(name), kdf, random, lock, true); // it owns the lock, also if that fails
+                empty(config); // before the first cycle uses it
+                steps.placed(directory.fileOf(name));
+                DeviceIdentity.forget(config); // what an earlier vault of this name left
+                next = SqliteVault.adopt(directory.fileOf(name), kdf, random, lock, true); // closes the lock if that fails
                 next.openJoined(verified, syncFolder, exchangeName, label);
-                beforeSwitch.run();
-                Joined joined = switchToJoined(next, name, before, verified);
-                done = true;
-                return joined;
-            } finally {
-                empty(config);
+                steps.beforeSwitch();
+                switchToJoined(next, name, before, switched);
+                return new Joined(verified.label(), verified.publishedAt());
             }
+        } catch (IOException e) {
+            throw new VaultStorageException("Cannot read the new vault: " + e.getMessage(), e);
         } finally {
-            if (!done) {
+            if (!switched[0]) {
+                empty(config);
                 takeBack(name, lock, next, placed, config);
             }
             synchronized (this) {
@@ -215,6 +233,14 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
                     reserved = null;
                 }
             }
+        }
+    }
+
+    /** Whoever locked the app expects no open vault after it, so the join ends too. */
+    private void requireNoLockSince(long before) {
+        if (locks.get() != before) {
+            throw new RefusedException(Code.VAULT_STATE, "The app was locked meanwhile",
+                    java.util.Map.of("state", State.LOCKED.name()));
         }
     }
 
@@ -253,21 +279,19 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         }
     }
 
-    private synchronized Joined switchToJoined(SqliteVault next, String name, long before, SqliteVault.Verified from) {
+    /** @param switched set once the new vault is the current one: from then on nothing takes it back, whatever fails */
+    private synchronized void switchToJoined(SqliteVault next, String name, long before, boolean[] switched) {
         if (closed) {
             throw new VaultInUseException(); // the app ends
         }
-        boolean locked = locks.get() != before;
-        if (locked) {
-            next.lockVault();
-        }
+        requireNoLockSince(before); // one that is announced later waits for this monitor, and locks the new vault
         SqliteVault previous = current;
         SyncSchedule its = schedule;
         use(next);
         currentName = name;
+        switched[0] = true;
         close(previous, its);
         next.startSync();
-        return new Joined(from.label(), from.publishedAt(), locked);
     }
 
     private static void empty(Path config) {
@@ -282,6 +306,13 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     private void takeBack(String name, VaultLock lock, SqliteVault next, boolean placed, Path config) {
         if (next != null) {
             next.lockVault();
+        }
+        if (lock.isClosed()) { // by an instance that could not be made: nothing is deleted without it
+            try {
+                lock = VaultLock.acquire(directory.fileOf(name));
+            } catch (VaultStorageException | VaultInUseException e) {
+                return;
+            }
         }
         if (placed) {
             Path file = directory.fileOf(name);
@@ -307,8 +338,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
                 return;
             }
             try {
-                SqliteVault again = SqliteVault.adopt(directory.fileOf(name), kdf, random,
-                        lock.isClosed() ? VaultLock.acquire(directory.fileOf(name)) : lock, true);
+                SqliteVault again = SqliteVault.adopt(directory.fileOf(name), kdf, random, lock, true);
                 SyncSchedule its = schedule;
                 use(again);
                 endOf(its);

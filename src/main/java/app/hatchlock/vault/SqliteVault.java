@@ -6004,6 +6004,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             return header.epochHex();
         }
 
+        String device() {
+            return header.devHex();
+        }
+
         String syncId() {
             return LocalMerge.syncId(rows.state().json());
         }
@@ -6064,6 +6068,25 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     static byte[] snapshotKeyOf(Secret dataKey) {
         try (Secret key = recordKeyOf(dataKey)) {
             return SyncHashes.snapshotKey(key.bytes());
+        }
+    }
+
+    /**
+     * The devices that another computer's snapshot, whose tag is right, marks as removed. The mark that a device set on itself
+     * when it left does not count: its last snapshot is good.
+     *
+     * @return none if the file cannot be read that far: then it says nothing about others
+     */
+    static Set<String> removedBy(ExchangeFolder.Pulled pulled, Secret dataKey) {
+        try (Secret key = recordKeyOf(dataKey)) {
+            Arrived one = new Arrived(0, pulled);
+            openSnapshot(one);
+            byte[] json = openRecord(key, VaultState.AAD, one.file.loadStateRecord(), "The state of a snapshot");
+            Set<String> removed = LocalMerge.removedDevices(VaultState.parse(json).json());
+            removed.remove(pulled.header().devHex());
+            return removed;
+        } catch (LeftOut | VaultCorruptedException | IllegalArgumentException e) {
+            return Set.of();
         }
     }
 

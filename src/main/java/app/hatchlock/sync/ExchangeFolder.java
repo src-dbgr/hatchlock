@@ -197,7 +197,8 @@ public final class ExchangeFolder implements Closeable {
 
     /**
      * The files for a device that knows no other yet (sync-1, 14.5): those with the name of a snapshot first, before the
-     * cut to {@link #MAX_FILES}, then the others.
+     * cut to {@link #MAX_FILES}, then the others. Also what cannot be read is listed, with the size 0: the caller must not
+     * take a folder for whole that is not.
      *
      * @return {@code excess} is only whether names were left out (0 or 1)
      */
@@ -231,13 +232,15 @@ public final class ExchangeFolder implements Closeable {
                 stat = access.stat(name);
             } catch (Failure | IllegalArgumentException e) {
                 unusable++;
+                files.add(new Entry(name, 0, 0, 0)); // reading it tells why
                 continue;
             }
-            if (stat == null || stat.hidden()) {
+            if (stat != null && stat.hidden()) {
                 continue;
             }
-            if (!stat.regular()) {
+            if (stat == null || !stat.regular()) {
                 unusable++;
+                files.add(new Entry(name, 0, 0, 0));
             } else if (!stat.local()) {
                 placeholders.add(name);
             } else {
@@ -246,8 +249,13 @@ public final class ExchangeFolder implements Closeable {
             }
         }
         // a placeholder of a file that is no snapshot is nobody's business
-        placeholders.removeIf(name -> !name.toLowerCase(Locale.ROOT).contains(SUFFIX));
+        placeholders.removeIf(name -> !isLikeSnapshot(name));
         return new Scan(List.copyOf(files), excess[0], more, List.copyOf(placeholders), unusable, null);
+    }
+
+    /** Whether a name is that of a snapshot or like a sync tool's copy of one. */
+    public static boolean isLikeSnapshot(String name) {
+        return name.toLowerCase(Locale.ROOT).contains(SUFFIX);
     }
 
     private static boolean isCanonical(String name) {

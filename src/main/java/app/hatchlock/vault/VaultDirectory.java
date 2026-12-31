@@ -395,6 +395,11 @@ public final class VaultDirectory {
      * @throws VaultExistsException if a vault with this name appeared meanwhile; it is not touched
      */
     Path putInPlace(Path from, String name, Runnable beforeCommit) {
+        Path journal = fileOf(name).resolveSibling(name + SUFFIX + "-journal");
+        if (isHotJournal(journal)) { // SQLite would play it into the new vault
+            throw new VaultStorageException("An earlier vault of this name left an unfinished transaction (" + journal
+                    + "). Move that file away, or choose another name.");
+        }
         Path temporary = directory.resolve("." + name + "-restore-" + java.util.UUID.randomUUID() + ".tmp");
         try {
             new VaultRepository(from).backupTo(temporary);

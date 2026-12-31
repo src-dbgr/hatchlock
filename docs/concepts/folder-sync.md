@@ -1250,24 +1250,28 @@ computer (`SwitchableVault.join`, `SyncJoin`). Nothing in the folder is authenti
    (anyone with the folder sets them). At most **3** candidates are tried per typed passphrase, each with one Argon2id run, which is
    tried on every distinct wrap that a file carries for that slot: a planted copy of a real slot id with a broken wrap hides
    nothing. A slot that needs a key file that was not given is no candidate. Neither is one that asks for more memory than
-   the vaults of this app, since the JVM never gives memory back, unless the user picked its file. The user can always pick a file.
+   the vaults of this app, since the JVM never gives memory back, unless the user picked its file. The user can always pick a file. If none opened and not all were tried or downloaded, the
+   answer says so, and not only that the passphrase is wrong.
 2. **The tag, then everything else.** Of the files with the opened slot the first whose tag is right is taken (at most 512 MiB are read
    in all). SQLite sees the payload only then, and it must pass all of 3.6 and an unlock's checks, with the digest of every
-   attachment, on a private copy.
+   attachment, on a private copy. The other files of its epoch are read as well: a computer that one of them marks as removed (7.4)
+   is passed over, or its later edits, which the others ignore, would come in under the new device's id. If no other opens, the
+   user is asked. The mark that a computer set on itself when it left (8.3) does not count.
 3. **A question where there is a choice.** If the folder holds files of another epoch as well, whether they open or not, files whose
-   epoch cannot be told (not downloaded yet, damaged), or more files than were looked at, nothing is created. The user
+   epoch cannot be told (not downloaded yet, cut, damaged), or more files than were looked at, nothing is created. The user
    sees each epoch that opened with its device, time and slots, and what the epochs are to each other by their chains, and the other files, and picks an
    **epoch**, not a file name, which could stand for another file by then. This is on purpose stricter than 7.2: a chain is
    what its writer claims, and the passphrase from before a re-key would otherwise join, and publish under, the
    key that the re-key was made for. A planted header or a stale file costs one question.
 4. **The vault.** The payload becomes a new local vault, under a name that never replaces another, and is set up
    through the same folder (8.1): a new device id, new local files, nothing seen yet. If a step fails, the vault is removed again;
-   a crash leaves at most an ordinary vault that does not sync yet.
+   a crash leaves at most a complete vault, which syncs from its next unlock on or can be set up through the folder (8.1).
 5. **The first cycle** follows at once, merges the other snapshots and publishes. The vault exists before that merge, as a complete copy of one
    snapshot, so a file that arrives late or a folder that fails holds nobody up. The user is told from which
    device's snapshot, of which time, it started.
 
-If the app was locked meanwhile, the new vault is there, but locked.
+If the app is locked meanwhile, the join ends and leaves nothing. While the folder does not answer, its keys stay in memory
+until it does.
 
 **Slots when joining.** The new vault takes the **slot set of the snapshot whose master slot the
 typed passphrase opened**, as it is in that file (its `removedSlots` included). Every difference in

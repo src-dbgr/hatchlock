@@ -14,6 +14,7 @@ import app.hatchlock.sync.ExchangeFolder;
 import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.sync.SyncSetupException;
 import app.hatchlock.sync.SyncSetupException.Problem;
+import app.hatchlock.vault.SwitchableVault.JoinSteps;
 import app.hatchlock.vault.SwitchableVault.Joined;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -242,7 +243,6 @@ class SyncJoinTest {
             Joined result = join();
             assertEquals("mac", result.device());
             assertTrue(Duration.between(Instant.parse(result.publishedAt()), Instant.now()).toMinutes() < 5);
-            assertFalse(result.locked());
             assertEquals("family", app.currentName());
             assertEquals(VaultService.State.UNLOCKED, app.state());
             assertArrayEquals(scan, app.attachment(SyncedDevices.id(joined(), "a.example"), info.id()));
@@ -395,11 +395,12 @@ class SyncJoinTest {
                 plant("0000000" + i + ".hlsync", withSlot(content, s -> new Envelope.UnlockSlot(flipped(s.id(), id), s.kind(),
                         s.params(), s.wrapped())));
             }
-            assertThrows(WrongMasterException.class, SyncJoinTest.this::join);
+            refused(Problem.NOT_ALL_TRIED, SyncJoinTest.this::join);
             assertEquals(3, kdf.fast.calls());
-            nothingIsLeft();
-            join(real, null, master());
-            assertEquals(4, kdf.fast.calls());
+            String epoch = mac.liveStateForTest().epoch();
+            refused(Problem.NOT_ALL_TRIED, () -> join(null, epoch, master()));
+            join(real, epoch, master());
+            assertEquals(7, kdf.fast.calls());
         }
 
         @Test
@@ -468,9 +469,111 @@ class SyncJoinTest {
             refused(Problem.NO_SNAPSHOT, SyncJoinTest.this::join);
             plant("." + real + ".icloud", new byte[10]);
             refused(Problem.NOT_DOWNLOADED, SyncJoinTest.this::join);
+            leaveOnly();
+            plant(real, new byte[10]);
+            refused(Problem.DAMAGED_SNAPSHOT, SyncJoinTest.this::join);
             Path missing = devices.exchange().resolveSibling("missing");
             refused(Problem.EXCHANGE, () -> app.join("family", missing, null, null, "nas", master(), null));
             assertFalse(Files.exists(missing));
+        }
+
+        /** Between the header and the content another file got the name, here one with a new master passphrase. */
+        @Test
+        void aFileThatIsReplacedMeanwhile() throws Exception {
+            mac.setMaster(reEntry(), secret("another one"), null);
+            devices.publish(mac);
+            byte[] later = read(real);
+            plant(real, content);
+            JoinSteps steps = new JoinSteps() {
+                @Override
+                public void beforeRead(String file) {
+                    assertEquals(real, file);
+                    try {
+                        plant(real, later);
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            };
+            refused(Problem.NOT_ALL_TRIED, () -> app.join("family", devices.exchange(), null, null, "nas", master(), null, steps));
+        }
+
+        /** The new file is read again: what is in memory is what lies on the disk. */
+        @Test
+        void aCopyThatIsNotWhatWasVerified() throws Exception {
+            JoinSteps steps = new JoinSteps() {
+                @Override
+                public void placed(Path vault) {
+                    try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + vault);
+                         Statement statement = connection.createStatement()) {
+                        statement.executeUpdate("DELETE FROM entries WHERE id = (SELECT MIN(id) FROM entries)");
+                    } catch (java.sql.SQLException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            };
+            assertThrows(VaultCorruptedException.class,
+                    () -> app.join("family", devices.exchange(), null, null, "nas", master(), null, steps));
+            nothingIsLeft();
+        }
+
+        /** The others take nothing from a removed computer any more, so nothing of it may come in through a new one. */
+        @Test
+        void aRemovedComputerIsNotTheStart() throws Exception {
+            try (SqliteVault pc = devices.join("pc", "mac")) {
+                devices.cycle(pc);
+                devices.cycle(mac);
+                String pcs = device(pc);
+                mac.rewriteStateForTest(VaultState.parse(LocalMerge.withDevice(mac.stateForTest().json(), pcs,
+                        (JsonValue.Obj) JsonValue.parse("{\"removed\":\"2026-12-30T00:00:00Z\"}".getBytes(), 4)).canonical()));
+                devices.publish(mac);
+                edit(pc, "a.example", "by the removed one");
+                String file = devices.publish(pc);
+                for (String named : new String[] {null, real}) {
+                    join(named, null, master());
+                    assertEquals("[one]", notes(joined(), "a.example"));
+                    ok(cycle(joined()).run());
+                    assertEquals("[one]", notes(joined(), "a.example"));
+                    app.openNew("start");
+                    app.delete("family");
+                    leaveOnly(file, real);
+                }
+                JoinChoiceException e = assertThrows(JoinChoiceException.class, () -> join(file, null, master()));
+                assertTrue(e.choices().getFirst().removed());
+                assertEquals(file, e.choices().getFirst().file());
+            }
+        }
+
+        /** A computer that left marked itself in its last snapshot, which is good. */
+        @Test
+        void aComputerThatLeftIsAGoodStart() throws Exception {
+            SyncCycle macs = cycle(mac);
+            ok(macs.run());
+            ok(macs.leave(mac.syncToken()));
+            join();
+            ok(cycle(joined()).run());
+        }
+
+        @Test
+        void aNewerFormatBesideAGoodFile() throws Exception {
+            Envelope.Header h = Envelope.parse(content);
+            byte[] payload = Arrays.copyOfRange(content, content.length - (int) h.payloadLength(), content.length);
+            ByteBuffer.wrap(payload).putInt(60, VaultRepository.SCHEMA_VERSION + 1);
+            plant("00000000.hlsync", Envelope.encode(mac.snapshotKeyForTest(), h.dev(), h.seq(), h.ident(), h.unlock(), payload));
+            join();
+            app.openNew("start");
+            app.delete("family");
+            leaveOnly("00000000.hlsync");
+            assertThrows(VaultTooNewException.class, SyncJoinTest.this::join);
+        }
+
+        @Test
+        void aJournalOfAnEarlierVault() throws Exception {
+            Path journal = Files.write(Files.createDirectories(dir.resolve("nas")).resolve("family.db-journal"), new byte[] {1, 2});
+            assertThrows(VaultStorageException.class, SyncJoinTest.this::join);
+            assertArrayEquals(new byte[] {1, 2}, Files.readAllBytes(journal));
+            Files.delete(journal);
+            nothingIsLeft();
         }
 
         @Test
@@ -491,12 +594,16 @@ class SyncJoinTest {
                 plant("0000000" + i + ".hlsync", Envelope.encode(new byte[64], h.dev(), h.seq(), h.ident(), h.unlock(),
                         new byte[1 << 20]));
             }
-            Path temporary = Files.createDirectory(dir.resolve("pulled"));
-            assertTrue(assertThrows(JoinChoiceException.class, () -> SyncJoin.find(devices.exchange(), null, null,
-                    master(), null, kdf, temporary, 5 << 19)).tooMany(), "two of the four, then the real one, which is small");
-            assertEquals(Problem.NAME_A_FILE, assertThrows(SyncSetupException.class, () -> SyncJoin.find(devices.exchange(),
-                    null, null, master(), null, kdf, temporary, 1000)).problem());
-            SyncJoin.find(devices.exchange(), real, null, master(), null, kdf, temporary, 5 << 19).close(); // named: no question
+            assertTrue(assertThrows(JoinChoiceException.class, () -> find(null, null, 5 << 19)).tooMany(),
+                    "two of the four, then the real one, which is small");
+            assertEquals(Problem.NOT_ALL_TRIED, assertThrows(SyncSetupException.class, () -> find(null, null, 1000)).problem());
+            find(real, mac.liveStateForTest().epoch(), 5 << 19).close();
+        }
+
+        private SqliteVault.Verified find(String file, String epoch, long bytes) throws Exception {
+            return SyncJoin.find(devices.exchange(), file, epoch, master(), null, kdf,
+                    Files.createDirectories(dir.resolve("pulled")), bytes, name -> {
+                    });
         }
     }
 
@@ -561,12 +668,24 @@ class SyncJoinTest {
 
         @Test
         void aFileThatIsNotDownloadedYetIsAQuestionToo() throws Exception {
+            for (int length : new int[] {0, 7, 60}) { // or only partly there
+                plant("aaaaaaaa.hlsync", new byte[length]);
+                aQuestionFor("aaaaaaaa.hlsync");
+            }
+            Files.delete(devices.exchange().resolve("aaaaaaaa.hlsync"));
+            Files.createDirectory(devices.exchange().resolve("aaaaaaaa.hlsync"));
+            aQuestionFor("aaaaaaaa.hlsync");
+            Files.delete(devices.exchange().resolve("aaaaaaaa.hlsync"));
             plant(".aaaaaaaa.hlsync.icloud", new byte[10]);
+            aQuestionFor("aaaaaaaa.hlsync");
+            join(null, former, master());
+        }
+
+        private void aQuestionFor(String unread) throws Exception {
             JoinChoiceException e = assertThrows(JoinChoiceException.class, SyncJoinTest.this::join);
-            assertEquals(List.of("aaaaaaaa.hlsync"), e.unread());
+            assertEquals(List.of(unread), e.unread());
             assertEquals(List.of(), e.unopened());
             nothingIsLeft();
-            join(null, former, master());
         }
 
         @Test
@@ -691,10 +810,10 @@ class SyncJoinTest {
         void aLateFailureLeavesNothingAndTheCurrentVaultOpen() throws Exception {
             TestVaults.create(app, master());
             assertThrows(IllegalStateException.class, () -> app.join("family", devices.exchange(), null, null, "nas", master(),
-                    null, () -> {
+                    null, beforeSwitch(() -> {
                         assertTrue(Files.exists(file()));
                         throw new IllegalStateException("late");
-                    }));
+                    })));
             assertEquals(VaultService.State.UNLOCKED, app.state());
             assertEquals("start", app.currentName());
             assertEquals(List.of("start"), app.names());
@@ -716,23 +835,30 @@ class SyncJoinTest {
             assertEquals(List.of(), DeviceIdentity.recorded(joined().syncConfigForTest()).folder().retire());
         }
 
+        private static JoinSteps beforeSwitch(Runnable step) {
+            return new JoinSteps() {
+                @Override
+                public void beforeSwitch() {
+                    step.run();
+                }
+            };
+        }
+
+        /** Also one that finds nothing to lock, as after the computer slept. */
         @Test
-        void aLockMeanwhileLeavesItLocked() throws Exception {
+        void aLockMeanwhileEndsTheJoin() throws Exception {
             for (Runnable lock : List.<Runnable>of(() -> app.lockVault(), () -> app.announceLock())) {
-                assertTrue(app.join("family", devices.exchange(), null, null, "nas", master(), null, lock).locked());
-                assertEquals(VaultService.State.LOCKED, app.state());
-                app.unlockVault(master());
-                assertEquals(SqliteVault.SyncMode.ON, joined().syncMode());
-                ok(cycle(joined()).run());
-                app.openNew("start");
-                app.delete("family");
+                assertEquals(Code.VAULT_STATE, assertThrows(RefusedException.class, () -> app.join("family", devices.exchange(),
+                        null, null, "nas", master(), null, beforeSwitch(lock))).code());
+                nothingIsLeft();
+                assertEquals("start", app.currentName());
             }
         }
 
         @Test
         void theAppEndsMeanwhile() throws Exception {
             assertThrows(VaultInUseException.class, () -> app.join("family", devices.exchange(), null, null, "nas", master(),
-                    null, () -> app.close()));
+                    null, beforeSwitch(() -> app.close())));
             nothingIsLeft();
         }
 
@@ -748,18 +874,13 @@ class SyncJoinTest {
                     throw new AssertionError(e);
                 }
             };
-            var join = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
-                try {
-                    return SyncJoinTest.this.join();
-                } catch (Exception e) {
-                    throw new AssertionError(e);
-                }
-            });
+            var join = java.util.concurrent.CompletableFuture.supplyAsync(() ->
+                    assertThrows(RefusedException.class, SyncJoinTest.this::join));
             assertTrue(hangs.await(20, TimeUnit.SECONDS));
             app.lockVault();
             goOn.countDown();
-            assertTrue(join.get(20, TimeUnit.SECONDS).locked());
-            assertEquals(VaultService.State.LOCKED, app.state());
+            assertEquals(Code.VAULT_STATE, join.get(20, TimeUnit.SECONDS).code());
+            nothingIsLeft();
         }
 
         /** With the real schedule: nobody edits anything, and the changes of the third computer arrive. */

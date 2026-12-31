@@ -34,10 +34,15 @@ public final class SyncSetupException extends RuntimeException {
         /** The passphrase opens a snapshot, but its content is damaged or was changed. */
         DAMAGED_SNAPSHOT,
         /**
-         * Not every file was tried: there are too many, or one asks for more memory than vaults of this app need. The user
-         * has to name the file.
+         * No file was tried: they ask for more memory than vaults of this app need, or there are too many. The user has to name
+         * the file.
          */
-        NAME_A_FILE
+        NAME_A_FILE,
+        /**
+         * The passphrase opened none of the files that were tried, and others were not: there are more than are tried at
+         * once, or they are not downloaded yet. So the passphrase is wrong, or the user has to wait or to name the file.
+         */
+        NOT_ALL_TRIED
     }
 
     private final Problem problem;

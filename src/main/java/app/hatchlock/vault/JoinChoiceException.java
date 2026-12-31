@@ -6,8 +6,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The folder to join holds more than the snapshots of one key epoch, or files that could not be looked at, so the user
- * decides which epoch to join (concept folder-sync 8.2); nothing was created. It is never decided here: a re-key may be the
+ * The folder to join holds more than the snapshots of one key epoch, or files that could not be looked at, or only the
+ * snapshot of a removed computer opens, so the user decides which epoch to join (concept folder-sync 8.2); nothing was created. It is never decided here: a re-key may be the
  * answer to a leak, and what a file says of its own past is what its writer claims.
  */
 public final class JoinChoiceException extends RuntimeException {
@@ -25,10 +25,12 @@ public final class JoinChoiceException extends RuntimeException {
      * @param needsKeyFile whether its master passphrase needs a key file
      * @param recoveryCode its recovery code; null if there is none
      * @param slots        all its unlock methods
+     * @param removed      whether another file of this epoch says that this computer was removed from sync, and none of a
+     *                     computer that was not opens: its edits since then would come along
      * @param others       by epoch, what each other opened one is to this one: {@code FORMER} is one that this one replaced
      */
     public record Choice(String epoch, String file, String device, String publishedAt, boolean needsKeyFile,
-                         RecoveryCodeInfo recoveryCode, List<SlotInfo> slots, Map<String, Epochs.Verdict> others) {
+                         RecoveryCodeInfo recoveryCode, List<SlotInfo> slots, boolean removed, Map<String, Epochs.Verdict> others) {
     }
 
     /**
@@ -61,7 +63,7 @@ public final class JoinChoiceException extends RuntimeException {
         return unopened;
     }
 
-    /** Files whose epoch is not known: not downloaded yet, being written, or damaged. */
+    /** Files that could not be read: not downloaded yet, being written, or damaged. */
     public List<String> unread() {
         return unread;
     }

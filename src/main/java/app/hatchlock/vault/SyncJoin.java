@@ -19,10 +19,14 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Finds the snapshot from which a computer joins a synced vault (concept folder-sync 8.2), with nothing but the folder
@@ -54,6 +58,7 @@ final class SyncJoin {
     private final ExchangeFolder folder;
     private final Path temporary;
     private final long maxBytes;
+    private final Consumer<String> beforeRead;
     private final List<Seen> files = new ArrayList<>();
     private final List<String> unread = new ArrayList<>();
     private boolean notDownloaded;
@@ -62,12 +67,15 @@ final class SyncJoin {
 
     /** Why nothing opened, if nothing does. */
     private boolean ran;
-    private boolean unusual;
+    private boolean untried;
+    /** Publishers of opened files that another file marks as removed. */
+    private final Set<String> removed = new HashSet<>();
     private boolean keyFileMissing;
     private boolean keyFileWrong;
     private RuntimeException failure;
 
-    private SyncJoin(ExchangeFolder folder, Path temporary, long maxBytes) {
+    private SyncJoin(ExchangeFolder folder, Path temporary, long maxBytes, Consumer<String> beforeRead) {
+        this.beforeRead = beforeRead;
         this.folder = folder;
         this.temporary = temporary;
         this.maxBytes = maxBytes;
@@ -75,7 +83,8 @@ final class SyncJoin {
 
     static Verified find(Path exchange, String file, String epoch, Secret master, KeyFile keyFile,
                          KeyDerivationFunction kdf, Path temporary) throws WrongMasterException, WrongKeyFileException {
-        return find(exchange, file, epoch, master, keyFile, kdf, temporary, MAX_BYTES);
+        return find(exchange, file, epoch, master, keyFile, kdf, temporary, MAX_BYTES, name -> {
+        });
     }
 
     /**
@@ -92,7 +101,7 @@ final class SyncJoin {
      * @throws VaultStorageException  if a file on this computer cannot be written
      */
     static Verified find(Path exchange, String file, String epoch, Secret master, KeyFile keyFile,
-                         KeyDerivationFunction kdf, Path temporary, long maxBytes)
+                         KeyDerivationFunction kdf, Path temporary, long maxBytes, Consumer<String> beforeRead)
             throws WrongMasterException, WrongKeyFileException {
         ExchangeFolder open;
         try {
@@ -101,7 +110,7 @@ final class SyncJoin {
             throw unusable(exchange, e);
         }
         try (open) {
-            SyncJoin join = new SyncJoin(open, temporary, maxBytes);
+            SyncJoin join = new SyncJoin(open, temporary, maxBytes, beforeRead);
             try {
                 join.look(file);
             } catch (IOException | SecurityException e) {
@@ -148,9 +157,10 @@ final class SyncJoin {
                     notDownloaded = true;
                     unread.add(name);
                 }
-                case DAMAGED, UNREADABLE, TOO_LARGE -> unread.add(name);
-                default -> {
-                    // gone, or never a snapshot
+                default -> { // damaged, cut, a folder, or gone by now: it may be the one that matters
+                    if (pulled.status() == ExchangeFolder.Status.DAMAGED || ExchangeFolder.isLikeSnapshot(name)) {
+                        unread.add(name);
+                    }
                 }
             }
         }
@@ -174,7 +184,9 @@ final class SyncJoin {
                 throw nothingOpened();
             }
             List<JoinChoiceException.Unopened> others = unopened(opened);
-            if (!chosen && (epoch != null || opened.size() > 1 || !others.isEmpty() || !unread.isEmpty() || tooMany)) {
+            boolean fromRemoved = opened.values().stream().anyMatch(one -> removed.contains(one.device()));
+            if (!chosen && (epoch != null || opened.size() > 1 || !others.isEmpty() || !unread.isEmpty() || tooMany
+                    || fromRemoved)) {
                 throw new JoinChoiceException(choices(opened), others, unread, tooMany);
             }
             done = true;
@@ -192,7 +204,9 @@ final class SyncJoin {
         List<Seen> usable = tried.stream().filter(seen -> isUsable(seen, named, keyFile)).toList();
         List<UnlockCandidates.FileSlot> slots = usable.stream().map(seen -> new UnlockCandidates.FileSlot(seen.name(),
                 seen.epoch(), HEX.formatHex(seen.slot().id()), HEX.formatHex(seen.slot().params()))).toList();
-        for (UnlockCandidates.Candidate candidate : UnlockCandidates.choose(slots, null)) {
+        List<UnlockCandidates.Candidate> candidates = UnlockCandidates.choose(slots, null);
+        untried |= usable.stream().anyMatch(seen -> candidates.stream().noneMatch(seen::carries));
+        for (UnlockCandidates.Candidate candidate : candidates) {
             if (opened.containsKey(candidate.epoch())) {
                 continue;
             }
@@ -221,7 +235,7 @@ final class SyncJoin {
         }
         // anyone could make this computer spend memory that it never gets back
         if (seen.params().kdf().memoryKiB() > KdfParameters.DEFAULT.memoryKiB() && !seen.name().equals(named)) {
-            unusual = true;
+            untried = true;
             return false;
         }
         if (seen.params().hasKeyFile()) {
@@ -237,7 +251,11 @@ final class SyncJoin {
         return true;
     }
 
-    /** The first good file of those that carry a slot. Each distinct wrap is tried: a planted copy may have a broken one. */
+    /**
+     * The vault from a good file of those that carry a slot. Each distinct wrap is tried: a planted copy may have a broken one.
+     * The other files of the epoch are read as well: a computer that one of them marks as removed is passed over, since
+     * the others take nothing from it any more (concept folder-sync 7.4).
+     */
     private Verified open(List<Seen> carriers, Secret slotKey) throws IOException {
         List<byte[]> broken = new ArrayList<>();
         for (Seen seen : carriers) {
@@ -245,63 +263,81 @@ final class SyncJoin {
             if (broken.stream().anyMatch(one -> Arrays.equals(one, wrapped))) {
                 continue;
             }
-            Secret dataKey = SqliteVault.dataKeyOf(slotKey, seen.slot());
-            if (dataKey == null) {
-                broken.add(wrapped);
-                continue;
+            try (Secret dataKey = SqliteVault.dataKeyOf(slotKey, seen.slot())) {
+                if (dataKey != null) {
+                    return firstGood(seen, dataKey, carriers.stream()
+                            .filter(other -> Arrays.equals(other.slot().wrapped(), wrapped)).toList());
+                }
             }
-            Verified verified = read(seen, dataKey);
-            if (verified != null) {
+            broken.add(wrapped);
+        }
+        return null;
+    }
+
+    private Verified firstGood(Seen opened, Secret dataKey, List<Seen> carriers) throws IOException {
+        List<Seen> order = new ArrayList<>(carriers);
+        files.stream().filter(seen -> seen.epoch().equals(opened.epoch()) && !carriers.contains(seen)).forEach(order::add);
+        List<ExchangeFolder.Pulled> good = new ArrayList<>();
+        Set<String> marked = new HashSet<>();
+        byte[] key = SqliteVault.snapshotKeyOf(dataKey);
+        try {
+            for (Seen seen : order) {
+                ExchangeFolder.Pulled pulled = read(seen, key);
+                if (pulled == null) {
+                    continue;
+                }
+                marked.addAll(SqliteVault.removedBy(pulled, dataKey));
+                if (!carriers.contains(seen)) {
+                    Files.deleteIfExists(pulled.payload());
+                } else if (pulled.header().unlock().slots().stream().noneMatch(slot -> isSame(slot, opened.slot()))) {
+                    notDownloaded = true; // replaced: a newer one, with a master that this passphrase may not open
+                    Files.deleteIfExists(pulled.payload());
+                } else {
+                    good.add(pulled);
+                }
+            }
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
+        good.sort(Comparator.comparing(pulled -> marked.contains(pulled.header().devHex()))); // stable
+        for (ExchangeFolder.Pulled pulled : good) {
+            try {
+                Verified verified = SqliteVault.verifyToJoin(pulled, Secret.wrap(dataKey.bytes().clone()));
+                if (marked.contains(verified.device())) {
+                    removed.add(verified.device());
+                }
                 return verified;
+            } catch (VaultTooNewException e) { // the next one may be good
+                failure = e;
+            } catch (VaultStorageException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                failure = e;
             }
         }
         return null;
     }
 
-    /** @param dataKey this method's; the result has it */
-    private Verified read(Seen seen, Secret dataKey) throws IOException {
-        boolean passedOn = false;
-        byte[] key = null;
-        try {
-            if (bytesRead > 0 && bytesRead + seen.size() > maxBytes) {
-                tooMany = true;
-                return null;
-            }
-            key = SqliteVault.snapshotKeyOf(dataKey);
-            ExchangeFolder.Pulled pulled = folder.read(seen.name(), seen.epoch(), key, temporary, header -> false);
-            bytesRead += pulled.bytesRead();
-            if (pulled.status() != ExchangeFolder.Status.VERIFIED) {
-                if (pulled.status() == ExchangeFolder.Status.DAMAGED) {
-                    failure = failure != null ? failure : new SyncSetupException(Problem.DAMAGED_SNAPSHOT,
-                            "The snapshot " + seen.name() + " is damaged");
-                } else {
-                    notDownloaded = true; // replaced or evicted since its header was read
-                }
-                return null;
-            }
-            if (pulled.header().unlock().slots().stream().noneMatch(slot -> isSame(slot, seen.slot()))) {
-                notDownloaded = true; // replaced: a newer one, with a master that this passphrase may not open
-                Files.deleteIfExists(pulled.payload());
-                return null;
-            }
-            passedOn = true;
-            try {
-                return SqliteVault.verifyToJoin(pulled, dataKey);
-            } catch (VaultStorageException e) {
-                throw e;
-            } catch (RuntimeException e) { // the next one may be good
-                failure = e;
-                Files.deleteIfExists(pulled.payload());
-                return null;
-            }
-        } finally {
-            if (key != null) {
-                Arrays.fill(key, (byte) 0);
-            }
-            if (!passedOn) {
-                dataKey.close();
-            }
+    /** A file whose tag is right; null if it is not, or cannot be read now. */
+    private ExchangeFolder.Pulled read(Seen seen, byte[] key) throws IOException {
+        if (bytesRead > 0 && bytesRead + seen.size() > maxBytes) {
+            tooMany = true;
+            return null;
         }
+        beforeRead.accept(seen.name());
+        ExchangeFolder.Pulled pulled = folder.read(seen.name(), seen.epoch(), key, temporary, header -> false);
+        bytesRead += pulled.bytesRead();
+        if (pulled.status() == ExchangeFolder.Status.VERIFIED) {
+            return pulled;
+        }
+        if (pulled.status() == ExchangeFolder.Status.DAMAGED) {
+            failure = failure != null ? failure : new SyncSetupException(Problem.DAMAGED_SNAPSHOT,
+                    "The snapshot " + seen.name() + " is damaged");
+        } else { // replaced or evicted since its header was read
+            notDownloaded = true;
+            unread.add(seen.name());
+        }
+        return null;
     }
 
     private static boolean isSame(Envelope.UnlockSlot a, Envelope.UnlockSlot b) {
@@ -315,20 +351,30 @@ final class SyncJoin {
         if (failure != null) {
             return failure;
         }
-        if (notDownloaded && (ran || files.isEmpty())) { // the right one may be among those
-            return new SyncSetupException(Problem.NOT_DOWNLOADED, "Some files in the folder are not downloaded yet");
-        }
-        if (tooMany || unusual && !ran) {
-            return new SyncSetupException(Problem.NAME_A_FILE, "Not every file in the folder was tried: choose one");
-        }
         if (ran) {
+            if (untried || notDownloaded || tooMany) { // the right one may be among those
+                return new SyncSetupException(Problem.NOT_ALL_TRIED, "The passphrase opened none of the files that were tried."
+                        + " Others were not tried, or are not downloaded yet");
+            }
             throw new WrongMasterException();
+        }
+        if (untried) {
+            return new SyncSetupException(Problem.NAME_A_FILE, "No file in the folder was tried: choose one");
         }
         if (keyFileMissing) {
             return new KeyFileRequiredException();
         }
         if (keyFileWrong) {
             throw new WrongKeyFileException();
+        }
+        if (notDownloaded) {
+            return new SyncSetupException(Problem.NOT_DOWNLOADED, "The files in the folder are not downloaded yet");
+        }
+        if (tooMany) {
+            return new SyncSetupException(Problem.NAME_A_FILE, "The folder holds too many files: choose one");
+        }
+        if (!unread.isEmpty()) {
+            return new SyncSetupException(Problem.DAMAGED_SNAPSHOT, "No snapshot in the folder can be read");
         }
         return new SyncSetupException(Problem.NO_SNAPSHOT, "The folder holds no snapshot that a master passphrase opens");
     }
@@ -346,7 +392,7 @@ final class SyncJoin {
         return others;
     }
 
-    private static List<JoinChoiceException.Choice> choices(Map<String, Verified> opened) {
+    private List<JoinChoiceException.Choice> choices(Map<String, Verified> opened) {
         List<JoinChoiceException.Choice> choices = new ArrayList<>();
         for (Verified one : opened.values()) {
             Map<String, Epochs.Verdict> relations = new LinkedHashMap<>();
@@ -357,7 +403,7 @@ final class SyncJoin {
                 }
             }
             choices.add(new JoinChoiceException.Choice(one.epoch(), one.file(), one.label(), one.publishedAt(),
-                    one.needsKeyFile(), one.recoveryCode().orElse(null), one.slots(), Map.copyOf(relations)));
+                    one.needsKeyFile(), one.recoveryCode().orElse(null), one.slots(), removed.contains(one.device()), Map.copyOf(relations)));
         }
         return choices;
     }

@@ -300,6 +300,16 @@ public final class LocalMerge {
                 s.merge(), s.forgot(), new SyncState.Pub(device, s.chain().getLast(), 0, null, new TreeMap<>())));
     }
 
+    /** The devices that a state record marks as removed; none if it has no valid {@code sync}. */
+    public static Set<String> removedDevices(Obj state) {
+        Set<String> removed = new java.util.HashSet<>();
+        if (SyncState.valid(state)) {
+            SyncState s = SyncState.of(state);
+            s.devices().keySet().stream().filter(id -> isRemoved(s, id)).forEach(removed::add);
+        }
+        return removed;
+    }
+
     /** The epochs of a state record with a valid {@code sync}, the present one last. */
     public static List<String> epochs(Obj state) {
         return List.copyOf(SyncState.of(state).chain());
