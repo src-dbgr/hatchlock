@@ -93,10 +93,11 @@ export function Unlock({
       const failure = unlockFailure(err);
       if (failure !== "wrongKeyFile" && failure !== "keyFileRequired") field.value = "";
       if (failure === "wrongMaster") {
-        fail(forNew && keyFile === null ? t("sync.unlock.wrongOrNoKeyFile") : UNLOCK_FAILURE_MESSAGES.wrongMaster, "passphrase");
+        fail(waiting?.keyFile ? t("sync.unlock.wrongOrNoKeyFile") : UNLOCK_FAILURE_MESSAGES.wrongMaster, "passphrase");
       } else if (failure === "wrongKeyFile" || failure === "keyFileRequired") {
         if (fileInput.current) fileInput.current.value = "";
-        if (!forNew) setForcePicker(true); // else it is shown already, and may be left empty again
+        // a file chosen for the new passphrase says nothing about this vault's own: that field may be left empty again
+        if (!forNew || keyFile === null) setForcePicker(true);
         fail(UNLOCK_FAILURE_MESSAGES[failure], "keyFile");
       } else if (err instanceof ApiError && err.status === 409) {
         onNoVault();

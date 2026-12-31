@@ -162,7 +162,7 @@ export function JoinRunningDialog({ onClose }: { onClose: () => void }) {
  * meanwhile. A folder that never answers is left by locking the app, which ends the join.
  */
 export function JoinVaultDialog({ existing, unlocked, onClose }: { existing: readonly string[]; unlocked: boolean; onClose: () => void }) {
-  const { info, clipboard, notify, handleError, reload } = useApp();
+  const { info, clipboard, notify, handleError, reload, waitForJoin } = useApp();
   const { t } = useI18n();
   const id = useId();
   const [folder, setFolder] = useState("");
@@ -178,6 +178,16 @@ export function JoinVaultDialog({ existing, unlocked, onClose }: { existing: rea
   const master = useRef<HTMLInputElement>(null);
   const keyFile = useRef<HTMLInputElement>(null);
   const ended = useEnded();
+  /** The request is out and its outcome not known. The page may show the new vault, or the lock screen, before this dialog hears of it. */
+  const pending = useRef(false);
+  const orphaned = useRef(waitForJoin);
+  orphaned.current = waitForJoin;
+  useEffect(
+    () => () => {
+      if (pending.current) orphaned.current();
+    },
+    [],
+  );
   const cancelJoin = useCancelJoin(ended, onClose);
   const news = useJoinNews();
 
@@ -226,12 +236,21 @@ export function JoinVaultDialog({ existing, unlocked, onClose }: { existing: rea
       }
       bytes = read === "missing" ? null : read;
       if (unlocked) await clipboard.flush();
+      pending.current = true;
       const result = await joinOutcome(await start(choice, bytes, passphrase), () => ended.current, handleError);
       if (result === null) return;
+      pending.current = false;
       if (unanswered.current) {
         // maybe told of nothing or of an earlier join, since the request never arrived: then the form stays
         const now = await api.state().catch(() => null);
-        if (now !== null && now.state === info.state && now.vault.name === info.vault.name) {
+        if (now === null) {
+          clear();
+          notify(t("sync.join.unknown"), "info");
+          onClose();
+          await reload();
+          return;
+        }
+        if (now.state === info.state && now.vault.name === info.vault.name) {
           setBusy(false);
           return fail(null, t("sync.join.lost"));
         }
@@ -242,6 +261,7 @@ export function JoinVaultDialog({ existing, unlocked, onClose }: { existing: rea
       await reload();
     } catch (err) {
       if (ended.current) return;
+      pending.current = false;
       setBusy(false);
       const failure = unlockFailure(err);
       if (hasReason(err, "SYNC_JOIN_CHOICE")) {
@@ -273,6 +293,7 @@ export function JoinVaultDialog({ existing, unlocked, onClose }: { existing: rea
   };
 
   const cancel = () => {
+    pending.current = false;
     clear();
     void cancelJoin();
   };

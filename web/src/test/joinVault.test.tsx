@@ -79,6 +79,7 @@ describe("adding a synced vault to this computer", () => {
     const { dialog, submit } = await filled();
     await submit();
     await within(dialog).findByText(/This can take a while/);
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel and lock" }));
     escape(dialog);
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "Close dialog" }).disabled).toBe(true);
@@ -188,6 +189,26 @@ describe("adding a synced vault to this computer", () => {
     const asked = mock.callsTo("GET", "/api/sync/join").length;
     await act(() => vi.advanceTimersByTimeAsync(3 * JOIN_POLL_MS));
     expect(mock.callsTo("GET", "/api/sync/join")).toHaveLength(asked);
+  });
+
+  it("still says what became of it if the page shows the new vault first", async () => {
+    const mock = installMock();
+    mock.server.joinAnswers = ["RUNNING"];
+    const { submit, dialog } = await filled();
+    await submit();
+    await within(dialog).findByText(/This can take a while/);
+    // the join ends, and the tab hears of it by its look at the state when it gets the focus
+    const made = mock.server.dir.make();
+    made.seed(SAMPLE_MASTER, true);
+    mock.server.dir.add("family", made);
+    mock.server.dir.currentName = "family";
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await screen.findByRole("button", { name: /^Vault: family/, hidden: true });
+    mock.overrides.push((method, url) => (method === "GET" && url === "/api/sync/join"
+      ? new Response(JSON.stringify({ result: "JOINED", device: "iMac", publishedAt: null, removed: true }), { status: 200 }) : null));
+    await act(() => vi.advanceTimersByTimeAsync(JOIN_POLL_MS + 100));
+    await waitFor(() => expect(toasts().join()).toMatch(/iMac was removed from the sync/));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("shows nothing of the former vault afterwards, even if the new list cannot be read", async () => {

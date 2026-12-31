@@ -354,7 +354,7 @@ export function App() {
     () =>
       info === null
         ? null
-        : { info, clipboard, notify, handleError, lock, quit, refreshInfo, reload: () => refresh() },
+        : { info, clipboard, notify, handleError, lock, quit, refreshInfo, waitForJoin: () => setJoins(true), reload: () => refresh() },
     [info, clipboard, notify, handleError, lock, quit, refreshInfo, refresh],
   );
 

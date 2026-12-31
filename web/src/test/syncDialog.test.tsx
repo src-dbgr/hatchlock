@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HELD_RETRIES_MS } from "../components/SyncDialog";
 import { setLanguage } from "../i18n";
 import { parseSecretFrame } from "../lib/secretFrame";
 import { mockHeldSlot } from "../../mock/server.ts";
@@ -251,6 +252,25 @@ describe("unlock methods of other computers", () => {
     expect(within(dialog).queryByText(/could not be read/)).toBeNull();
   });
 
+  it("stops asking by itself after a while, so that the app can still lock", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const mock = synced();
+      mock.overrides.push((_, url) => (url === "/api/sync/slots" ? new Response('{"error":"x","reason":"VAULT_STORAGE"}', { status: 500 }) : null));
+      renderApp();
+      await waitForVault();
+      expect(await screen.findByText(/could not be read just now/)).toBeTruthy();
+      for (const [i, wait] of HELD_RETRIES_MS.entries()) {
+        await act(() => vi.advanceTimersByTimeAsync(wait + 100));
+        await waitFor(() => expect(mock.callsTo("GET", "/api/sync/slots")).toHaveLength(i + 2));
+      }
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      expect(mock.callsTo("GET", "/api/sync/slots")).toHaveLength(1 + HELD_RETRIES_MS.length);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks for the list again after a decision that failed", async () => {
     const mock = synced();
     mock.server.hold(mockHeldSlot("a", "recovery"));
@@ -314,7 +334,7 @@ describe("a new master passphrase at the unlock", () => {
     expect(screen.queryByText(/This vault is protected with a key file/)).toBeNull();
     await user.type(screen.getByLabelText("Master passphrase"), NEW);
     await user.click(screen.getByRole("button", { name: "Unlock" }));
-    await waitFor(() => expect(formError()).toMatch(/choose its key file too/));
+    await waitFor(() => expect(formError()).toMatch(/choose the key file that belongs to it/));
     await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(screen.getByRole("button", { name: "Unlock" }));
     await waitForVault();
@@ -331,9 +351,35 @@ describe("a new master passphrase at the unlock", () => {
     await user.click(screen.getByRole("button", { name: "Unlock" }));
     await waitFor(() => expect(formError()).not.toBeNull());
     expect(screen.getByLabelText("Key file of the new master passphrase"), "it may be left empty again").toBeTruthy();
-    if (screen.getByLabelText<HTMLInputElement>("Master passphrase").value === "") await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    expect(screen.getByLabelText<HTMLInputElement>("Master passphrase").value, "only the key file was wrong").toBe(SAMPLE_MASTER);
     await user.click(screen.getByRole("button", { name: "Unlock" }));
     await waitForVault();
+  });
+
+  it("asks for this vault's own key file if the one given at the start was wrong", async () => {
+    const mock = installMock({ keyFile: "preloaded" });
+    mock.server.waitingMaster = { keyFile: true };
+    let first = true;
+    mock.overrides.push((_, url) => {
+      if (url !== "/api/unlock" || !first) return null;
+      first = false;
+      return new Response('{"error":"Wrong key file","reason":"WRONG_KEY_FILE"}', { status: 401 });
+    });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByLabelText("Key file of the new master passphrase");
+    await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    await user.upload(await screen.findByLabelText("Key file"), new File([DEV_KEY_FILE], "vault.key"));
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    await waitForVault();
+  });
+
+  it("says so also when nothing else is in the list", async () => {
+    synced().server.masterAtUnlock = "WAITS";
+    renderApp();
+    await waitForVault();
+    expect(await screen.findByText(/still asks for the former one/)).toBeTruthy();
   });
 
   it("says that the former one is still asked for while the change waits", async () => {

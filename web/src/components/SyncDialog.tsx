@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
+import { api, ApiError, hasReason, isFatal, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import type { HeldSlot, SyncDetails, SyncInfo } from "../api/types";
 import { useApp } from "../context";
 import { formatDateTime, t as translate, useI18n, type MessageKey } from "../i18n";
@@ -64,8 +64,11 @@ export function SyncStateIcon({ sync }: { sync: SyncInfo | null | undefined }) {
 
 const NONE: readonly HeldSlot[] = [];
 
-/** How soon a list that could not be read is asked for again. */
-export const HELD_RETRY_MS = 15_000;
+/**
+ * How soon a list that could not be read is asked for again by itself; then only when it may be another one, or the user
+ * asks: each request counts as activity for the auto-lock and may cost the app memory.
+ */
+export const HELD_RETRIES_MS: readonly number[] = [15_000, 60_000];
 
 export interface HeldSlots {
   list: readonly HeldSlot[];
@@ -76,14 +79,15 @@ export interface HeldSlots {
 
 /**
  * The unlock methods of other computers that wait for the user. Asked for once the vault syncs, again whenever the state
- * says that they may be others (docs/API.md, `slotNews`), and until there is an answer.
+ * says that they may be others (docs/API.md, `slotNews`), and twice more if there is no answer.
  */
 export function useHeldSlots(): HeldSlots {
   const { info, handleError } = useApp();
   const [list, setList] = useState(NONE);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const told = useRef(false);
+  /** Failures in a row. */
+  const failures = useRef(0);
   const syncs = info.sync != null;
   const reload = useCallback(() => setAttempt((n) => n + 1), []);
   useEffect(() => {
@@ -99,14 +103,15 @@ export function useHeldSlots(): HeldSlots {
         if (!current) return;
         setList(found);
         setFailed(false);
-        told.current = false;
+        failures.current = 0;
       },
       (err: unknown) => {
         if (!current || hasReason(err, "SYNC_OFF")) return;
         setFailed(true);
-        if (!told.current) handleError(err);
-        told.current = true;
-        timer = window.setTimeout(reload, HELD_RETRY_MS);
+        // the toast once; a locked vault or an app that is gone always
+        if (failures.current === 0 || isFatal(err) || (err instanceof ApiError && err.kind === "locked")) handleError(err);
+        const wait = HELD_RETRIES_MS[failures.current++];
+        if (wait !== undefined) timer = window.setTimeout(reload, wait);
       },
     );
     return () => {
@@ -118,14 +123,16 @@ export function useHeldSlots(): HeldSlots {
 }
 
 /** Above the list: something waits, or the vault was unlocked with a passphrase that is not its own yet. */
-export function HeldSlotsBanner({ count, waits, onReview }: { count: number; waits: boolean; onReview: () => void }) {
+export function HeldSlotsBanner({ held: { list, failed }, waits, onReview }: { held: HeldSlots; waits: boolean; onReview: () => void }) {
   const { t } = useI18n();
-  if (count === 0 && !waits) return null;
+  const count = list.length;
+  if (count === 0 && !waits && !failed) return null;
   return (
     <section className="warning rotation-banner" aria-label={t("sync.held.heading")}>
       <AlertIcon />
       <p>
         {count > 0 ? t("sync.held.banner", { count }) : null}
+        {failed ? <> {t("sync.held.failed")}</> : null}
         {waits ? <> {t("sync.unlock.waits")}</> : null}
       </p>
       <button type="button" className="button button-sm" onClick={onReview}>
@@ -229,7 +236,7 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
   return (
     <Dialog title={title} onClose={onClose} busy={busy} dirty={dirty} viewKey={`${view}${details === null ? "" : syncs ? "-on" : "-off"}`}>
       {view === "leave" ? (
-        <LeaveView held={held.list.length} onBack={back} onBusyChange={setBusy} onLeft={async () => {
+        <LeaveView held={held.list.length} unread={held.failed} onBack={back} onBusyChange={setBusy} onLeft={async () => {
           back();
           await changed(t("sync.leave.done"));
         }} />
@@ -489,8 +496,9 @@ function Status({ sync, details, held: { list: held, failed, reload }, onLeave, 
   );
 }
 
-function LeaveView({ held, onBack, onBusyChange, onLeft }: {
+function LeaveView({ held, unread, onBack, onBusyChange, onLeft }: {
   held: number;
+  unread: boolean;
   onBack: () => void;
   onBusyChange: (busy: boolean) => void;
   onLeft: () => Promise<void>;
@@ -530,6 +538,11 @@ function LeaveView({ held, onBack, onBusyChange, onLeft }: {
       {held > 0 ? (
         <p className="warning small">
           <AlertIcon /> <span>{t("sync.leave.held", { count: held })}</span>
+        </p>
+      ) : null}
+      {unread ? (
+        <p className="warning small">
+          <AlertIcon /> <span>{t("sync.leave.unread")}</span>
         </p>
       ) : null}
       {failed ? (
