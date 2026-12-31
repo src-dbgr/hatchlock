@@ -113,7 +113,8 @@ class BridgeFormsTest {
         assertEquals(List.of("ref", "title", "brand", "last4", "reprompt"), names(card));
         JsonNode identity = answer.get("identities").get(0);
         assertEquals(List.of("ref", "title", "reprompt"), names(identity), "a title, never a name or an address");
-        String text = answer.toString();
+        // a ref is random, so by chance it holds any three letters; that it names nothing is for its own test
+        String text = answer.toString().replace(card.get("ref").asText(), "").replace(identity.get("ref").asText(), "");
         for (String secret : List.of("4111111111111111", CARD_NUMBER, "123", "9876", "Ann", "Hauptstrasse", "ann@",
                 "X1234567", "2029")) {
             assertFalse(text.contains(secret), secret);
