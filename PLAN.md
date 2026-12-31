@@ -1,3 +1,5 @@
+Approved: 2026-12-31 (reviewer)
+
 # Plan: endpoints to set up, look at, run and stop the folder sync
 
 ## Task
