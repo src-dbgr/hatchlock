@@ -5132,6 +5132,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * <p>
      * The local configuration is written before the vault. If the vault then cannot be saved, a first set-up is dropped
      * at the next unlock and can be repeated at once; a move to another folder is completed by {@link #registerDevice}.
+     * <p>
+     * Waits for the folder under this vault's monitor: only for a vault that nobody else can lock yet (a join). The app
+     * uses {@link SwitchableVault#setUpSync}.
      *
      * @param syncFolder an existing folder that a sync service or a network share takes to the other computers
      * @param exchange   the name of this vault's folder in it, made if it is missing; a valid vault name
@@ -5140,26 +5143,72 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @throws VaultStorageException if it cannot be saved
      */
     synchronized void setUpSync(Path syncFolder, String exchange, String label) {
+        SetUp setUp = beginSetUp(exchange, label);
+        setUpSync(setUp, setUp.checkFolder(syncFolder));
+    }
+
+    /**
+     * What a set-up needs to know to look at the folder without the vault.
+     *
+     * @param token            {@link #syncToken}: the set-up is for this unlock only
+     * @param vault            the file, for its place
+     * @param local            the folder of this computer's sync files
+     * @param mayHoldSnapshots whether snapshots in the exchange folder can be those of this vault's own devices
+     */
+    record SetUp(long token, String exchange, String label, Path vault, Path local, boolean mayHoldSnapshots) {
+
+        /** The real path of the sync folder, with the exchange folder in it. The folder may hang, so no monitor is held. */
+        Path checkFolder(Path syncFolder) {
+            Path folder = SyncFolderCheck.requireSyncFolder(syncFolder, vault, local);
+            SyncFolderCheck.requireExchange(folder, exchange, vault, local, mayHoldSnapshots);
+            return folder;
+        }
+    }
+
+    /** Refuses a set-up for every reason that needs no look at the folder; changes nothing. */
+    synchronized SetUp beginSetUp(String exchange, String label) {
         requireUnlocked();
         requireWritable();
+        requireLocalFiles();
+        LocalMerge.requireLabel(label);
+        VaultDirectory.requireValidName(exchange);
+        LiveState now = liveState();
+        withSetUp(now, identity.newId(heldVersions(entries.values(), tombstoneRecords), now, random), label);
+        // a manual merge gives a vault a sync id as well, another one on each computer, but no registry of another id
+        return new SetUp(syncToken, exchange, label, repository.file(), fileLock.syncConfig().getParent(),
+                !now.devices().isEmpty());
+    }
+
+    private void requireLocalFiles() {
         if (device() == null || identity == null) {
             throw new VaultStorageException("Cannot write the local sync configuration");
         }
-        LocalMerge.requireLabel(label);
-        VaultDirectory.requireValidName(exchange);
+    }
+
+    /** The state with this computer in the registry under a new id. */
+    private JsonValue.Obj withSetUp(LiveState before, String device, String label) {
+        // marked at once only if the vault holds all that was published under it; otherwise registerDevice does it later
+        Set<String> merged = before.devices().contains(deviceId) && identity.record().holdsLastPublish(before)
+                ? Set.of(deviceId) : Set.of();
+        return LocalMerge.registered(LocalMerge.setUp(state.json(), before.epoch(),
+                slots.stream().map(Slot::idHex).toList(), java.util.HexFormat.of().formatHex(randomBytes(32)), device),
+                device, label, merged, Instant.now().toString());
+    }
+
+    /**
+     * Writes the set-up, with the vault as it is by now; does not touch the folder.
+     *
+     * @param folder what {@link SetUp#checkFolder} found
+     * @throws RefusedException if the vault was locked or set up anew since {@link #beginSetUp}
+     */
+    synchronized void setUpSync(SetUp setUp, Path folder) {
+        requireSyncToken(setUp.token());
+        requireWritable();
+        requireLocalFiles(); // they may have failed since
         LiveState before = liveState();
         String given = deviceId;
         String device = identity.newId(heldVersions(entries.values(), tombstoneRecords), before, random);
-        // marked at once only if the vault holds all that was published under it; otherwise registerDevice does it later
-        Set<String> merged = before.devices().contains(given) && identity.record().holdsLastPublish(before)
-                ? Set.of(given) : Set.of();
-        JsonValue.Obj next = LocalMerge.registered(LocalMerge.setUp(state.json(), before.epoch(),
-                slots.stream().map(Slot::idHex).toList(), java.util.HexFormat.of().formatHex(randomBytes(32)), device),
-                device, label, merged, Instant.now().toString());
-        Path local = fileLock.syncConfig().getParent();
-        Path folder = SyncFolderCheck.requireSyncFolder(syncFolder, repository.file(), local);
-        // a manual merge gives a vault a sync id as well, another one on each computer, but no registry of another id
-        SyncFolderCheck.requireExchange(folder, exchange, repository.file(), local, !before.devices().isEmpty());
+        JsonValue.Obj next = withSetUp(before, device, setUp.label());
         unreported = null;
         syncToken = TOKENS.incrementAndGet();
         JsonValue.Obj own = LocalMerge.seenNothing(state.json(), given, device);
@@ -5170,7 +5219,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             next = LocalMerge.seenNothing(next, given, device);
         }
         betweenSetUp.run();
-        use(identity.syncThrough(device, folder.toString(), exchange, label,
+        use(identity.syncThrough(device, folder.toString(), setUp.exchange(), setUp.label(),
                 LiveState.of(next, before.epoch(), manifest.generation())));
         Change change = new Change();
         change.setState(VaultState.parse(next.canonical()));
