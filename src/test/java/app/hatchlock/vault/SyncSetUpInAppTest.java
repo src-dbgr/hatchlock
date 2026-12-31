@@ -161,6 +161,38 @@ class SyncSetUpInAppTest {
         assertThrows(IllegalStateException.class, app::syncDetails);
     }
 
+    /** The last place of the registry is this computer's: a second click is no failure. */
+    @Test
+    void theSameFolderAgainNeedsNoRoomInTheRegistry() throws Exception {
+        List<Path> folders = List.of(cloud, Files.createDirectory(dir.resolve("other")));
+        int done = 0;
+        SyncSetupException full = null;
+        while (full == null) {
+            assertTrue(done <= 32);
+            try {
+                app.setUpSync(folders.get(done % 2), "family", "Mac");
+                done++;
+            } catch (SyncSetupException e) {
+                full = e;
+            }
+        }
+        assertEquals(Problem.REGISTRY_FULL, full.problem());
+        app.setUpSync(folders.get((done - 1) % 2), "family", "Mac");
+        untilSynced();
+    }
+
+    @Test
+    void aFolderThatIsGoneIsLeftAsOftenAsTheUserLikes() throws Exception {
+        app.setUpSync(cloud, "family", "Mac");
+        untilSynced();
+        Files.move(cloud, dir.resolve("gone"));
+        for (int i = 0; i < SyncSchedule.ASKED_PER_HOUR; i++) {
+            assertEquals(SyncLeft.FAILED, app.leaveSync(true));
+        }
+        assertEquals(SyncLeft.LEFT, app.leaveSync(false));
+        assertEquals(SyncLeft.LEFT, app.leaveSync(true), "it does not sync any more");
+    }
+
     @Test
     void aLockDoesNotWaitAndEndsTheSetUp() throws Exception {
         assertEnded(meanwhile(app::lockVault));

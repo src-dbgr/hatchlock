@@ -1409,7 +1409,7 @@ final class ApiHandler implements HttpHandler {
                 problem = "path";
             }
         }
-        throw new InvalidInputException(Code.SYNC_FOLDER_INVALID, "Not the full path of a folder on this computer: " + text,
+        throw new InvalidInputException(Code.SYNC_FOLDER_INVALID, "Not the full path of a folder on this computer",
                 Map.of("problem", problem));
     }
 

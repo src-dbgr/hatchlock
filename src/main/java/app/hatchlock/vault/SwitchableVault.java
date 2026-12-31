@@ -183,8 +183,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
                 throw new RefusedException(Code.VAULT_STATE, "Another vault was opened meanwhile",
                         java.util.Map.of("state", State.LOCKED.name()));
             }
-            if (vault.syncsWellThrough(folder, exchange) && !schedule.isLeaving()
-                    && schedule.status().problem() != SyncCycle.Problem.SPLIT) {
+            if (vault.syncsWellThrough(folder, exchange) && schedule.isSetUpWell()) {
                 return; // sent twice: every set-up takes one of the 32 places in the registry for good
             }
             vault.setUpSync(setUp, folder);
@@ -236,7 +235,12 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     public SyncLeft leaveSync(boolean tellOthers) {
         SyncSchedule its = schedule;
         if (!tellOthers) {
-            its.leaveAnyway();
+            SyncSchedule.Present present;
+            synchronized (this) { // a set-up of another tab changes vault and schedule under it
+                its = schedule;
+                present = its.present();
+            }
+            its.leaveAnyway(present);
             return SyncLeft.LEFT;
         }
         return switch (its.leave(LEAVE_ANSWERS)) {
