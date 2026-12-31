@@ -2522,12 +2522,8 @@ final class ApiHandler implements HttpHandler {
     /** With an optional JSON body {@link RemoveFieldRequest}; without one the field is removed as it is. */
     private void removeField(HttpExchange exchange, UUID id, UUID fieldId) throws IOException {
         requireUnlocked();
-        byte[] body = Http.mayHaveBody(exchange) ? Http.readBody(exchange) : new byte[0];
-        FieldState was = null;
-        if (body.length > 0) {
-            Http.requireContentType(exchange, "application/json");
-            was = Http.parseJson(body, RemoveFieldRequest.class).was();
-        }
+        // a body that was announced and did not come is refused, not taken for a request without one
+        FieldState was = Http.mayHaveBody(exchange) ? Http.readJson(exchange, RemoveFieldRequest.class).was() : null;
         Http.sendJson(exchange, 200, EntryDetailsDto.of(was == null ? vault.removeField(id, fieldId)
                 : vault.removeField(id, fieldId, was::matches)));
     }

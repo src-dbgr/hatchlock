@@ -343,6 +343,13 @@ class FieldsApiTest {
         assertEquals("2222", value(hiddenPath));
         assertEquals(415, send("DELETE", hiddenPath, "text/plain", "x".getBytes(UTF_8)).statusCode());
         assertEquals(400, json("DELETE", hiddenPath, "{\"evil\":1}").statusCode());
+        for (String type : new String[]{"application/json", "text/plain"}) { // a body is announced, but nothing comes
+            HttpRequest empty = HttpRequest.newBuilder(URI.create(base + hiddenPath)).header("Authorization", "Bearer " + token)
+                    .header("Content-Type", type).method("DELETE", HttpRequest.BodyPublishers.ofInputStream(
+                            java.io.InputStream::nullInputStream)).build();
+            assertEquals(type.equals("text/plain") ? 415 : 400,
+                    client.send(empty, HttpResponse.BodyHandlers.ofString()).statusCode(), type);
+        }
         assertEquals(now.get("rev"), read(get("/api/entries/" + id)).get("rev"), "nothing was written");
 
         // the state it has: also with a body of unknown length
