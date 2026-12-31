@@ -667,6 +667,22 @@ public interface VaultService {
     }
 
     /**
+     * {@link #updateField(UUID, UUID, FieldDraft)}, unless the field is gone or is not what the edit began with.
+     *
+     * @param unchanged whether the edit undoes nothing: the field as it is now is the one the edit began with, or
+     *                  already as it is to be
+     * @throws app.hatchlock.message.RefusedException {@code ENTRY_CHANGED}; nothing was written
+     */
+    default EntryDetails updateField(UUID id, UUID fieldId, FieldDraft field,
+                                     java.util.function.Predicate<EntryField> unchanged) {
+        EntryDetails now = details(id);
+        if (now.fields().stream().noneMatch(current -> current.id().equals(fieldId) && unchanged.test(current))) {
+            throw entryChanged(now.title());
+        }
+        return updateField(id, fieldId, field);
+    }
+
+    /**
      * Removes a field and deletes its secret records in the same transaction; also a field of a later kind
      * (section 12, rule 4), with every secret it names.
      */

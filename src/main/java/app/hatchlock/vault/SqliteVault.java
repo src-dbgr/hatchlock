@@ -2999,6 +2999,20 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     @Override
+    public synchronized EntryDetails updateField(UUID id, UUID fieldId, FieldDraft field,
+                                                 java.util.function.Predicate<EntryField> unchanged) {
+        requireFieldsEditable(id);
+        return VaultService.super.updateField(id, fieldId, field, unchanged);
+    }
+
+    /** What every change of a field needs, before the field is compared with the one the change began with. */
+    private void requireFieldsEditable(UUID id) {
+        requireUnlocked();
+        requireWritable();
+        fieldEditable(id);
+    }
+
+    @Override
     public synchronized EntryDetails removeField(UUID id, UUID fieldId) {
         requireUnlocked();
         requireWritable();

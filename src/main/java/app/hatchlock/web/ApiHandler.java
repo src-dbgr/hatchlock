@@ -357,13 +357,21 @@ final class ApiHandler implements HttpHandler {
      * username, main website, notes, dates): websites, fields (text and date values and the card hint, never a
      * hidden or TOTP value or a secret id), tags and flags.
      */
-    record ListDetailsDto(String kind, List<String> urls, List<FieldDto> fields, List<String> tags, boolean favorite,
+    record ListDetailsDto(String kind, List<String> urls, List<ListFieldDto> fields, List<String> tags, boolean favorite,
                           String expires, boolean reprompt, boolean hasPassword, boolean readOnly, String trashed,
                           long rev, ConflictDto conflict) {
         static ListDetailsDto of(EntryDetails d) {
-            return new ListDetailsDto(d.kind(), d.urls(), d.fields().stream().map(FieldDto::of).toList(), d.tags(),
+            return new ListDetailsDto(d.kind(), d.urls(), d.fields().stream().map(ListFieldDto::of).toList(), d.tags(),
                     d.favorite(), d.expires(), d.reprompt(), d.hasPassword(), d.readOnly(),
                     d.trashed() == null ? null : d.trashed().toString(), d.rev(), ConflictDto.of(d.conflict()));
+        }
+    }
+
+    /** A field in the list: {@link FieldDto} without the id of its secret record. */
+    record ListFieldDto(String id, String kind, String label, String role, String value, String hint, boolean known) {
+        static ListFieldDto of(EntryField field) {
+            return new ListFieldDto(field.id().toString(), field.kind(), field.label(), field.role(), field.value(),
+                    field.hint(), field.known());
         }
     }
 
@@ -411,11 +419,15 @@ final class ApiHandler implements HttpHandler {
 
     // ---- kinds and fields of format 7 (docs/API.md, "Entry kinds and fields") ----
 
-    /** A field without a hidden or TOTP value; {@code hint} only for hidden fields. */
-    record FieldDto(String id, String kind, String label, String role, String value, String hint, boolean known) {
+    /**
+     * A field without a hidden or TOTP value; {@code hint} only for hidden fields. {@code secretId} is another one after
+     * every change of the hidden value: an edit sends it back as part of the field it began with ({@link FieldState}).
+     */
+    record FieldDto(String id, String kind, String label, String role, String value, String hint, String secretId,
+                    boolean known) {
         static FieldDto of(EntryField field) {
             return new FieldDto(field.id().toString(), field.kind(), field.label(), field.role(), field.value(),
-                    field.hint(), field.known());
+                    field.hint(), field.secretId() == null ? null : field.secretId().toString(), field.known());
         }
     }
 
@@ -474,6 +486,38 @@ final class ApiHandler implements HttpHandler {
 
     /** A field in a request: {@code value} for text and date only; hidden and TOTP values travel in the frame. */
     record FieldRequest(String kind, String label, String role, String value) {
+    }
+
+    /** A field as {@link FieldDto} answered it when a change of it began; {@code secretId} stands for a hidden value. */
+    record FieldState(String kind, String label, String role, String value, String secretId) {
+        boolean matches(EntryField now) {
+            return matchesVisible(now) && java.util.Objects.equals(secretId, now.secretId() == null ? null
+                    : now.secretId().toString());
+        }
+
+        /** All but the hidden or TOTP value. */
+        boolean matchesVisible(EntryField now) {
+            return now.kind().equals(kind) && now.label().equals(label) && now.role().equals(role)
+                    && java.util.Objects.equals(now.value(), value);
+        }
+    }
+
+    /** A change of a field, and (optional) the field it began with: if it is another one by now, it is refused. */
+    record EditFieldRequest(String kind, String label, String role, String value, FieldState was) {
+        FieldRequest field() {
+            return new FieldRequest(kind, label, role, value);
+        }
+
+        /**
+         * Whether the change undoes nothing: the field is as it was, or already as it is to be (a repeated request). A
+         * hidden value that the change keeps may be another one by now. A typed one is never compared with the stored
+         * one: the answer would tell whether a guess is right.
+         */
+        boolean undoesNothing(EntryField now, FieldDraft draft) {
+            boolean keepsSecret = draft.secret() == null && now.kind().equals(draft.kind());
+            return keepsSecret ? was.matchesVisible(now) || new FieldState(draft.kind(), draft.label(), draft.role(),
+                    draft.value(), null).matchesVisible(now) : was.matches(now);
+        }
     }
 
     /** A new entry of another kind than login, with its fields (POST /api/entries/kinds, frame field 1). */
@@ -2431,10 +2475,12 @@ final class ApiHandler implements HttpHandler {
         requireUnlocked();
         EntryDetails details;
         try (SecretFrame frame = readFrame(exchange, 2)) {
-            FieldRequest request = Http.parseJson(frame.field(0), FieldRequest.class);
+            EditFieldRequest request = Http.parseJson(frame.field(0), EditFieldRequest.class);
             char[] secret = frame.isEmpty(1) ? null : frame.chars(1);
             try {
-                details = vault.updateField(id, fieldId, fieldDraft(request, secret));
+                FieldDraft draft = fieldDraft(request.field(), secret);
+                details = request.was() == null ? vault.updateField(id, fieldId, draft)
+                        : vault.updateField(id, fieldId, draft, now -> request.undoesNothing(now, draft));
             } finally {
                 if (secret != null) {
                     Arrays.fill(secret, '\0');

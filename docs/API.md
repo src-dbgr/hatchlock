@@ -276,7 +276,7 @@ below are all the server sends (a test checks this list against the server and t
 | `CSV_UNKNOWN_FORMAT` | 400 |  | no header with a password and a name or URL column |
 | `CURRENT_VAULT` | 409 |  | the open vault cannot be deleted |
 | `DATE_INVALID` | 400 | `what`: `expiry` · `field` | an expiry or the value of a date field that is not a date (`YYYY-MM-DD`, `YYYY-MM`) |
-| `ENTRY_CHANGED` | 409 | `title` | an edit with `was`: the entry was changed elsewhere since; nothing was written |
+| `ENTRY_CHANGED` | 409 | `title` | an edit with `was`: the entry, or the field that is changed, was changed elsewhere since; nothing was written |
 | `ENTRY_CHANGED_TOO_OFTEN` | 400 |  | the revision counter of the entry is exhausted |
 | `ENTRY_IN_TRASH` | 409 | `title` | an entry in the trash is not changed |
 | `ENTRY_IN_TRASH_ALREADY` | 409 |  | the entry is in the trash already |
@@ -591,7 +591,7 @@ the English texts.
 
 `details` is what the list needs to search and filter without a request per entry: the parts of
 `EntryDetails` (see "Entry kinds and fields") that the entry does not carry already (title = `site`,
-`username`, the main website = `url`, `notes`, the dates). Fields as in `EntryDetails`: text and date
+`username`, the main website = `url`, `notes`, the dates). Fields as in `EntryDetails`, without `secretId`: text and date
 values and the card number hint only, never a hidden or TOTP value or a secret id. Before the list is
 built the heap check of "Attachments" runs on 4 KiB per entry (`409 MEMORY_LOW`).
 
@@ -1617,9 +1617,9 @@ with `409`; an entry in the trash is refused with `409` until it is restored.
   "trashed": null, "rev": 3, "created": "…", "updated": "…",
   "conflict": null,                                            // see "Conflict copies"
   "fields": [
-    { "id": "…", "kind": "text",   "label": "Holder", "role": "card.holder", "value": "Jane", "hint": null, "known": true },
-    { "id": "…", "kind": "hidden", "label": "Number", "role": "card.number", "value": null, "hint": "4242", "known": true },
-    { "id": "…", "kind": "totp",   "label": "2FA",    "role": "",            "value": null, "hint": null, "known": true }
+    { "id": "…", "kind": "text",   "label": "Holder", "role": "card.holder", "value": "Jane", "hint": null, "secretId": null, "known": true },
+    { "id": "…", "kind": "hidden", "label": "Number", "role": "card.number", "value": null, "hint": "4242", "secretId": "…", "known": true },
+    { "id": "…", "kind": "totp",   "label": "2FA",    "role": "",            "value": null, "hint": null, "secretId": "…", "known": true }
   ]
 }
 // Field in a request: "value" for text (≤ 1000 characters) and date fields only
@@ -1628,7 +1628,10 @@ with `409`; an entry in the trash is refused with `409` until it is restored.
 
 Roles (`card.number`, `id.email`, …) are those of docs/vault-format-7.md 9.6: a known role only
 with its field kind and once per entry. `hint`: the last four digits of a hidden `card.number`
-while the setting `cardNumberHint` is on (the default), else `""`. A TOTP value is an
+while the setting `cardNumberHint` is on (the default), else `""`. `secretId`: the id of the secret
+record with the hidden or TOTP value, `null` for a field without one. A changed value always gets a new
+id (random, or in a conflict copy derived with a key from the copy's id and the old id, never from the
+value), so it tells that a value changed, never anything about the value. The list leaves it out. A TOTP value is an
 `otpauth://totp/` URI or a bare base32 key; it is normalised (11.1) and refused with `400` and a
 message for `otpauth://hotp/`, vendor schemes (`steam://`, `encoder=`), `#`, duplicate or
 malformed parameters, and keys that break 11.2. Every change raises `rev` by one; a changed hidden
@@ -1691,8 +1694,13 @@ Body: secret frame: (1) JSON Field, (2) the hidden or TOTP value as UTF-8 (empty
 date). → `201 EntryDetails`.
 
 #### `PUT /api/entries/{id}/fields/{field}` – change a field
-Body as for adding; the field keeps its id. An empty field (2) keeps the current hidden or TOTP
-value (only if the kind stays the same). → `200 EntryDetails` · `404` no such field ·
+Body as for adding, plus the optional `was` in (1); the field keeps its id. An empty field (2) keeps the
+current hidden or TOTP value (only if the kind stays the same). `was`: `{ "kind", "label", "role", "value",
+"secretId" }` as `EntryDetails` answered them when the edit began. If the field has others by now, and not the
+requested ones already, or is gone, nothing is written: `409 ENTRY_CHANGED`. Another `secretId` counts only if
+the request replaces or drops the hidden value. A repeated request with a new hidden value gets `409` too, also
+if its first answer was only lost: whether a typed value is the stored one is never answered. The frontend
+always sends `was`. → `200 EntryDetails` · `404` no such field (without `was`) or entry ·
 `400 RE_ENTRY_REQUIRED` a hidden or TOTP field of an entry with `reprompt` becomes text or a date
 while it is not open.
 

@@ -219,6 +219,111 @@ class FieldsApiTest {
         assertEquals("ENTRY_CHANGED", read(second).get("reason").asText());
     }
 
+    /** A field as the details answered it: what an edit of it sends as {@code was}. */
+    private static String state(JsonNode field) {
+        com.fasterxml.jackson.databind.node.ObjectNode state = JSON.createObjectNode();
+        for (String key : java.util.List.of("kind", "label", "role", "value", "secretId")) {
+            state.set(key, field.get(key));
+        }
+        return state.toString();
+    }
+
+    private static String edit(String kind, String label, String value, String was) {
+        return "{\"kind\":\"" + kind + "\",\"label\":\"" + label + "\",\"role\":\"\",\"value\":"
+                + (value == null ? "null" : "\"" + value + "\"") + (was == null ? "" : ",\"was\":" + was) + "}";
+    }
+
+    private JsonNode addField(String entry, String kind, String label, String value, String secret) throws Exception {
+        HttpResponse<String> added = framed("POST", "/api/entries/" + entry + "/fields", edit(kind, label, value, null), secret);
+        assertEquals(201, added.statusCode(), added.body());
+        return field(read(added), label);
+    }
+
+    private String value(String fieldPath) throws Exception {
+        return send("POST", fieldPath + "/value", null, null).body();
+    }
+
+    private static void assertChanged(HttpResponse<String> refused, String title) throws Exception {
+        assertEquals(409, refused.statusCode(), refused.body());
+        assertEquals("ENTRY_CHANGED", read(refused).get("reason").asText());
+        assertEquals(title, read(refused).get("title").asText());
+    }
+
+    private String note(String title) throws Exception {
+        return read(framed("POST", "/api/entries/kinds", "{\"kind\":\"note\",\"title\":\"" + title + "\",\"fields\":[]}"))
+                .get("id").asText();
+    }
+
+    @Test
+    void anEditOfAFieldDoesNotUndoAChangeMadeElsewhereMeanwhile() throws Exception {
+        String id = note("Plan");
+        JsonNode began = addField(id, "text", "Room", "one", "");
+        assertTrue(began.get("secretId").isNull(), "a text field has no secret");
+        String path = "/api/entries/" + id + "/fields/" + began.get("id").asText();
+        String elsewhere = edit("text", "Room", "elsewhere", state(began));
+        assertEquals(200, framed("PUT", path, elsewhere, "").statusCode());
+        assertEquals(200, framed("PUT", path, elsewhere, "").statusCode(), "the same again: nothing is undone");
+
+        String now = state(field(read(get("/api/entries/" + id)), "Room"));
+        for (String stale : java.util.List.of(state(began), now.replace("Room", "Other"), now.replace("\"text\"", "\"date\""),
+                now.replace("\"role\":\"\"", "\"role\":\"card.holder\""))) {
+            HttpResponse<String> refused = framed("PUT", path, edit("text", "Room", "mine", stale), "");
+            assertChanged(refused, "Plan");
+        }
+        JsonNode after = read(get("/api/entries/" + id));
+        assertEquals("elsewhere", field(after, "Room").get("value").asText());
+        assertEquals(3, after.get("rev").asLong(), "nothing was written");
+
+        // removed meanwhile: what was typed is not lost with a 404
+        assertChanged(framed("PUT", "/api/entries/" + id + "/fields/" + java.util.UUID.randomUUID(),
+                edit("text", "Room", "mine", now), ""), "Plan");
+        assertEquals(404, framed("PUT", "/api/entries/" + java.util.UUID.randomUUID() + "/fields/" + began.get("id").asText(),
+                edit("text", "Room", "mine", now), "").statusCode(), "no such entry");
+        assertEquals(200, framed("PUT", path, edit("text", "Room", "mine", null), "").statusCode(), "without was, as before");
+        assertEquals(400, framed("POST", "/api/entries/" + id + "/fields", edit("text", "New", "x", now), "").statusCode(),
+                "adding takes no was");
+    }
+
+    @Test
+    void aSecretChangedElsewhereIsNotReplacedOrDroppedButKeptByARename() throws Exception {
+        String id = note("Keys");
+        for (String[] kind : new String[][]{{"hidden", "first", "second", "third"}, {"totp", KEY, KEY.replace("GEZ", "MEZ"),
+                KEY.replace("GEZ", "NEZ")}}) {
+            JsonNode began = addField(id, kind[0], kind[0], null, kind[1]);
+            String path = "/api/entries/" + id + "/fields/" + began.get("id").asText();
+            HttpResponse<String> changed = framed("PUT", path, edit(kind[0], kind[0], null, state(began)), kind[2]);
+            assertEquals(200, changed.statusCode(), changed.body());
+            assertFalse(changed.body().contains(kind[2]), "the answer has no secret");
+            assertNotEquals(began.get("secretId"), field(read(changed), kind[0]).get("secretId"));
+            String stored = value(path);
+
+            HttpResponse<String> refused = framed("PUT", path, edit(kind[0], kind[0], null, state(began)), kind[3]);
+            assertChanged(refused, "Keys");
+            assertFalse(refused.body().contains(kind[3]) || refused.body().contains(began.get("secretId").asText()));
+            // also what is stored already: the answer must not tell whether a typed value is the right one
+            assertChanged(framed("PUT", path, edit(kind[0], kind[0], null, state(began)), kind[2]), "Keys");
+            assertChanged(framed("PUT", path, edit("text", kind[0], "shown", state(began)), ""), "Keys");
+            assertEquals(stored, value(path));
+
+            HttpResponse<String> renamed = framed("PUT", path, edit(kind[0], "new " + kind[0], null, state(began)), "");
+            assertEquals(200, renamed.statusCode(), "a rename keeps the secret, whichever it is");
+            assertEquals(stored, value(path));
+        }
+    }
+
+    @Test
+    void aStaleEditOfAFieldIsRefusedBeforeTheRePromptAsks() throws Exception {
+        String id = note("Guarded");
+        JsonNode began = addField(id, "hidden", "PIN", null, "1111");
+        String path = "/api/entries/" + id + "/fields/" + began.get("id").asText();
+        JsonNode now = field(read(framed("PUT", path, edit("hidden", "PIN", null, null), "2222")), "PIN");
+        assertEquals(200, json("PUT", "/api/entries/" + id + "/content",
+                "{\"kind\":\"note\",\"title\":\"Guarded\",\"username\":\"\",\"urls\":[],\"notes\":\"\",\"tags\":[],\"reprompt\":true}").statusCode());
+        assertChanged(framed("PUT", path, edit("text", "PIN", "x", state(began)), ""), "Guarded");
+        HttpResponse<String> asks = framed("PUT", path, edit("text", "PIN", "x", state(now)), "");
+        assertEquals("RE_ENTRY_REQUIRED", read(asks).get("reason").asText());
+    }
+
     private static final String LOGIN_FIELDS = "\"fields\":[{\"kind\":\"text\",\"label\":\"Customer\",\"role\":\"\","
             + "\"value\":\"4711\"},{\"kind\":\"hidden\",\"label\":\"PIN\",\"role\":\"\"},"
             + "{\"kind\":\"totp\",\"label\":\"Code\",\"role\":\"\"},{\"kind\":\"date\",\"label\":\"Since\","
