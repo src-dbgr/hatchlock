@@ -21,12 +21,14 @@ risky — stored user data, local identity files, concurrency with running cycle
    commit with the same instant: `removed == pub.at` with `pub.dev` = that id tells this computer's own unfinished leave
    from a removal by another device. `SyncSetupException`/`SyncCycle.Problem` get `LEAVING` for the former.
 2. **Last snapshot.** `SqliteVault.makeLastSnapshot` = `makeSnapshot` with the mark (heap asked for before the commit).
-   If it fails before it returns, the file certainly never reached the folder: the mark is taken back with a
-   second commit, best effort, and sync goes on as before.
+   If it fails before it returns and this computer had no unfinished leave before the call, no marked file can have
+   reached the folder: the mark is taken back with a second commit (the previous record, or none), best effort, and sync
+   goes on as before. In a repeat the mark stays, so the state stays `LEAVING`.
 3. **Repeat after a crash, a lock or a failed folder write.** Marked by this computer, and the vault is unchanged since the
    marked snapshot: made again under the same id (if the others have the first, nothing is missing). Changed since: under a new
    id, whose stub is in it, since the others ignore every later file of a marked id. Marked by another device: `REMOVED`,
-   never success; the user can leave without telling.
+   never success; the user can leave without telling. Whether the vault changed is decided inside `makeLastSnapshot`, in one
+   hold of the monitor with the mark. A new id is drawn only if the current one is marked.
 4. **`SyncCycle.leave(token)`**: a cycle that takes in what is there, then always publishes the last snapshot in the place
    of the normal one. One attempt past the back-off of cycles and publishing. At most 3 rounds while a round ends with
    `more` and without a problem. All rules for the own file hold (`SPLIT`, unread). Every check for "removed" on this
@@ -37,7 +39,9 @@ risky — stored user data, local identity files, concurrency with running cycle
    failure there is ignored (a leftover `.hw` beside a configuration without a set-up gives a new id at the next
    unlock). Writes local files only, so also for a read-only vault.
 6. **Token.** A serial in `SqliteVault`, raised by `setUpSync`, `forgetSync` and a lock. A leave takes it when it is asked
-   for; the new id of 3, `makeLastSnapshot`, the publish check and the final `forgetSync` compare it under the monitor. A leave that hung
+   for; the new id of 3, `makeLastSnapshot`, the publish check and the final `forgetSync` compare it under the monitor. The final `forgetSync` of a
+   leave also refuses if the vault changed since the marked snapshot (an edit while the file was copied): another round
+   under a new id follows, within the 3 rounds; then the result is `LEAVING`. `leaveAnyway` skips that check. A leave that hung
    can so never touch a later set-up or unlock.
 7. **`SyncSchedule.leave(longest)`** runs 4 then 5 on the schedule's thread and waits a limited time. Result: LEFT (also if
    the vault does not sync here), FAILED (reason in the status; at once for a read-only vault), RUNNING, LOCKED. An
@@ -54,8 +58,8 @@ Tests first; each new test class or method is seen red before the code.
 
 | # | Slice (runs on its own) | Check command | expected |
 |---|-------------------------|---------------|----------|
-| 1 | 1 to 6 in the engine: leave, peers get the last edits, three devices, crash after the publish then edits then leave again, failure before and in the folder, removed elsewhere, clone, new id on the way, stale token, set up again, leftover `.hw` | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest=SyncLeaveTest` (new class) | exit 0 |
-| 2 | 7: the schedule, with a folder that hangs, leaveAnyway and a new set-up meanwhile | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true "-Dtest=SyncScheduleTest$Leaving"` (new nested class) | exit 0 |
+| 1 | 1 to 6 in the engine: leave, peers get the last edits, three devices, crash after the publish then edits then leave again, failure before and in the folder, removed elsewhere, clone, new id on the way, an edit while the file is copied, a repeat that fails here (same id, new id), stale token, set up again, leftover `.hw` | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest=SyncLeaveTest` (new class) | exit 0 |
+| 2 | 7: the schedule, with a folder that hangs, leaveAnyway and a new set-up meanwhile | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true '-Dtest=SyncScheduleTest$Leaving'` (new nested class) | exit 0 |
 | 3 | 8 and the concept text | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest=RekeyTest#onlyDevicesThatStillSyncStopARekey` (new) | exit 0 |
 
 ## Way back
