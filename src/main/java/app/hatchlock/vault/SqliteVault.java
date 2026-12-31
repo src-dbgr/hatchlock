@@ -5159,16 +5159,20 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     private void requireNotRemoved(FolderSetup setup) {
-        if (isLeaving(setup)) {
-            throw new SyncSetupException(SyncSetupException.Problem.LEAVING, "Stopping the sync on this computer is not finished");
+        if (isRemovedHere(setup)) { // every cycle asks, and each look at the state record costs memory
+            throw isLeaving(setup) ? new SyncSetupException(SyncSetupException.Problem.LEAVING,
+                    "Stopping the sync on this computer is not finished") : removedElsewhere();
         }
-        requireNotRemovedElsewhere(setup);
     }
 
     private void requireNotRemovedElsewhere(FolderSetup setup) {
         if (isRemovedHere(setup) && !isLeaving(setup)) {
-            throw new SyncSetupException(SyncSetupException.Problem.REMOVED, "This computer was removed from sync");
+            throw removedElsewhere();
         }
+    }
+
+    private static SyncSetupException removedElsewhere() {
+        return new SyncSetupException(SyncSetupException.Problem.REMOVED, "This computer was removed from sync");
     }
 
     // ------------------------------------------------------------------ sync: this computer leaves (concept folder-sync 8.3)
