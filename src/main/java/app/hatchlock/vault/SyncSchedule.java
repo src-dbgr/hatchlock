@@ -1,5 +1,6 @@
 package app.hatchlock.vault;
 
+import app.hatchlock.message.Code;
 import app.hatchlock.message.RefusedException;
 import app.hatchlock.vault.SyncCycle.Problem;
 import app.hatchlock.vault.SyncCycle.Refused;
@@ -11,6 +12,7 @@ import java.time.InstantSource;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntSupplier;
 
@@ -32,6 +34,27 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
 
         /** Whether the vault holds anything that is not in the last snapshot. */
         boolean unpublished();
+
+        /** {@link SqliteVault#syncToken}; refused if the vault is locked. */
+        long token();
+
+        /** {@link SyncCycle#leave}. */
+        Report leave(long token);
+
+        /** {@link SqliteVault#forgetSync}. */
+        void forget();
+    }
+
+    /** What became of a wish to stop the sync on this computer. */
+    enum Leave {
+        /** This computer does not sync the vault any more. */
+        LEFT,
+        /** The set-up is still here; {@link #status} says why. */
+        FAILED,
+        /** It goes on: the folder is slow, or hangs. */
+        RUNNING,
+        /** The vault was locked meanwhile. Whether the others know is open; it can be repeated after the unlock. */
+        LOCKED
     }
 
     /**
@@ -56,6 +79,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private static final long HOUR = TimeUnit.HOURS.toNanos(1);
     private static final long NEVER = Long.MAX_VALUE;
     private static final int REFUSED_KEPT = 32;
+    private static final int LEAVE_ATTEMPTS = 3;
 
     private final Work work;
     private final Times times;
@@ -93,6 +117,22 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private long firstEditAt;
     private long lastEditAt;
 
+    /** The user wants to leave; all who ask meanwhile get the same answer. */
+    private static final class Wish {
+        private final long token;
+        private long at;
+        private int attempts;
+        private Leave answer;
+
+        Wish(long token, long at) {
+            this.token = token;
+            this.at = at;
+        }
+    }
+
+    /** Null when there is none, or it was answered. */
+    private Wish wish;
+
     private Problem problem;
     private String detail;
     private Instant complete;
@@ -125,6 +165,24 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             @Override
             public boolean unpublished() {
                 return vault.syncView().unpublished();
+            }
+
+            @Override
+            public long token() {
+                if (vault.state() != VaultService.State.UNLOCKED) {
+                    throw new RefusedException(Code.VAULT_STATE, "The vault is locked", Map.of("state", vault.state().name()));
+                }
+                return vault.syncToken();
+            }
+
+            @Override
+            public Report leave(long token) {
+                return cycle.leave(token);
+            }
+
+            @Override
+            public void forget() {
+                vault.forgetSync(vault.syncToken());
             }
         };
     }
@@ -168,6 +226,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         unlocked = false;
         mode = SqliteVault.SyncMode.OFF;
         askMode = false;
+        wish = null;
         atOnce = false;
         earlyAt = NEVER;
         takenUp = edits;
@@ -214,6 +273,72 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             notifyAll();
         }
         await(longest, () -> session != mine || out >= wanted || !running && takenUp >= wanted);
+    }
+
+    /**
+     * Stops the sync on this computer after a last cycle that brings the others its edits (concept 8.3). The folder may
+     * hang, so the caller waits only for a while; the wish stands until it is fulfilled, fails, or the vault is locked. Must not
+     * be called under the vault's monitor.
+     *
+     * @throws RefusedException if the vault is locked
+     */
+    Leave leave(Duration longest) {
+        long before;
+        synchronized (this) {
+            before = session;
+        }
+        long token = work.token();
+        synchronized (this) {
+            if (session != before) {
+                return Leave.LOCKED;
+            }
+            if (!unlocked) {
+                return Leave.LEFT; // it never told anything: it names no devices
+            }
+            long mine = session;
+            if (wish != null && wish.token != token) {
+                answer(Leave.FAILED); // its set-up is gone
+            }
+            Wish asked = wish == null ? new Wish(token, now()) : wish;
+            wish = asked;
+            wake();
+            await(longest, () -> asked.answer != null || session != mine || closing);
+            return asked.answer != null ? asked.answer : session != mine || closing ? Leave.LOCKED : Leave.RUNNING;
+        }
+    }
+
+    /**
+     * Stops the sync on this computer at once and tells nobody: for a folder that is gone or hangs. A cycle that still runs
+     * puts nothing more into it. Must not be called under the vault's monitor.
+     *
+     * @throws RefusedException      if the vault is locked
+     * @throws VaultStorageException if it cannot be recorded; nothing has changed
+     */
+    void leaveAnyway() {
+        work.forget();
+        synchronized (this) {
+            hasLeft();
+        }
+    }
+
+    /** What a cycle still reports is about a set-up that is gone. */
+    private void hasLeft() {
+        answer(Leave.LEFT);
+        if (unlocked) {
+            reset();
+            unlocked = true;
+            unsure = false;
+            askMode = true; // it may be set up anew by now
+        }
+        notifyAll();
+    }
+
+    private void answer(Leave answer) {
+        if (wish != null) {
+            wish.answer = answer;
+            wish = null;
+        }
+        notifyAll();
     }
 
     /**
@@ -303,12 +428,16 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     /** Waits for the next thing to do and does it; false at the end. */
     private boolean step() {
         boolean ask;
+        Wish leave = null;
         long mine;
         long taken;
         synchronized (this) {
             while (!closing && !isDue()) {
                 try {
                     long at = unlocked && suspended == 0 && mode == SqliteVault.SyncMode.ON ? next() : NEVER;
+                    if (wish != null && unlocked && suspended == 0) {
+                        at = Math.min(at, wish.at);
+                    }
                     if (at == NEVER) {
                         wait();
                     } else {
@@ -321,8 +450,15 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             if (closing) {
                 return false;
             }
-            running = true;
             ask = askMode;
+            if (!ask && wish != null && wish.at <= now()) {
+                if (mode != SqliteVault.SyncMode.ON) {
+                    answer(mode == SqliteVault.SyncMode.OFF ? Leave.LEFT : Leave.FAILED);
+                    return true;
+                }
+                leave = wish;
+            }
+            running = true;
             mine = session;
             askMode = false;
             taken = edits;
@@ -344,14 +480,14 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
                 notifyAll();
             }
         } else {
-            cycle(mine, taken);
+            cycle(mine, taken, leave);
         }
         return true;
     }
 
     private boolean isDue() {
         return unlocked && suspended == 0
-                && (askMode || mode == SqliteVault.SyncMode.ON && next() <= now());
+                && (askMode || wish != null && wish.at <= now() || mode == SqliteVault.SyncMode.ON && next() <= now());
     }
 
     /** When the next cycle is due. */
@@ -382,17 +518,18 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         }
     }
 
-    private void cycle(long mine, long taken) {
+    /** @param leave the wish that this cycle is to fulfil; null for an ordinary cycle */
+    private void cycle(long mine, long taken, Wish leave) {
         Report report = null;
         Problem failed = null;
         String why = null;
         boolean stopped = false;
         boolean allOut = false;
         try {
-            report = work.cycle();
+            report = leave == null ? work.cycle() : work.leave(leave.token);
             failed = report.problem();
             why = report.detail();
-            allOut = report.published() || failed == null && !report.more() && !work.unpublished();
+            allOut = leave == null && (report.published() || failed == null && !report.more() && !work.unpublished());
         } catch (RefusedException e) {
             stopped = true; // the vault is locked, or is about to be
         } catch (VaultReadOnlyException e) {
@@ -408,8 +545,15 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             if (report != null && report.published()) {
                 publishedAt = endedAt;
             }
-            if (mine == session) {
+            if (mine == session && leave != null && leave != wish) {
+                askMode = true; // about a set-up that is gone
+            } else if (mine == session && leave != null && !stopped && failed == null) {
+                hasLeft();
+            } else if (mine == session) {
                 record(report, failed, why, stopped);
+                if (leave != null) {
+                    leaveEnded(stopped);
+                }
                 if (allOut) {
                     out = Math.max(out, taken);
                     unsure = false;
@@ -417,6 +561,19 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             }
             notifyAll();
         }
+    }
+
+    /** An announced lock ended it, and maybe no lock follows; any other failure is the user's to look at. */
+    private void leaveEnded(boolean stopped) {
+        if (stopped && ++wish.attempts < LEAVE_ATTEMPTS) {
+            wish.at = endedAt + times.retry.toNanos();
+            return;
+        }
+        if (stopped) {
+            problem = Problem.LEAVING;
+            detail = "The vault was about to be locked each time";
+        }
+        answer(Leave.FAILED);
     }
 
     private void record(Report report, Problem failed, String why, boolean stopped) {

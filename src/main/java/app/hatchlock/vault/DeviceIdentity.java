@@ -316,6 +316,31 @@ final class DeviceIdentity {
         }
     }
 
+    /**
+     * This device without folder sync, under an id that nothing in the vault or here has used. The configuration decides:
+     * once it is written, the set-up is gone. A high-water file that cannot be deleted then shows that the configuration
+     * beside it has none, which only costs the id at the next unlock; the index is sealed and belongs to nothing.
+     *
+     * @throws VaultStorageException if the configuration cannot be written; nothing has changed
+     */
+    DeviceIdentity withoutFolder(Iterable<Held> vault, LiveState live, SecureRandom random) {
+        LocalRecord next = new LocalRecord(DeviceCounters.none(newDevice(record, vault, live, random)), null);
+        try {
+            write(config, next.toText().getBytes(UTF_8), false);
+        } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
+            throw new VaultStorageException("Cannot write " + config + ": " + e.getMessage(), e);
+        }
+        for (Path file : new Path[] {highFile, indexFile(config)}) {
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException | SecurityException e) {
+                // see above
+            }
+        }
+        syncFolder(config.getParent());
+        return new DeviceIdentity(config, next, null);
+    }
+
     /** The number for the next snapshot, which the vault's publisher block takes first. */
     long nextSequence(LiveState live) {
         return record.nextSequence(high, live);

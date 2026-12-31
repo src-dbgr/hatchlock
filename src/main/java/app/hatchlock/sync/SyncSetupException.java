@@ -24,7 +24,9 @@ public final class SyncSetupException extends RuntimeException {
         /** The vault's sync state is damaged. */
         DAMAGED_STATE,
         /** This computer was removed from sync on another device. */
-        REMOVED
+        REMOVED,
+        /** The user began to stop the sync on this computer, and that is not finished. */
+        LEAVING
     }
 
     private final Problem problem;

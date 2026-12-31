@@ -671,6 +671,22 @@ class RekeyTest {
         }
     }
 
+    /** Only the registry tells, since the configuration cannot be read; after the last device left it stops nothing. */
+    @Test
+    void onlyDevicesThatStillSyncStopARekey() throws Exception {
+        SyncedDevices devices = new SyncedDevices(dir.resolve("devices"));
+        java.nio.file.Path config;
+        try (SqliteVault mac = devices.first("mac", "a.example")) {
+            config = mac.syncConfigForTest();
+            assertEquals(null, new SyncCycle(mac, java.time.InstantSource.system()).leave(mac.syncToken()).problem());
+        }
+        java.nio.file.Files.delete(config);
+        java.nio.file.Files.createDirectories(config.resolve("in the way"));
+        try (SqliteVault mac = SyncedDevices.open(devices.file("mac"))) {
+            rekey(mac, "a long master passphrase", NEW, null, null, false);
+        }
+    }
+
     /** A folder in the place of the configuration: this computer has no id, and only the registry names the devices. */
     @Test
     void withoutALocalConfigurationTheRegistryDecides() throws Exception {
