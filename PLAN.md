@@ -1,3 +1,5 @@
+Approved: 2026-12-31 (reviewer)
+
 # Plan: unlock methods of other computers over the API
 
 ## Task
