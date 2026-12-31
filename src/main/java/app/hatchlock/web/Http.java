@@ -280,7 +280,7 @@ final class Http {
      * False if the request declares no body (no {@code Content-Length} or 0, not chunked):
      * reading such a body ends at once, without waiting for the client.
      */
-    private static boolean mayHaveBody(HttpExchange exchange) {
+    static boolean mayHaveBody(HttpExchange exchange) {
         Headers headers = exchange.getRequestHeaders();
         return headers.containsKey("Transfer-Encoding")
                 || headers.containsKey("Content-Length") && declaredLength(exchange) != 0;

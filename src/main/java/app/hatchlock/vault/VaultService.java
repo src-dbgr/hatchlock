@@ -691,12 +691,45 @@ public interface VaultService {
     }
 
     /**
+     * {@link #removeField(UUID, UUID)}, unless the field is not what it was when the user was asked. A field that is
+     * gone already is no conflict (a repeated request): nothing is written.
+     *
+     * @throws app.hatchlock.message.RefusedException {@code ENTRY_CHANGED}; nothing was written
+     */
+    default EntryDetails removeField(UUID id, UUID fieldId, java.util.function.Predicate<EntryField> unchanged) {
+        EntryDetails now = details(id);
+        java.util.Optional<EntryField> field = now.fields().stream().filter(f -> f.id().equals(fieldId)).findFirst();
+        if (field.isEmpty()) {
+            return now;
+        }
+        if (!unchanged.test(field.get())) {
+            throw entryChanged(now.title());
+        }
+        return removeField(id, fieldId);
+    }
+
+    /**
      * Puts the fields in the given order.
      *
      * @param order every field id of the entry, each once
      */
     default EntryDetails reorderFields(UUID id, List<UUID> order) {
         throw new UnsupportedOperationException("This vault has no fields");
+    }
+
+    /**
+     * {@link #reorderFields(UUID, List)}, unless the entry has other fields by now, or in another order, than
+     * {@code was}; the order that is asked for already is no conflict (a repeated request).
+     *
+     * @throws app.hatchlock.message.RefusedException {@code ENTRY_CHANGED}; nothing was written
+     */
+    default EntryDetails reorderFields(UUID id, List<UUID> order, List<UUID> was) {
+        EntryDetails now = details(id);
+        List<UUID> current = now.fields().stream().map(EntryField::id).toList();
+        if (!current.equals(was) && !current.equals(order)) {
+            throw entryChanged(now.title());
+        }
+        return reorderFields(id, order);
     }
 
     /**

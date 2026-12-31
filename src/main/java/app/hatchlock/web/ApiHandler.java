@@ -534,7 +534,12 @@ final class ApiHandler implements HttpHandler {
                               List<FieldRequest> fields) {
     }
 
-    record FieldOrderRequest(List<String> order) {
+    /** A new order, and (optional) the ids in the order it began with: if it is another one by now, it is refused. */
+    record FieldOrderRequest(List<String> order, List<String> was) {
+    }
+
+    /** The optional body of a removal: the field the user was asked about. */
+    record RemoveFieldRequest(FieldState was) {
     }
 
     /** A one-time code: the digits and the seconds it stays valid, nothing else (docs/vault-format-7.md 11.3). */
@@ -2236,10 +2241,7 @@ final class ApiHandler implements HttpHandler {
             case "POST " -> addField(exchange, id);
             case "PUT " -> reorderFields(exchange, id);
             case "PUT {field}" -> updateField(exchange, id, fieldId);
-            case "DELETE {field}" -> {
-                requireUnlocked();
-                Http.sendJson(exchange, 200, EntryDetailsDto.of(vault.removeField(id, fieldId)));
-            }
+            case "DELETE {field}" -> removeField(exchange, id, fieldId);
             case "POST {field}/value" -> fieldValue(exchange, id, fieldId);
             case "GET {field}/code" -> {
                 requireUnlocked();
@@ -2503,11 +2505,31 @@ final class ApiHandler implements HttpHandler {
         if (request.order() == null) {
             throw new InvalidInputException(Code.VALUE_REQUIRED, "The order is required", Map.of("what", "order"));
         }
-        List<UUID> order = new ArrayList<>();
-        for (String fieldId : request.order()) {
-            order.add(parseId(fieldId));
+        List<UUID> order = fieldIds(request.order());
+        EntryDetails details = request.was() == null ? vault.reorderFields(id, order)
+                : vault.reorderFields(id, order, fieldIds(request.was()));
+        Http.sendJson(exchange, 200, EntryDetailsDto.of(details));
+    }
+
+    private static List<UUID> fieldIds(List<String> ids) {
+        List<UUID> parsed = new ArrayList<>();
+        for (String fieldId : ids) {
+            parsed.add(parseId(fieldId));
         }
-        Http.sendJson(exchange, 200, EntryDetailsDto.of(vault.reorderFields(id, order)));
+        return parsed;
+    }
+
+    /** With an optional JSON body {@link RemoveFieldRequest}; without one the field is removed as it is. */
+    private void removeField(HttpExchange exchange, UUID id, UUID fieldId) throws IOException {
+        requireUnlocked();
+        byte[] body = Http.mayHaveBody(exchange) ? Http.readBody(exchange) : new byte[0];
+        FieldState was = null;
+        if (body.length > 0) {
+            Http.requireContentType(exchange, "application/json");
+            was = Http.parseJson(body, RemoveFieldRequest.class).was();
+        }
+        Http.sendJson(exchange, 200, EntryDetailsDto.of(was == null ? vault.removeField(id, fieldId)
+                : vault.removeField(id, fieldId, was::matches)));
     }
 
     /** A hidden value or the stored otpauth:// URI ("show secret"), like a password: raw UTF-8, only on a POST. */

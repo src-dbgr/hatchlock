@@ -1705,10 +1705,17 @@ always sends `was`. → `200 EntryDetails` · `404` no such field (without `was`
 while it is not open.
 
 #### `PUT /api/entries/{id}/fields` – reorder
-Body: `{ "order": ["<field id>", …] }`, every field once. → `200 EntryDetails`.
+Body: `{ "order": ["<field id>", …], "was": ["<field id>", …] }`, `order` with every field once. → `200
+EntryDetails`. `was` (optional, the frontend always sends it): all field ids in the order the change began with.
+If the entry has others by now or another order, and not the requested one already, nothing is written:
+`409 ENTRY_CHANGED`.
 
 #### `DELETE /api/entries/{id}/fields/{field}` → `200 EntryDetails`
-Its secret records are deleted in the same transaction, also those of a field of a later kind.
+Its secret records are deleted in the same transaction, also those of a field of a later kind. Optional
+JSON body `{ "was": … }` (the frontend always sends it): the field as for a change, when the user was asked. If it
+has other values or another `secretId` by now, nothing is written: `409 ENTRY_CHANGED`. With `was`, a field that is
+gone already answers `200` (a repeated request), without it `404`. The value of a field of a later kind is not
+part of `was`, so a change of it is not noticed.
 
 #### `POST /api/entries/{id}/fields/{field}/value` – reveal a hidden value
 → `200`, `Content-Type: text/plain; charset=utf-8`, body = the value. For a TOTP field the stored,

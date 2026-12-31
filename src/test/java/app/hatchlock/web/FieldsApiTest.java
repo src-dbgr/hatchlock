@@ -324,6 +324,72 @@ class FieldsApiTest {
         assertEquals("RE_ENTRY_REQUIRED", read(asks).get("reason").asText());
     }
 
+    private HttpResponse<String> remove(String path, String was) throws Exception {
+        return json("DELETE", path, "{\"was\":" + was + "}");
+    }
+
+    @Test
+    void aFieldChangedElsewhereMeanwhileIsNotRemoved() throws Exception {
+        String id = note("Plan");
+        JsonNode text = addField(id, "text", "Room", "one", "");
+        JsonNode hidden = addField(id, "hidden", "PIN", null, "1111");
+        String textPath = "/api/entries/" + id + "/fields/" + text.get("id").asText();
+        String hiddenPath = "/api/entries/" + id + "/fields/" + hidden.get("id").asText();
+        assertEquals(200, framed("PUT", textPath, edit("text", "Room", "two", null), "").statusCode());
+        JsonNode now = read(framed("PUT", hiddenPath, edit("hidden", "PIN", null, null), "2222"));
+
+        assertChanged(remove(textPath, state(text)), "Plan");
+        assertChanged(remove(hiddenPath, state(hidden)), "Plan");
+        assertEquals("2222", value(hiddenPath));
+        assertEquals(415, send("DELETE", hiddenPath, "text/plain", "x".getBytes(UTF_8)).statusCode());
+        assertEquals(400, json("DELETE", hiddenPath, "{\"evil\":1}").statusCode());
+        assertEquals(now.get("rev"), read(get("/api/entries/" + id)).get("rev"), "nothing was written");
+
+        // the state it has: also with a body of unknown length
+        HttpRequest chunked = HttpRequest.newBuilder(URI.create(base + hiddenPath)).header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/json").method("DELETE", HttpRequest.BodyPublishers.ofInputStream(() ->
+                        new java.io.ByteArrayInputStream(("{\"was\":" + state(hidden) + "}").getBytes(UTF_8)))).build();
+        assertChanged(client.send(chunked, HttpResponse.BodyHandlers.ofString()), "Plan");
+        assertEquals(200, remove(hiddenPath, state(field(now, "PIN"))).statusCode());
+        HttpResponse<String> again = remove(hiddenPath, state(field(now, "PIN")));
+        assertEquals(200, again.statusCode(), "removed already: a repeated request");
+        assertEquals(now.get("rev").asLong() + 1, read(again).get("rev").asLong(), "nothing was written");
+        assertEquals(404, send("DELETE", hiddenPath, null, null).statusCode(), "without was, as before");
+        assertEquals(404, remove("/api/entries/" + java.util.UUID.randomUUID() + "/fields/" + hidden.get("id").asText(),
+                state(hidden)).statusCode(), "no such entry");
+        assertEquals(200, send("DELETE", textPath, null, null).statusCode(), "without was, as before");
+
+        assertEquals(200, send("POST", "/api/entries/" + id + "/trash", null, null).statusCode());
+        assertEquals("ENTRY_IN_TRASH", read(remove(textPath, state(text))).get("reason").asText(), "also if it is gone already");
+    }
+
+    @Test
+    void anOrderSetElsewhereMeanwhileIsNotUndone() throws Exception {
+        String id = note("Plan");
+        String path = "/api/entries/" + id + "/fields";
+        String a = addField(id, "text", "a", "1", "").get("id").asText();
+        String b = addField(id, "text", "b", "2", "").get("id").asText();
+        String c = addField(id, "text", "c", "3", "").get("id").asText();
+        String began = order(a, b, c);
+        String bac = "{\"order\":" + order(b, a, c) + ",\"was\":" + began + "}";
+        assertEquals(200, json("PUT", path, bac).statusCode());
+        assertEquals(200, json("PUT", path, bac).statusCode(), "the same again");
+        assertChanged(json("PUT", path, "{\"order\":" + order(a, c, b) + ",\"was\":" + began + "}"), "Plan");
+        JsonNode now = read(get("/api/entries/" + id));
+        assertEquals("b", now.get("fields").get(0).get("label").asText());
+        assertEquals(5, now.get("rev").asLong(), "nothing was written");
+
+        // a field added or removed meanwhile: the same answer, not one about a wrong order
+        String d = addField(id, "text", "d", "4", "").get("id").asText();
+        assertChanged(json("PUT", path, "{\"order\":" + order(a, b, c) + ",\"was\":" + order(b, a, c) + "}"), "Plan");
+        assertEquals(200, json("PUT", path, "{\"order\":" + order(d, c, b, a) + "}").statusCode(), "without was, as before");
+        assertEquals(400, json("PUT", path, "{\"order\":" + order(a, b) + "}").statusCode());
+    }
+
+    private static String order(String... ids) {
+        return "[\"" + String.join("\",\"", ids) + "\"]";
+    }
+
     private static final String LOGIN_FIELDS = "\"fields\":[{\"kind\":\"text\",\"label\":\"Customer\",\"role\":\"\","
             + "\"value\":\"4711\"},{\"kind\":\"hidden\",\"label\":\"PIN\",\"role\":\"\"},"
             + "{\"kind\":\"totp\",\"label\":\"Code\",\"role\":\"\"},{\"kind\":\"date\",\"label\":\"Since\","

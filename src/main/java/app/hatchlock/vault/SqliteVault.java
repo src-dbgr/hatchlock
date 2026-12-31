@@ -3005,6 +3005,19 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return VaultService.super.updateField(id, fieldId, field, unchanged);
     }
 
+    @Override
+    public synchronized EntryDetails removeField(UUID id, UUID fieldId,
+                                                 java.util.function.Predicate<EntryField> unchanged) {
+        requireFieldsEditable(id);
+        return VaultService.super.removeField(id, fieldId, unchanged);
+    }
+
+    @Override
+    public synchronized EntryDetails reorderFields(UUID id, List<UUID> order, List<UUID> was) {
+        requireFieldsEditable(id);
+        return VaultService.super.reorderFields(id, order, was);
+    }
+
     /** What every change of a field needs, before the field is compared with the one the change began with. */
     private void requireFieldsEditable(UUID id) {
         requireUnlocked();
