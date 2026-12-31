@@ -228,13 +228,14 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         }
         VaultLock lock;
         if (name.equals(currentName)) {
-            if (directory.exists(name) || current.state() != State.UNINITIALIZED) {
+            if (directory.exists(name)) {
                 throw new VaultExistsException(name);
             }
+            requireNotReserved();
             SyncSchedule its = schedule;
-            lock = current.detachFileLock(); // also discards the recovery code of a creation that was begun
+            lock = current.detachIfNotCreated(); // also discards the recovery code of a creation that was begun
             if (lock == null) {
-                throw new VaultInUseException();
+                throw new VaultExistsException(name); // it was created, and its file is gone
             }
             reserved = new SqliteVault(directory.fileOf(name), kdf, random);
             use(reserved);

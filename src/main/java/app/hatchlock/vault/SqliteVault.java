@@ -391,6 +391,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return detached;
     }
 
+    /** {@link #detachFileLock} if this vault is not created yet, else null: in one step, or it could be created in between. */
+    synchronized VaultLock detachIfNotCreated() {
+        return state() == State.UNINITIALIZED ? detachFileLock() : null;
+    }
+
     Path file() {
         return repository.file();
     }
