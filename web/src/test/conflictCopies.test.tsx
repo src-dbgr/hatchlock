@@ -27,7 +27,7 @@ describe("possible sync conflict copies", () => {
     expect(dialog.textContent).toContain("hatch vaults merge <file> <vault>");
     expect(dialog.textContent).toContain("Hatchlock does not change them");
     // listing changes nothing
-    expect(mock.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+    expect(mock.calls.filter((c) => c.method !== "GET" && c.url !== "/api/ping")).toHaveLength(0);
   });
 
   it("merges a copy into the open vault, then shows the second version to review, keep or delete", async () => {

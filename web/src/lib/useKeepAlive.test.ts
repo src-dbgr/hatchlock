@@ -12,15 +12,12 @@ describe("createKeepAlive", () => {
     const { state, ping, keepAlive } = env();
     state.now = 30_000;
     keepAlive.activity();
-    expect(ping).not.toHaveBeenCalled();
-    state.now = 60_000;
     keepAlive.activity();
-    keepAlive.activity();
-    expect(ping).toHaveBeenCalledTimes(1);
-    state.now = 119_999;
+    expect(ping, "at once: a page that was loaded anew has made no request that counts").toHaveBeenCalledTimes(1);
+    state.now = 89_999;
     keepAlive.activity();
     expect(ping).toHaveBeenCalledTimes(1);
-    state.now = 120_000;
+    state.now = 90_000;
     keepAlive.activity();
     expect(ping).toHaveBeenCalledTimes(2);
   });

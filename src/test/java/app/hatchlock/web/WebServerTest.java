@@ -1222,6 +1222,21 @@ class WebServerTest {
         assertEquals(State.LOCKED, vault.state(), "75 s without activity, three state requests");
     }
 
+    /** A page loads its lists again when another computer changed something: that computer must not keep this vault unlocked. */
+    @Test
+    void loadingTheListsAgainIsNoActivity() throws Exception {
+        AtomicLong nanos = new AtomicLong();
+        restart(WebServer.start(vault, new SecureRandom(), 60, "/web-test", null, () -> false, nanos::get));
+        unlock("/api/vault", null, MASTER);
+        for (int i = 0; i < 2; i++) {
+            nanos.addAndGet(TimeUnit.SECONDS.toNanos(25));
+            assertEquals(200, get("/api/entries", true).statusCode());
+        }
+        nanos.addAndGet(TimeUnit.SECONDS.toNanos(25));
+        server.lockIfIdle();
+        assertEquals(State.LOCKED, vault.state());
+    }
+
     /** The first request after waking must not overtake the next tick: it is refused and the vault locks. */
     @Test
     void theFirstRequestAfterWakingFindsTheVaultLocked() throws Exception {
