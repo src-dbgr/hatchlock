@@ -2253,3 +2253,21 @@ html:has(.topbar) {
 .choice-list .check {
   margin: 8px 0;
 }
+
+/* Folder sync */
+.sync-paused {
+  color: var(--warning);
+}
+
+.sync-path {
+  overflow-wrap: anywhere;
+}
+
+.sync-view > p,
+.sync-view .security-section > p {
+  margin: 0 0 12px;
+}
+
+.sync-view .sync-path {
+  margin-bottom: 16px;
+}

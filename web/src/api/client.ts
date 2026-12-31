@@ -2,6 +2,10 @@ import { t } from "../i18n";
 import { noticeText, serverText, type MessageData, type ServerNotice } from "./serverMessages";
 import type {
   SlotInfo,
+  HeldSlot,
+  JoinRequest,
+  JoinResult,
+  SyncDetails,
   Attachment,
   BrowserHostsReport,
   BrowsersInfo,
@@ -667,6 +671,43 @@ export const api = {
   /** Removes a device slot (POST /api/slots/remove) with a re-entry; answers the slot removed. */
   removeDeviceSlot: async (reEntry: ReEntry, id: string): Promise<SlotInfo> =>
     json<SlotInfo>(await sendSecret("POST", "/api/slots/remove", buildSecretFrame([...reEntryFields(reEntry), id]))),
+
+  /** How this computer syncs the vault. Costs the app memory: when a dialog opens or after a change, never regularly. */
+  syncDetails: async (): Promise<SyncDetails> => json<SyncDetails>(await request("GET", "/api/sync")),
+
+  /** Syncs the open vault through a folder from now on; the first sync follows in the background. */
+  setUpSync: async (folder: string, exchange: string, label: string): Promise<void> => {
+    await request("POST", "/api/sync", { kind: "json", value: { folder, exchange, label } });
+  },
+
+  syncNow: async (): Promise<void> => {
+    await request("POST", "/api/sync/now");
+  },
+
+  /** Stops the sync on this computer; false: at once, without bringing the last changes to the others. */
+  leaveSync: async (tellOthers: boolean): Promise<"LEFT" | "FAILED" | "RUNNING"> =>
+    (await json<{ result: "LEFT" | "FAILED" | "RUNNING" }>(await request("POST", "/api/sync/leave", { kind: "json", value: { tellOthers } }))).result,
+
+  /** Makes a vault from the files in a sync folder and opens it. RUNNING: ask joinResult; it may open the vault later. */
+  joinVault: async (join: JoinRequest, keyFile: Uint8Array | null, master: string): Promise<JoinResult> =>
+    json<JoinResult>(await sendSecret("POST", "/api/sync/join",
+      buildSecretFrame([join.name, join.folder, join.file, join.epoch, join.label, keyFile, master]))),
+
+  /** What became of the last join; an error if it failed. No activity for the auto-lock. */
+  joinResult: async (): Promise<JoinResult> => json<JoinResult>(await request("GET", "/api/sync/join")),
+
+  /** The unlock methods of other computers that wait for the user; asked again when `slotNews` changes. */
+  heldSlots: async (): Promise<HeldSlot[]> => json<HeldSlot[]>(await request("GET", "/api/sync/slots")),
+
+  /** Takes a new master passphrase of another computer over, by typing it. */
+  takeOverMaster: async (token: string, keyFile: Uint8Array | null, master: string): Promise<void> => {
+    await sendSecret("POST", "/api/sync/slots/master", buildSecretFrame([token, keyFile, master]));
+  },
+
+  /** Takes any other change over ("confirm"), or keeps the own one in a conflict ("keep"). */
+  decideSlot: async (decision: "confirm" | "keep", reEntry: ReEntry, token: string): Promise<void> => {
+    await sendSecret("POST", `/api/sync/slots/${decision}`, buildSecretFrame([...reEntryFields(reEntry), token]));
+  },
 
   /** The open rotation list of the last re-key; 409 NO_ROTATION without one. */
   rotation: async (): Promise<RotationList> => json<RotationList>(await request("GET", "/api/rotation")),

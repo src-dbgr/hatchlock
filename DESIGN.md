@@ -2698,6 +2698,10 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   configuration under a new id, then the state key `sync` with this device in one transaction.
   `registerDevice` adds this device after it took a new id and marks an old id as removed, but only once its
   snapshot was merged: every device ignores the files of a removed one.
+* **The web app** (`SyncDialog`, `JoinVaultDialog`). *Sync* in the header sets the sync up, shows it, stops it and asks "Was this you?" about
+  unlock methods of other computers, which a banner announces; the page asks for them once and whenever `slotNews` changes. *Add a synced vault* in the
+  vault menu joins. Its dialog stays modal until the outcome is known, since the join may open the new vault at any moment; a folder that never
+  answers is left by locking the app.
 * **Joining** (`POST /api/sync/join`). `JoinJob` runs `SwitchableVault.join` on a thread of its own, which owns the passphrase and the key
   file and wipes them at the end; the request waits 15 s, and its outcome is told until the next lock.
   One join at a time; it never switches away from a vault that the user went to after asking for it.
@@ -2730,7 +2734,7 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   cycle ended, if need be on the schedule's thread. `GET /api/state` says how far the sync is (`SyncOverview`, without
   paths; it never waits for the folder, but like every request for a merge or snapshot in progress) and carries a number that is another one after every merge that changed entries or settings, so
   an open tab loads its lists again. *Sync now* (`POST /api/sync/now`, `SyncCycle.runAsked`) starts a cycle whatever failed before, at most 6 times an hour; the waiting
-  times of single files and the budgets per hour, which bound what a hostile folder costs, stay. The web app has no page for the sync yet, so only a client of the API can set a vault up.
+  times of single files and the budgets per hour, which bound what a hostile folder costs, stay.
 * **`ext.sync` on every edit.** Every write that changes an entry's content (a new `rev`) sets
   the entry's `ext.sync` (F7 §12.3): its version vector with one more edit of this device, its
   bases, and `rev`. Edits of a version without sync since (a `rev` above `ext.sync.rev`) are

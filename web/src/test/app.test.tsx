@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { pageProof } from "../lib/instanceProof";
 import { RETRY_DELAY_MS } from "../lib/stopped";
 import { TOKEN_KEY } from "../lib/token";
-import { installMock, renderApp, SAMPLE_MASTER, waitForVault } from "./harness";
+import { installMock, renderApp, SAMPLE_MASTER, waitForVault, startedUp } from "./harness";
 
 describe("session token", () => {
   it("adopts a new #token from a second start (hashchange), strips it and reloads", async () => {
@@ -151,6 +151,7 @@ describe("the tab after the app is gone", () => {
     await waitForVault();
     await screen.findByText("github.com"); // the list is loaded: on a slow machine it asks for a proof of its own
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
+    await startedUp(mock);
     const calls = mock.calls.length;
     const proofs = mock.proofs.length;
     mock.server.quit = true; // no answer at all from now on
@@ -180,6 +181,7 @@ describe("the tab after the app is gone", () => {
     const app = renderApp();
     await waitForVault();
     await screen.findByText("github.com");
+    await startedUp(mock);
     const proofs = mock.proofs.length;
     mock.server.quit = true;
     act(() => {
@@ -231,6 +233,7 @@ describe("a program that took the app's address", () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole("heading", { name: /Unlock/ });
+    await startedUp(mock);
     const calls = mock.calls.length;
     mock.proof.answer = squatter; // the app stopped; something else answers at its address
 
@@ -248,6 +251,7 @@ describe("a program that took the app's address", () => {
     const mock = installMock({ initial: "locked" });
     renderApp();
     await screen.findByRole("heading", { name: /Unlock/ });
+    await startedUp(mock);
     const calls = mock.calls.length;
     const proofs = mock.proofs.length;
 
@@ -270,6 +274,7 @@ describe("a program that took the app's address", () => {
     const mock = installMock();
     renderApp();
     await waitForVault();
+    await startedUp(mock);
     const calls = mock.calls.length;
     mock.proof.answer = () => new Response("<html>a page</html>", { status: 200, headers: { "Content-Type": "text/html" } });
     act(() => {
@@ -283,6 +288,7 @@ describe("a program that took the app's address", () => {
     const mock = installMock();
     renderApp();
     await waitForVault();
+    await startedUp(mock);
     const calls = mock.calls.length;
     const answers = [() => Promise.reject(new TypeError("Failed to fetch")), squatter]; // the app stopped, then its address was taken
     mock.proof.answer = (nonce) => answers.shift()!(nonce);

@@ -398,6 +398,29 @@ file `<name>.db` in `~/.hatchlock/`; the first one is called `vault`.
   version* deletes the second version for good. Until then both are ordinary
   entries: you can open, copy and edit either.
 
+## Sync a vault between your computers
+
+Hatchlock keeps a vault the same on several computers through a folder that something else takes to all of them: a sync
+service such as Dropbox, iCloud Drive or Syncthing, or a mounted network drive. Hatchlock itself never connects to the
+internet, and there is no account.
+
+**On the first computer:** unlock the vault, choose **Sync** in the header, and enter the full path of the sync folder, a name for the
+vault's folder in it and a name for this computer. **On every other computer:** open the vault menu, choose **Add a synced
+vault…**, and enter the full path of the vault's own folder (e.g. `/home/me/Dropbox/family`) and the vault's master passphrase (and key file,
+if it has one).
+
+- **Only the sync folder belongs into the cloud, not the vault itself.** The vault stays in Hatchlock's own folder on each computer;
+  the sync folder holds complete encrypted copies of it. Whoever can read that folder can try to guess the master passphrase, and your sync
+  service may keep old copies, which open with the passphrase of their time. Use a long passphrase, or a key file kept out of that folder.
+- **Changes on two computers:** different entries are simply merged. If one entry was changed on both, the later change is the entry and
+  the other one is kept beside it as a second version, for you to keep or delete.
+- **Unlock methods are asked about.** If a master passphrase, recovery code, passkey or device was changed, added or removed on another
+  computer, that applies on this one only after you say that it was you. Typing the new master passphrase at the unlock says so too: from
+  then on the former one no longer opens the vault here. If it was **not** you, take nothing
+  over, stop syncing on all computers, and see "Something leaked?" above.
+- **Stop syncing here…** in the same dialog ends it on this computer. The vault stays, and the other computers go on.
+- A vault that syncs cannot be re-keyed: stop syncing on all computers first.
+
 ## Share some logins with someone
 
 To give a few logins (or cards, notes, other entries) to another person who uses Hatchlock, export just

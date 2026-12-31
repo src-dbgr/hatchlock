@@ -25,6 +25,7 @@ import { RekeyDialog } from "../components/RekeyDialog";
 import { RotationDialog } from "../components/RotationDialog";
 import { BrowserRequests } from "../components/BrowserRequests";
 import { BrowsersDialog } from "../components/BrowsersDialog";
+import { HeldSlotsBanner, SyncDialog, SyncStateIcon, syncButtonText, useHeldSlots } from "../components/SyncDialog";
 import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { getLocale, t, useI18n } from "../i18n";
@@ -46,6 +47,7 @@ type DialogState =
   | { kind: "rekey" }
   | { kind: "rotation" }
   | { kind: "browsers" }
+  | { kind: "sync" }
   | { kind: "renameTag"; tag: string; count: number }
   | { kind: "health"; focus?: string }
   | { kind: "deleteVersion"; entry: Entry; main: ConflictMark["main"] }
@@ -96,6 +98,8 @@ export function Vault() {
       cancelled = true;
     };
   }, [handleError, loadCount, info.merges]);
+
+  const held = useHeldSlots();
 
   useIdleTimeout(
     info.idleLockSeconds,
@@ -388,6 +392,9 @@ export function Vault() {
               <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "security" })}>
                 <ShieldIcon /> <span>{t("vault.top.security")}</span>
               </button>
+              <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "sync" })} title={syncButtonText(info.sync)}>
+                <SyncStateIcon sync={info.sync} /> <span>{t("sync.header")}</span>
+              </button>
               <button type="button" className="button button-ghost" onClick={() => setDialog({ kind: "browsers" })}>
                 <GlobeIcon /> <span>{t("vault.top.browsers")}</span>
               </button>
@@ -414,6 +421,7 @@ export function Vault() {
               </button>
             </section>
           ) : null}
+          <HeldSlotsBanner held={held} waits={info.masterAtUnlock === "WAITS"} onReview={() => setDialog({ kind: "sync" })} />
           <BrowserRequests entries={entries} onEntriesChanged={reloadEntries} />
           {showTrash ? (
             <TrashView onBack={closeTrash} onRestored={upsert} />
@@ -702,6 +710,7 @@ export function Vault() {
         ) : null}
         {dialog?.kind === "rotation" ? <RotationDialog onClose={closeDialog} entries={entries} onEntriesChanged={reloadEntries} /> : null}
         {dialog?.kind === "browsers" ? <BrowsersDialog onClose={closeDialog} /> : null}
+        {dialog?.kind === "sync" ? <SyncDialog held={held} onClose={closeDialog} /> : null}
         {dialog?.kind === "health" ? <HealthDialog focus={dialog.focus} onClose={closeDialog} onShow={showEntry} onTrashed={(trashed) => changeEntries((list) => list.filter((e) => e.id !== trashed.id))} /> : null}
         {dialog?.kind === "renameTag" ? <RenameTagDialog tag={dialog.tag} count={dialog.count} onClose={closeDialog} onRenamed={tagRenamed} /> : null}
         {dialog?.kind === "quit" ? (

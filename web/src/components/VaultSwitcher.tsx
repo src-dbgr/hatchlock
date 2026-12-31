@@ -4,7 +4,8 @@ import type { VaultList } from "../api/types";
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
 import { ConfirmDialog } from "./Dialog";
-import { CheckIcon, ChevronIcon, EditIcon, PlusIcon, VaultIcon } from "./Icons";
+import { CheckIcon, ChevronIcon, EditIcon, PlusIcon, SyncIcon, VaultIcon } from "./Icons";
+import { JoinVaultDialog } from "./JoinVaultDialog";
 import { ManageVaultsDialog } from "./ManageVaultsDialog";
 import { NewVaultDialog } from "./NewVaultDialog";
 
@@ -29,6 +30,7 @@ export function VaultSwitcher({ unlocked, ref, onMerged }: VaultSwitcherProps) {
   const [list, setList] = useState<VaultList | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [joining, setJoining] = useState(false);
   const [managing, setManaging] = useState(false);
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -213,6 +215,20 @@ export function VaultSwitcher({ unlocked, ref, onMerged }: VaultSwitcherProps) {
                 className="menu-item"
                 onClick={() => {
                   close(true);
+                  setJoining(true);
+                }}
+              >
+                <SyncIcon /> <span className="menu-item-label">{t("sync.join.menu")}</span>
+              </button>
+            </li>
+            <li role="none">
+              <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                className="menu-item"
+                onClick={() => {
+                  close(true);
                   setManaging(true);
                 }}
               >
@@ -239,6 +255,7 @@ export function VaultSwitcher({ unlocked, ref, onMerged }: VaultSwitcherProps) {
         </ConfirmDialog>
       ) : null}
       {managing ? <ManageVaultsDialog unlocked={unlocked} onClose={() => setManaging(false)} {...(onMerged ? { onMerged } : {})} /> : null}
+      {joining ? <JoinVaultDialog existing={(list?.vaults ?? []).map((v) => v.name)} unlocked={unlocked} onClose={() => setJoining(false)} /> : null}
       {creating ? (
         <NewVaultDialog
           existing={(list?.vaults ?? []).map((v) => v.name)}

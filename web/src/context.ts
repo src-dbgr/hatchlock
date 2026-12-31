@@ -20,6 +20,8 @@ export interface AppServices {
   quit: () => Promise<void>;
   /** Re-reads GET /api/state without changing the screen. */
   refreshInfo: () => Promise<void>;
+  /** A join of a synced vault goes on, and the dialog that waited for it is gone: the app waits for it instead. */
+  waitForJoin: () => void;
   /** Re-reads GET /api/state and shows the matching screen (after switching vaults). */
   reload: () => Promise<void>;
 }

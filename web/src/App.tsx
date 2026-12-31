@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, forgetProof, isFatal, setSessionToken } from "./api/client";
 import type { StateInfo } from "./api/types";
+import { JoinRunningDialog, joinRuns } from "./components/JoinVaultDialog";
 import { AlertIcon, PowerIcon } from "./components/Icons";
 import { ToastRegion, useToasts } from "./components/Toasts";
 import { AppContext, type AppServices } from "./context";
@@ -177,9 +178,25 @@ export function App() {
 
   refreshRef.current = refresh;
 
+  // Right after an unlock, once: the passphrase typed was the new one of another computer.
+  const unlockedRef = useRef(false);
+  useEffect(() => {
+    if (!unlockedRef.current || info?.state !== "UNLOCKED") return;
+    unlockedRef.current = false;
+    if (info.masterAtUnlock === "TAKEN_OVER") notify(t("sync.unlock.takenOver"), "success");
+  }, [info, notify, t]);
+
   useEffect(() => {
     if (token !== null) void refresh();
   }, [token, refresh]);
+
+  // The page was loaded anew while a synced vault is being added: that may still open it, so the user waits (JoinVaultDialog).
+  const [joins, setJoins] = useState(false);
+  const answered = info !== null;
+  useEffect(() => {
+    if (!answered) return;
+    void joinRuns().then(setJoins);
+  }, [answered]);
 
   // A second start of the app opens this same tab URL with a new #token (same document,
   // so only "hashchange" fires): adopt it, strip it from the address bar, reload the state.
@@ -337,7 +354,7 @@ export function App() {
     () =>
       info === null
         ? null
-        : { info, clipboard, notify, handleError, lock, quit, refreshInfo, reload: () => refresh() },
+        : { info, clipboard, notify, handleError, lock, quit, refreshInfo, waitForJoin: () => setJoins(true), reload: () => refresh() },
     [info, clipboard, notify, handleError, lock, quit, refreshInfo, refresh],
   );
 
@@ -394,11 +411,15 @@ export function App() {
     if (services === null) return <LoadingScreen />;
     return (
       <AppContext.Provider value={services}>
+        {joins ? <JoinRunningDialog onClose={() => setJoins(false)} /> : null}
         {screen.kind === "create" ? <CreateVault key={info?.vault.name} onCreated={() => void refresh()} /> : null}
         {screen.kind === "locked" ? (
           <Unlock
             notice={screen.notice}
-            onUnlocked={() => void refresh()}
+            onUnlocked={() => {
+              unlockedRef.current = true;
+              void refresh();
+            }}
             onNoVault={() => void refresh()}
             onForgot={() => setScreen({ kind: "recover", interrupted: false })}
           />
@@ -411,7 +432,7 @@ export function App() {
           />
         ) : null}
         {screen.kind === "tooNew" ? <TooNew /> : null}
-        {screen.kind === "vault" ? <Vault /> : null}
+        {screen.kind === "vault" ? <Vault key={info?.vault.name} /> : null}
       </AppContext.Provider>
     );
   }
