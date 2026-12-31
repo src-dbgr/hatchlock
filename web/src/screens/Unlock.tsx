@@ -43,7 +43,10 @@ export function Unlock({
   const [busy, setBusy] = useState(false);
   // Show the picker also when a preloaded key file turned out wrong or the server asks for one.
   const [forcePicker, setForcePicker] = useState(false);
-  const needsPicker = (info.keyFile.required && !info.keyFile.preloaded) || forcePicker || waiting?.keyFile === true;
+  const needsOwn = (info.keyFile.required && !info.keyFile.preloaded) || forcePicker;
+  /** The picker is only there for the new master passphrase of another computer. */
+  const forNew = !needsOwn && waiting?.keyFile === true;
+  const needsPicker = needsOwn || forNew;
 
   const fail = (message: string, field: "passphrase" | "keyFile") => {
     setError(message);
@@ -56,7 +59,7 @@ export function Unlock({
     if (!needsPicker) return null;
     const read = await readKeyFileInput(fileInput.current);
     // only the new master passphrase of another computer needs it: the one of this vault does without
-    if (read === "missing" && !forcePicker && !(info.keyFile.required && !info.keyFile.preloaded)) return null;
+    if (read === "missing" && forNew) return null;
     return read === "missing" ? "invalid" : read;
   };
 
@@ -90,10 +93,10 @@ export function Unlock({
       const failure = unlockFailure(err);
       if (failure !== "wrongKeyFile" && failure !== "keyFileRequired") field.value = "";
       if (failure === "wrongMaster") {
-        fail(UNLOCK_FAILURE_MESSAGES.wrongMaster, "passphrase");
+        fail(forNew && keyFile === null ? t("sync.unlock.wrongOrNoKeyFile") : UNLOCK_FAILURE_MESSAGES.wrongMaster, "passphrase");
       } else if (failure === "wrongKeyFile" || failure === "keyFileRequired") {
         if (fileInput.current) fileInput.current.value = "";
-        setForcePicker(true);
+        if (!forNew) setForcePicker(true); // else it is shown already, and may be left empty again
         fail(UNLOCK_FAILURE_MESSAGES[failure], "keyFile");
       } else if (err instanceof ApiError && err.status === 409) {
         onNoVault();
@@ -142,7 +145,7 @@ export function Unlock({
           />
           {needsPicker ? (
             <div className="field">
-              <label htmlFor={fileId}>{t("auth.keyFile.label")}</label>
+              <label htmlFor={fileId}>{t(forNew ? "sync.unlock.keyFile" : "auth.keyFile.label")}</label>
               <input
                 ref={fileInput}
                 id={fileId}
@@ -160,10 +163,11 @@ export function Unlock({
                 }}
               />
               <p id={fileHintId} className="field-hint">
-                {rich("auth.keyFile.hint", { fileName: <span className="mono">{keyFileName(info.vault.name)}</span> })}
+                {forNew ? t("sync.unlock.keyFileHint") : rich("auth.keyFile.hint", { fileName: <span className="mono">{keyFileName(info.vault.name)}</span> })}
               </p>
             </div>
-          ) : info.keyFile.required && info.keyFile.preloaded ? (
+          ) : null}
+          {!needsOwn && info.keyFile.required && info.keyFile.preloaded ? (
             <p className="keyfile-note small">
               <ShieldIcon className="icon-inline" /> {t("auth.unlock.keyFilePreloaded")}
             </p>

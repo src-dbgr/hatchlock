@@ -200,27 +200,67 @@ describe("unlock methods of other computers", () => {
     expect([text(frame[2]!), text(frame[3]!)]).toEqual([SAMPLE_MASTER, "c".repeat(64)]);
   });
 
-  it("keeps the own recovery code or master passphrase in a conflict", async () => {
+  it("decides a conflict only after the user said which side stays", async () => {
     const mock = synced();
     mock.server.hold(mockHeldSlot("a", "recovery", { conflict: true }));
     mock.server.hold(mockHeldSlot("b", "master", { conflict: true }), { master: NEW });
     const { user, dialog } = await decide("New recovery code");
-    expect(within(dialog).getByText(/Choose which one stays/)).toBeTruthy();
-    await user.type(within(dialog).getByLabelText("Master passphrase on this computer"), SAMPLE_MASTER);
-    await user.click(within(dialog).getByRole("button", { name: "Keep the one of this computer" }));
+    expect(within(dialog).queryByLabelText("Master passphrase on this computer")).toBeNull();
+    expect(within(dialog).queryByText(/Destroy the old sheet/)).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Continue" }));
+    expect(formError()).toBe("Choose which one stays.");
+    expect({ violations: await axeViolations() }).toEqual({ violations: [] });
+    await user.click(within(dialog).getByRole("radio", { name: "Use the one from the other computer" }));
+    expect(within(dialog).getByText(/Destroy the old sheet/)).toBeTruthy();
+    await user.click(within(dialog).getByRole("radio", { name: "Keep the one of this computer" }));
+    expect(within(dialog).queryByText(/Destroy the old sheet/)).toBeNull();
+    await user.type(within(dialog).getByLabelText("Master passphrase on this computer"), `${SAMPLE_MASTER}{Enter}`);
     await waitFor(() => expect(mock.server.held).toHaveLength(1));
+    expect(mock.callsTo("POST", "/api/sync/slots/keep")).toHaveLength(1);
+    expect(mock.callsTo("POST", "/api/sync/slots/confirm")).toHaveLength(0);
 
     await user.click(await screen.findByRole("button", { name: "Decide: New master passphrase" }));
     const next = await screen.findByRole("dialog", { name: "Was this you?" });
+    await user.click(within(next).getByRole("radio", { name: "Use the one from the other computer" }));
     await user.type(within(next).getByLabelText("New master passphrase"), "half typed");
-    await user.click(within(next).getByRole("button", { name: "Keep the one of this computer" }));
+    await user.click(within(next).getByRole("radio", { name: "Keep the one of this computer" }));
     const own = within(next).getByLabelText<HTMLInputElement>("Master passphrase on this computer");
     expect(own.value).toBe("");
     await user.type(own, SAMPLE_MASTER);
-    await user.click(within(next).getByRole("button", { name: "Keep the one of this computer" }));
+    await user.click(within(next).getByRole("button", { name: "Keep it" }));
     await waitFor(() => expect(mock.server.held).toHaveLength(0));
     expect(mock.callsTo("POST", "/api/sync/slots/keep")).toHaveLength(2);
     expect(mock.callsTo("POST", "/api/sync/slots/master")).toHaveLength(0);
+  });
+
+  it("offers only the own side if the other cannot be taken over", async () => {
+    const mock = synced();
+    mock.server.hold(mockHeldSlot("a", "recovery", { conflict: true, possible: false }));
+    const { dialog } = await decide("New recovery code");
+    expect(within(dialog).getAllByRole("radio")).toHaveLength(1);
+  });
+
+  it("says that the list could not be read, and asks again", async () => {
+    const mock = synced();
+    mock.server.hold(mockHeldSlot("a", "recovery"));
+    let refused = 0;
+    mock.overrides.push((_, url) => (url === "/api/sync/slots" && refused++ < 2 ? new Response('{"error":"x","reason":"VAULT_STORAGE"}', { status: 500 }) : null));
+    const { user, dialog } = await openSync();
+    await user.click(await within(dialog).findByRole("button", { name: "Try again" }));
+    expect(await within(dialog).findByText("New recovery code")).toBeTruthy();
+    expect(within(dialog).queryByText(/could not be read/)).toBeNull();
+  });
+
+  it("asks for the list again after a decision that failed", async () => {
+    const mock = synced();
+    mock.server.hold(mockHeldSlot("a", "recovery"));
+    const { user, dialog } = await decide("New recovery code");
+    const before = mock.callsTo("GET", "/api/sync/slots").length;
+    mock.overrides.push((_, url) => (url === "/api/sync/slots/confirm" ? new Response('{"error":"x","reason":"VAULT_STORAGE"}', { status: 500 }) : null));
+    await user.type(within(dialog).getByLabelText("Master passphrase on this computer"), SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Yes, take it over" }));
+    await waitFor(() => expect(mock.callsTo("GET", "/api/sync/slots").length).toBeGreaterThan(before));
+    expect(within(dialog).getByLabelText<HTMLInputElement>("Master passphrase on this computer").value).toBe("");
   });
 
   it("says that a change is gone, and does not offer an impossible one", async () => {
@@ -255,7 +295,7 @@ describe("a new master passphrase at the unlock", () => {
     renderApp();
     await waitForVault();
     await user.click(screen.getByRole("button", { name: "Lock" }));
-    expect(await screen.findByText(/You can already type the new one\.$/)).toBeTruthy();
+    expect(await screen.findByText(/If you type the new one here, it applies on this computer too/)).toBeTruthy();
     expect({ violations: await axeViolations() }).toEqual({ violations: [] });
     mock.server.masterAtUnlock = "TAKEN_OVER";
     await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
@@ -269,9 +309,29 @@ describe("a new master passphrase at the unlock", () => {
     mock.server.waitingMaster = { keyFile: true };
     const user = userEvent.setup();
     renderApp();
-    expect(await screen.findByText(/with its key file/)).toBeTruthy();
-    expect(screen.getByLabelText("Key file")).toBeTruthy();
+    expect(await screen.findByLabelText("Key file of the new master passphrase")).toBeTruthy();
+    expect(screen.getByText(/Leave it empty if you type the former one/)).toBeTruthy();
+    expect(screen.queryByText(/This vault is protected with a key file/)).toBeNull();
+    await user.type(screen.getByLabelText("Master passphrase"), NEW);
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    await waitFor(() => expect(formError()).toMatch(/choose its key file too/));
     await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    await waitForVault();
+  });
+
+  it("goes on using the key file given at the start for the former one", async () => {
+    const mock = installMock({ keyFile: "preloaded" });
+    mock.server.waitingMaster = { keyFile: true };
+    const user = userEvent.setup();
+    renderApp();
+    const picker = await screen.findByLabelText("Key file of the new master passphrase");
+    await user.upload(picker, new File([DEV_KEY_FILE.replace(/[A-Z2-7]{4}/, "AAAA")], "other.key"));
+    await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    await waitFor(() => expect(formError()).not.toBeNull());
+    expect(screen.getByLabelText("Key file of the new master passphrase"), "it may be left empty again").toBeTruthy();
+    if (screen.getByLabelText<HTMLInputElement>("Master passphrase").value === "") await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
     await user.click(screen.getByRole("button", { name: "Unlock" }));
     await waitForVault();
   });

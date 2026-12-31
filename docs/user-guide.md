@@ -414,8 +414,9 @@ if it has one).
   service may keep old copies, which open with the passphrase of their time. Use a long passphrase, or a key file kept out of that folder.
 - **Changes on two computers:** different entries are simply merged. If one entry was changed on both, the later change is the entry and
   the other one is kept beside it as a second version, for you to keep or delete.
-- **Unlock methods are asked about.** A new master passphrase, recovery code, passkey or device from another computer applies on this one
-  only after you say that it was you. A new master passphrase can already be typed at the unlock. If it was **not** you, take nothing
+- **Unlock methods are asked about.** If a master passphrase, recovery code, passkey or device was changed, added or removed on another
+  computer, that applies on this one only after you say that it was you. Typing the new master passphrase at the unlock says so too: from
+  then on the former one no longer opens the vault here. If it was **not** you, take nothing
   over, stop syncing on all computers, and see "Something leaked?" above.
 - **Stop syncing here…** in the same dialog ends it on this computer. The vault stays, and the other computers go on.
 - A vault that syncs cannot be re-keyed: stop syncing on all computers first.

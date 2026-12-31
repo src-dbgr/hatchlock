@@ -27,7 +27,7 @@ export const sync = {
   "sync.setUp.folderHint": "The full path of an existing folder on this computer, e.g. /home/me/Dropbox or C:\\Users\\me\\Dropbox.",
   "sync.setUp.folderMissing": "Enter the sync folder.",
   "sync.setUp.exchange": "Name of the vault’s folder in it",
-  "sync.setUp.exchangeHint": "Hatchlock makes this folder. All computers use the same one.",
+  "sync.setUp.exchangeHint": "Hatchlock makes this folder. On your other computers, choose “Add a synced vault…” in the vault menu instead of setting the sync up again.",
   "sync.setUp.label": "Name of this computer",
   "sync.setUp.labelHint": "Your other computers show it, e.g. “MacBook”.",
   "sync.setUp.labelMissing": "Enter a name for this computer.",
@@ -42,7 +42,7 @@ export const sync = {
   "sync.status.complete": "Last synced {time}.",
   "sync.status.waiting": "A change made here is not in the folder yet.",
   "sync.status.now": "Sync now",
-  "sync.status.nowDone": "Sync started.",
+  "sync.status.nowDone": "Sync requested.",
   "sync.status.folder": "Folder",
   "sync.status.devices": "Computers",
   "sync.status.self": "this computer",
@@ -50,7 +50,7 @@ export const sync = {
   "sync.status.nameless": "A computer without a name",
   "sync.status.unnamed": "Computer without a name ({id})",
   "sync.problem.NO_FOLDER": "The sync folder cannot be opened. Check that the drive is connected and your sync service is running.",
-  "sync.problem.REMOVED": "This computer was removed from the sync on another computer. Stop syncing here, or set it up again.",
+  "sync.problem.REMOVED": "This computer was removed from the sync on another computer. Stop syncing here; then you can set it up again.",
   "sync.problem.LEAVING": "Stopping the sync is not finished. Try again, or stop without telling the other computers.",
   "sync.problem.SPLIT":
     "Another computer syncs as if it were this one, probably from a copy of this computer’s files. Stop syncing here, then set it up again.",
@@ -114,8 +114,8 @@ export const sync = {
   "sync.held.wrongNew": "This is not the new master passphrase from the other computer.",
   "sync.held.dropsKeyFile":
     "The new master passphrase works without a key file. If you take it over, this vault opens on this computer without its key file.",
-  "sync.held.conflict.master": "The master passphrase was changed on this computer too. Choose which one stays.",
-  "sync.held.conflict.recovery": "A new recovery code was made on this computer too. Choose which one stays: only its sheet will be valid.",
+  "sync.held.conflict.master": "The master passphrase was changed on this computer too.",
+  "sync.held.conflict.recovery": "A new recovery code was made on this computer too. Only the sheet of the one that stays will be valid.",
   "sync.held.recoveryText": "The recovery code from the other computer then replaces the one of this computer. Destroy the old sheet.",
   "sync.held.addedText": "It can then open the vault on this computer too.",
   "sync.held.removedText": "It can then no longer open the vault on this computer.",
@@ -127,6 +127,19 @@ export const sync = {
   "sync.held.currentMaster": "Master passphrase on this computer",
 
   // Add a synced vault to this computer
+  "sync.held.claims": "The name and the time are what the other computer’s file says.",
+  "sync.held.choose": "Choose which one stays.",
+  "sync.held.keepSubmit": "Keep it",
+  "sync.held.takeSubmit": "Take it over",
+  "sync.held.needsKeyFile": "From then on this vault needs that key file on this computer too; a former key file no longer opens it.",
+  "sync.held.failed": "Whether unlock methods were changed on another computer could not be read just now.",
+  "sync.held.retry": "Try again",
+  "sync.unlock.keyFile": "Key file of the new master passphrase",
+  "sync.unlock.keyFileHint": "Only for the new master passphrase. Leave it empty if you type the former one.",
+  "sync.unlock.wrongOrNoKeyFile": "The master passphrase is wrong. If you typed the new one from the other computer, choose its key file too.",
+  "sync.join.doneNoTime": "The vault was added, as {device} had it. Newer changes follow by themselves.",
+  "sync.join.again": "The folder may hold more than one state of the vault, so nothing was added yet. Add it again to choose one.",
+  "sync.join.lost": "There was no answer, and the vault was not added. Try again.",
   "sync.join.menu": "Add a synced vault…",
   "sync.join.title": "Add a synced vault",
   "sync.join.lead":
@@ -147,7 +160,7 @@ export const sync = {
   "sync.join.cancelHint": "If the folder does not answer: this ends it and locks Hatchlock.",
   "sync.join.ended": "Hatchlock was locked or another vault was opened, so the vault was not added.",
   "sync.join.done": "The vault was added, as {device} had it on {time}. Newer changes follow by themselves.",
-  "sync.join.doneRemoved": "Another file says that this computer was removed from the sync. Check whether the vault is up to date.",
+  "sync.join.doneRemoved": "Another file says that {device} was removed from the sync, so what it had may be out of date. Check the vault.",
   "sync.join.choice.lead":
     "The folder may hold more than one state of the vault. Nothing was added yet. What stands here is what the files say of themselves.",
   "sync.join.choice.legend": "Which one do you want to continue with?",
@@ -158,7 +171,7 @@ export const sync = {
   "sync.join.choice.devices": { one: "{count} device", other: "{count} devices" } satisfies Message,
   "sync.join.choice.replaces": "Says that it replaced another state in this folder with a new key (after “Something leaked?”).",
   "sync.join.choice.otherVault": "Is another vault than another state in this folder.",
-  "sync.join.choice.removed": "This computer was removed from the sync since.",
+  "sync.join.choice.removed": "Another file says that {device} was removed from the sync since, so this state may be out of date.",
   "sync.join.choice.unopened": {
     one: "{count} further state does not open with this master passphrase. If you changed the passphrase elsewhere, go back and type the new one.",
     other: "{count} further states do not open with this master passphrase. If you changed the passphrase elsewhere, go back and type the new one.",
@@ -172,8 +185,8 @@ export const sync = {
   "sync.join.choice.submit": "Continue with this one",
 
   // Lock screen and after the unlock
-  "sync.unlock.waiting": "The master passphrase was changed on another computer. You can already type the new one.",
-  "sync.unlock.waitingKeyFile": "The master passphrase was changed on another computer. You can already type the new one, with its key file.",
+  "sync.unlock.waiting": "The master passphrase was changed on another computer. If you type the new one here, it applies on this computer too, and the former one no longer opens the vault.",
+  "sync.unlock.waitingKeyFile": "The master passphrase was changed on another computer. If you type the new one here, with its key file, it applies on this computer too, and the former one no longer opens the vault.",
   "sync.unlock.takenOver": "The new master passphrase from the other computer now applies here too.",
   "sync.unlock.waits":
     "You unlocked with the new master passphrase of another computer. Until you take it over, Hatchlock still asks for the former one when you confirm something.",

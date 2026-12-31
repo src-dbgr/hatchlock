@@ -64,44 +64,68 @@ export function SyncStateIcon({ sync }: { sync: SyncInfo | null | undefined }) {
 
 const NONE: readonly HeldSlot[] = [];
 
+/** How soon a list that could not be read is asked for again. */
+export const HELD_RETRY_MS = 15_000;
+
+export interface HeldSlots {
+  list: readonly HeldSlot[];
+  /** The list could not be read: something may wait that is not in it. */
+  failed: boolean;
+  reload: () => void;
+}
+
 /**
- * The unlock methods of other computers that wait for the user. Asked for once the vault syncs, and again whenever
- * the state says that they may be others (docs/API.md, `slotNews`).
+ * The unlock methods of other computers that wait for the user. Asked for once the vault syncs, again whenever the state
+ * says that they may be others (docs/API.md, `slotNews`), and until there is an answer.
  */
-export function useHeldSlots(): readonly HeldSlot[] {
+export function useHeldSlots(): HeldSlots {
   const { info, handleError } = useApp();
-  const [held, setHeld] = useState(NONE);
+  const [list, setList] = useState(NONE);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const told = useRef(false);
   const syncs = info.sync != null;
+  const reload = useCallback(() => setAttempt((n) => n + 1), []);
   useEffect(() => {
     if (!syncs) {
-      setHeld(NONE);
+      setList(NONE);
+      setFailed(false);
       return;
     }
     let current = true;
+    let timer: number | undefined;
     api.heldSlots().then(
-      (list) => {
-        if (current) setHeld(list);
+      (found) => {
+        if (!current) return;
+        setList(found);
+        setFailed(false);
+        told.current = false;
       },
       (err: unknown) => {
-        if (current && !hasReason(err, "SYNC_OFF")) handleError(err);
+        if (!current || hasReason(err, "SYNC_OFF")) return;
+        setFailed(true);
+        if (!told.current) handleError(err);
+        told.current = true;
+        timer = window.setTimeout(reload, HELD_RETRY_MS);
       },
     );
     return () => {
       current = false;
+      window.clearTimeout(timer);
     };
-  }, [syncs, info.slotNews, handleError]);
-  return held;
+  }, [syncs, info.slotNews, attempt, handleError, reload]);
+  return { list, failed, reload };
 }
 
 /** Above the list: something waits, or the vault was unlocked with a passphrase that is not its own yet. */
 export function HeldSlotsBanner({ count, waits, onReview }: { count: number; waits: boolean; onReview: () => void }) {
   const { t } = useI18n();
-  if (count === 0) return null;
+  if (count === 0 && !waits) return null;
   return (
     <section className="warning rotation-banner" aria-label={t("sync.held.heading")}>
       <AlertIcon />
       <p>
-        {t("sync.held.banner", { count })}
+        {count > 0 ? t("sync.held.banner", { count }) : null}
         {waits ? <> {t("sync.unlock.waits")}</> : null}
       </p>
       <button type="button" className="button button-sm" onClick={onReview}>
@@ -135,15 +159,19 @@ function changeText({ slot, added }: HeldSlot): string {
   return translate(CHANGES[added ? "added" : "removed"][slot.kind]);
 }
 
-function sourceText({ from }: HeldSlot): string {
-  if (from.length === 0) return translate("sync.held.fromUnknown");
-  return from
-    .map((f) => {
-      const device = deviceName(f.label, f.device);
-      const time = f.at === null ? "" : when(f.at);
-      return time === "" ? device : translate("sync.held.from", { device, time });
-    })
-    .join(" · ");
+/** Which computers brought it, as their files say: names of others, each on a line and direction of its own. */
+function Sources({ change: { from } }: { change: HeldSlot }) {
+  const { t } = useI18n();
+  if (from.length === 0) return <div className="small muted">{t("sync.held.fromUnknown")}</div>;
+  return from.map((f, i) => {
+    const device = deviceName(f.label, f.device);
+    const time = f.at === null ? "" : when(f.at);
+    return (
+      <div key={i} className="small muted">
+        <bdi>{time === "" ? device : t("sync.held.from", { device, time })}</bdi>
+      </div>
+    );
+  });
 }
 
 export function deviceName(label: string | null, id: string): string {
@@ -154,7 +182,7 @@ export function deviceName(label: string | null, id: string): string {
 type View = "main" | "leave" | "decide";
 
 /** Sets the folder sync up, says how it goes, ends it, and asks about unlock methods of other computers. */
-export function SyncDialog({ held, onClose }: { held: readonly HeldSlot[]; onClose: () => void }) {
+export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => void }) {
   const { info, notify, handleError, refreshInfo } = useApp();
   const { t } = useI18n();
   const [view, setView] = useState<View>("main");
@@ -201,12 +229,12 @@ export function SyncDialog({ held, onClose }: { held: readonly HeldSlot[]; onClo
   return (
     <Dialog title={title} onClose={onClose} busy={busy} dirty={dirty} viewKey={`${view}${details === null ? "" : syncs ? "-on" : "-off"}`}>
       {view === "leave" ? (
-        <LeaveView held={held.length} onBack={back} onBusyChange={setBusy} onLeft={async () => {
+        <LeaveView held={held.list.length} onBack={back} onBusyChange={setBusy} onLeft={async () => {
           back();
           await changed(t("sync.leave.done"));
         }} />
       ) : view === "decide" && chosen !== null ? (
-        <DecideView key={chosen.token} change={chosen} onBack={back} onBusyChange={setBusy} onDirtyChange={setDirty} onDone={async (text) => {
+        <DecideView key={chosen.token} change={chosen} onBack={back} onBusyChange={setBusy} onDirtyChange={setDirty} onRefused={held.reload} onDone={async (text) => {
           notify(text, "success");
           await refreshInfo();
           back();
@@ -335,10 +363,10 @@ function SetUpForm({ details, onBusyChange, onDirtyChange, onDone }: {
   );
 }
 
-function Status({ sync, details, held, onLeave, onDecide }: {
+function Status({ sync, details, held: { list: held, failed, reload }, onLeave, onDecide }: {
   sync: SyncInfo;
   details: SyncDetails;
-  held: readonly HeldSlot[];
+  held: HeldSlots;
   onLeave: () => void;
   onDecide: (change: HeldSlot) => void;
 }) {
@@ -347,13 +375,25 @@ function Status({ sync, details, held, onLeave, onDecide }: {
   const ro = useReadOnlyControl();
   // removed elsewhere or half left: nothing can be decided here, whatever the list says
   const stopped = sync.problem === "REMOVED" || sync.problem === "LEAVING";
+  const decidable = !stopped && info.readOnly === null;
+  const first = decidable ? held.find((change) => change.possible || change.conflict) : undefined;
+  // What the list lacks is asked for when the dialog opens.
+  const failedAtOpen = useRef(failed);
+  useEffect(() => {
+    if (failedAtOpen.current) reload();
+  }, [reload]);
+  const [asking, setAsking] = useState(false);
   const now = async () => {
+    if (asking) return;
+    setAsking(true);
     try {
       await api.syncNow();
       notify(t("sync.status.nowDone"), "info");
       await refreshInfo();
     } catch (err) {
       handleError(err);
+    } finally {
+      setAsking(false);
     }
   };
   return (
@@ -375,10 +415,22 @@ function Status({ sync, details, held, onLeave, onDecide }: {
         <button type="button" className="button" onClick={onLeave}>
           {t("sync.leave.open")}
         </button>
-        <button type="button" className="button button-primary" onClick={() => void now()} data-autofocus={held.length === 0 || undefined}>
+        <button type="button" className="button button-primary" onClick={() => void now()} aria-disabled={asking || undefined} data-autofocus={first === undefined || undefined}>
           {t("sync.status.now")}
         </button>
       </div>
+      {failed ? (
+        <div className="security-section" role="alert">
+          <p className="warning small">
+            <AlertIcon /> <span>{t("sync.held.failed")}</span>
+          </p>
+          <div className="dialog-actions">
+            <button type="button" className="button button-sm" onClick={reload}>
+              {t("sync.held.retry")}
+            </button>
+          </div>
+        </div>
+      ) : null}
       {held.length > 0 ? (
         <div className="security-section">
           <h3>
@@ -387,11 +439,11 @@ function Status({ sync, details, held, onLeave, onDecide }: {
           <p className="small">{t("sync.held.lead")}</p>
           {ro.reason}
           <ul className="device-slots">
-            {held.map((change, i) => (
+            {held.map((change) => (
               <li key={change.token}>
                 <div>
-                  <strong>{changeText(change)}</strong>
-                  <div className="small muted">{sourceText(change)}</div>
+                  <strong><bdi>{changeText(change)}</bdi></strong>
+                  <Sources change={change} />
                   {!change.possible ? <p className="small">{t("sync.held.notPossible")}</p> : null}
                 </div>
                 {change.possible || change.conflict ? (
@@ -399,11 +451,11 @@ function Status({ sync, details, held, onLeave, onDecide }: {
                     type="button"
                     className="button button-sm"
                     onClick={() => onDecide(change)}
-                    disabled={stopped || info.readOnly !== null}
+                    disabled={!decidable}
                     title={writeTitle(info)}
                     {...ro.a11y}
                     aria-label={t("sync.held.decideLabel", { change: changeText(change) })}
-                    data-autofocus={i === 0 || undefined}
+                    data-autofocus={change === first || undefined}
                   >
                     {t("sync.held.decide")}
                   </button>
@@ -422,7 +474,7 @@ function Status({ sync, details, held, onLeave, onDecide }: {
             {details.devices.map((device) => (
               <li key={device.id}>
                 <div>
-                  <strong>{deviceName(device.label, device.id)}</strong>
+                  <strong><bdi>{deviceName(device.label, device.id)}</bdi></strong>
                   <div className="small muted">
                     {device.self ? `${t("sync.status.self")} · ` : ""}
                     {t("sync.status.added", { date: formatDate(device.added) })}
@@ -503,19 +555,25 @@ function LeaveView({ held, onBack, onBusyChange, onLeft }: {
   );
 }
 
-/** "Was this you?" about one change. A new master passphrase is typed; everything else needs the one of this computer. */
-function DecideView({ change, onBack, onBusyChange, onDirtyChange, onDone }: {
+/**
+ * "Was this you?" about one change. A new master passphrase is typed; everything else needs the one of this computer. In a
+ * conflict the user first says which side stays: nothing is the default, so that no key press decides it.
+ */
+function DecideView({ change, onBack, onBusyChange, onDirtyChange, onRefused, onDone }: {
   change: HeldSlot;
   onBack: () => void;
   onBusyChange: (busy: boolean) => void;
   onDirtyChange: (dirty: boolean) => void;
+  /** Something went wrong: the list may be another one by now. */
+  onRefused: () => void;
   onDone: (text: string) => Promise<void>;
 }) {
   const { info, handleError, refreshInfo } = useApp();
   const { t } = useI18n();
   const isNewMaster = change.added && change.slot.kind === "master";
-  const [keeping, setKeeping] = useState(false);
-  const typesNew = isNewMaster && !keeping;
+  const [side, setSide] = useState<"other" | "own" | null>(change.conflict ? null : "other");
+  const typesNew = isNewMaster && side === "other";
+  const sides = useId();
   const passphrase = useRef<HTMLInputElement>(null);
   const newKeyFile = useRef<HTMLInputElement>(null);
   const ownKeyFile = useReEntryKeyFile();
@@ -544,8 +602,11 @@ function DecideView({ change, onBack, onBusyChange, onDirtyChange, onDone }: {
     return read === "invalid" ? { ok: false, message: t("auth.keyFile.notAKeyFile") } : { ok: true, bytes: read };
   };
 
-  const send = async (keep: boolean) => {
+  const send = async () => {
     if (busy) return;
+    if (side === null) return fail(null, t("sync.held.choose"));
+    if (side === "other" && !change.possible) return; // not offered
+    const keep = side === "own";
     const typed = passphrase.current?.value ?? "";
     if (typed === "") return fail("passphrase", t(typesNew ? "sync.held.enterNew" : "security.error.enterCurrentMaster"));
     setBusy(true);
@@ -575,21 +636,22 @@ function DecideView({ change, onBack, onBusyChange, onDirtyChange, onDone }: {
       } else if (err instanceof ApiError && err.kind === "invalid") {
         clear();
         fail(null, err.message);
-        void refreshInfo(); // the list may be another one by now
+        void refreshInfo();
+        onRefused();
       } else {
         clear();
         handleError(err);
+        onRefused();
       }
     } finally {
       bytes?.fill(0);
     }
   };
 
-  const switchTo = (keep: boolean) => {
+  const choose = (next: "other" | "own") => {
     clear();
     setError(null);
-    setKeeping(keep);
-    window.setTimeout(() => passphrase.current?.focus(), 0);
+    setSide(next);
   };
 
   const text = change.slot.kind === "recovery" && change.added ? "sync.held.recoveryText" : change.added ? "sync.held.addedText" : "sync.held.removedText";
@@ -600,17 +662,33 @@ function DecideView({ change, onBack, onBusyChange, onDirtyChange, onDone }: {
       aria-busy={busy}
       onSubmit={(e) => {
         e.preventDefault();
-        void send(keeping);
+        void send();
       }}
     >
       <p className="dialog-lead">
-        <strong>{changeText(change)}</strong>
-        <br />
-        <span className="small muted">{sourceText(change)}</span>
+        <strong><bdi>{changeText(change)}</bdi></strong>
       </p>
+      <Sources change={change} />
+      <p className="small muted">{t("sync.held.claims")}</p>
       {change.conflict ? <p className="small">{t(change.slot.kind === "master" ? "sync.held.conflict.master" : "sync.held.conflict.recovery")}</p> : null}
-      {keeping ? null : <p className="small">{t(isNewMaster ? "sync.held.masterText" : text)}</p>}
-      {change.dropsKeyFile && !keeping ? (
+      {change.conflict ? (
+        <fieldset className="choice" disabled={busy}>
+          <legend>{t("sync.held.choose")}</legend>
+          {change.possible ? (
+            <label className="choice-option">
+              <input type="radio" name={sides} checked={side === "other"} onChange={() => choose("other")} data-autofocus />
+              <span>{t("sync.held.takeOther")}</span>
+            </label>
+          ) : null}
+          <label className="choice-option">
+            <input type="radio" name={sides} checked={side === "own"} onChange={() => choose("own")} data-autofocus={!change.possible || undefined} />
+            <span>{t("sync.held.keep")}</span>
+          </label>
+        </fieldset>
+      ) : null}
+      {side === "other" ? <p className="small">{t(isNewMaster ? "sync.held.masterText" : text)}</p> : null}
+      {change.needsKeyFile && side === "other" ? <p className="small">{t("sync.held.needsKeyFile")}</p> : null}
+      {change.dropsKeyFile && side !== "own" ? (
         <p className="warning small">
           <AlertIcon /> <span>{t("sync.held.dropsKeyFile")}</span>
         </p>
@@ -618,18 +696,18 @@ function DecideView({ change, onBack, onBusyChange, onDirtyChange, onDone }: {
       <p className="warning small">
         <AlertIcon /> <span>{t("sync.held.notYou")}</span>
       </p>
-      <PassphraseInput
+      {side === null ? null : <PassphraseInput
         key={typesNew ? "new" : "own"}
         label={t(typesNew ? "sync.held.newMaster" : "sync.held.currentMaster")}
         inputRef={passphrase}
         disabled={busy}
-        autoFocus
+        autoFocus={!change.conflict}
         invalid={error?.field === "passphrase"}
         onInput={() => {
           onDirtyChange((passphrase.current?.value ?? "") !== "");
           if (error?.field === "passphrase") setError(null);
         }}
-      />
+      />}
       {typesNew && change.needsKeyFile ? (
         <KeyFilePicker
           label={t("sync.held.newKeyFile")}
@@ -639,7 +717,7 @@ function DecideView({ change, onBack, onBusyChange, onDirtyChange, onDone }: {
           invalid={error?.field === "keyFile"}
           onChange={() => setError(null)}
         />
-      ) : !typesNew && ownKeyFile.needed ? (
+      ) : side !== null && !typesNew && ownKeyFile.needed ? (
         <KeyFilePicker inputRef={ownKeyFile.inputRef} disabled={busy} invalid={error?.field === "keyFile"} onChange={() => setError(null)} />
       ) : null}
       <FormError message={error?.message ?? null} />
@@ -647,21 +725,10 @@ function DecideView({ change, onBack, onBusyChange, onDirtyChange, onDone }: {
         <button type="button" className="button" onClick={onBack} disabled={busy}>
           {t("common.back")}
         </button>
-        {change.conflict && isNewMaster ? (
-          <button type="button" className="button" onClick={() => switchTo(!keeping)} disabled={busy}>
-            {t(keeping ? "sync.held.takeOther" : "sync.held.keep")}
-          </button>
-        ) : change.conflict ? (
-          <button type="button" className="button" onClick={() => void send(true)} disabled={busy}>
-            {t("sync.held.keep")}
-          </button>
-        ) : null}
-        {change.possible || keeping ? (
-          <button type="submit" className="button button-primary" disabled={busy}>
-            {busy ? <span className="spinner" aria-hidden="true" /> : null}
-            {t(keeping ? "sync.held.keep" : change.conflict ? "sync.held.takeOther" : "sync.held.take")}
-          </button>
-        ) : null}
+        <button type="submit" className="button button-primary" disabled={busy}>
+          {busy ? <span className="spinner" aria-hidden="true" /> : null}
+          {t(!change.conflict ? "sync.held.take" : side === "own" ? "sync.held.keepSubmit" : side === "other" ? "sync.held.takeSubmit" : "common.continue")}
+        </button>
       </div>
     </form>
   );

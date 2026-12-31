@@ -421,7 +421,7 @@ export function Vault() {
               </button>
             </section>
           ) : null}
-          <HeldSlotsBanner count={held.length} waits={info.masterAtUnlock === "WAITS"} onReview={() => setDialog({ kind: "sync" })} />
+          <HeldSlotsBanner count={held.list.length} waits={info.masterAtUnlock === "WAITS"} onReview={() => setDialog({ kind: "sync" })} />
           <BrowserRequests entries={entries} onEntriesChanged={reloadEntries} />
           {showTrash ? (
             <TrashView onBack={closeTrash} onRestored={upsert} />

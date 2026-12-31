@@ -31,8 +31,8 @@ function choicesOf(err: ApiError): JoinChoices {
   };
 }
 
-/** No answer, or too many requests: this says nothing about the join. */
-const saysNothing = (err: unknown): boolean => err instanceof ApiError && (err.kind === "network" || err.status === 429) && !err.superseded;
+/** No answer (or the token was replaced on the way), or too many requests: this says nothing about the join. */
+const saysNothing = (err: unknown): boolean => err instanceof ApiError && (err.kind === "network" || err.status === 429);
 
 /**
  * Asks for the outcome of the join until there is one (JOINED, NONE, or the error that ended it, which is thrown); a
@@ -76,8 +76,10 @@ function useJoinNews() {
       notify(t("sync.join.ended"), "info");
       return;
     }
-    notify(t("sync.join.done", { device: deviceName(result.device, ""), time: result.publishedAt === null ? "" : when(result.publishedAt) }), "success");
-    if (result.removed) notify(t("sync.join.doneRemoved"), "info");
+    const device = deviceName(result.device, "");
+    const time = result.publishedAt === null ? "" : when(result.publishedAt);
+    notify(time === "" ? t("sync.join.doneNoTime", { device }) : t("sync.join.done", { device, time }), "success");
+    if (result.removed) notify(t("sync.join.doneRemoved", { device }), "info");
   };
 }
 
@@ -135,12 +137,13 @@ export function JoinRunningDialog({ onClose }: { onClose: () => void }) {
       },
       (err: unknown) => {
         if (ended.current) return;
-        if (err instanceof ApiError && !isFatal(err)) latest.current.notify(err.message, "error"); // the form is gone: the user begins anew
+        if (err instanceof ApiError && !isFatal(err)) latest.current.notify(hasReason(err, "SYNC_JOIN_CHOICE") ? t("sync.join.again") : err.message, "error");
         else latest.current.handleError(err);
         latest.current.onClose();
+        if (!isFatal(err)) void latest.current.reload();
       },
     );
-  }, [ended]);
+  }, [ended, t]);
   return (
     <Dialog title={t("sync.join.title")} onClose={onClose} busy>
       <Running />
@@ -223,10 +226,16 @@ export function JoinVaultDialog({ existing, unlocked, onClose }: { existing: rea
       }
       bytes = read === "missing" ? null : read;
       if (unlocked) await clipboard.flush();
-      let result = await joinOutcome(await start(choice, bytes, passphrase), () => ended.current, handleError);
+      const result = await joinOutcome(await start(choice, bytes, passphrase), () => ended.current, handleError);
       if (result === null) return;
-      // told of an earlier join, since the request never arrived
-      if (unanswered.current && result.result === "JOINED" && (await api.state()).vault.name !== name) result = { ...RUNNING, result: "NONE" };
+      if (unanswered.current) {
+        // maybe told of nothing or of an earlier join, since the request never arrived: then the form stays
+        const now = await api.state().catch(() => null);
+        if (now !== null && now.state === info.state && now.vault.name === info.vault.name) {
+          setBusy(false);
+          return fail(null, t("sync.join.lost"));
+        }
+      }
       clear();
       news(result);
       onClose();
@@ -294,8 +303,12 @@ export function JoinVaultDialog({ existing, unlocked, onClose }: { existing: rea
   );
 
   const running = busy ? <Running /> : null;
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (busy) cancelRef.current?.focus(); // what had the focus is disabled now
+  }, [busy]);
   const cancelButton = busy ? (
-    <button type="button" className="button" onClick={cancel}>
+    <button ref={cancelRef} type="button" className="button" onClick={cancel}>
       {t("sync.join.cancel")}
     </button>
   ) : null;
@@ -415,13 +428,15 @@ function Choices({ found, chosen, disabled, onChoose }: {
             <label key={c.epoch} className="choice-option">
               <input type="radio" name={group} checked={chosen?.epoch === c.epoch} onChange={() => onChoose(c)} data-autofocus={i === 0 || undefined} />
               <span>
-                <strong>{t("sync.join.choice.option", { device: deviceName(c.device, ""), time: c.publishedAt === null ? "" : when(c.publishedAt) })}</strong>
+                <strong>
+                  <bdi>{c.publishedAt === null ? deviceName(c.device, "") : t("sync.join.choice.option", { device: deviceName(c.device, ""), time: when(c.publishedAt) })}</bdi>
+                </strong>
                 <span className="choice-hint sync-path">{details(c)}</span>
                 {verdicts.includes("FORMER") || found.unopened.some((u) => u.former) && found.choices.length === 1 ? (
                   <span className="choice-hint">{t("sync.join.choice.replaces")}</span>
                 ) : null}
                 {verdicts.includes("OTHER_VAULT") ? <span className="choice-hint">{t("sync.join.choice.otherVault")}</span> : null}
-                {c.removed ? <span className="choice-hint">{t("sync.join.choice.removed")}</span> : null}
+                {c.removed ? <span className="choice-hint">{t("sync.join.choice.removed", { device: deviceName(c.device, "") })}</span> : null}
               </span>
             </label>
           );

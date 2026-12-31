@@ -432,7 +432,7 @@ export function App() {
           />
         ) : null}
         {screen.kind === "tooNew" ? <TooNew /> : null}
-        {screen.kind === "vault" ? <Vault /> : null}
+        {screen.kind === "vault" ? <Vault key={info?.vault.name} /> : null}
       </AppContext.Provider>
     );
   }

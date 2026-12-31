@@ -26,7 +26,7 @@ export const sync: Translation<typeof en> = {
   "sync.setUp.folderHint": "Der vollständige Pfad eines bestehenden Ordners auf diesem Computer, z. B. /home/ich/Dropbox oder C:\\Users\\ich\\Dropbox.",
   "sync.setUp.folderMissing": "Geben Sie den Synchronisationsordner ein.",
   "sync.setUp.exchange": "Name des Tresorordners darin",
-  "sync.setUp.exchangeHint": "Hatchlock legt diesen Ordner an. Alle Computer verwenden denselben.",
+  "sync.setUp.exchangeHint": "Hatchlock legt diesen Ordner an. Auf Ihren anderen Computern wählen Sie im Tresormenü «Synchronisierten Tresor hinzufügen …», statt die Synchronisation nochmals einzurichten.",
   "sync.setUp.label": "Name dieses Computers",
   "sync.setUp.labelHint": "Ihre anderen Computer zeigen ihn an, z. B. «MacBook».",
   "sync.setUp.labelMissing": "Geben Sie einen Namen für diesen Computer ein.",
@@ -40,7 +40,7 @@ export const sync: Translation<typeof en> = {
   "sync.status.complete": "Zuletzt synchronisiert: {time}.",
   "sync.status.waiting": "Eine Änderung von hier ist noch nicht im Ordner.",
   "sync.status.now": "Jetzt synchronisieren",
-  "sync.status.nowDone": "Synchronisation gestartet.",
+  "sync.status.nowDone": "Synchronisation angefordert.",
   "sync.status.folder": "Ordner",
   "sync.status.devices": "Computer",
   "sync.status.self": "dieser Computer",
@@ -49,8 +49,7 @@ export const sync: Translation<typeof en> = {
   "sync.status.unnamed": "Computer ohne Namen ({id})",
   "sync.problem.NO_FOLDER":
     "Der Synchronisationsordner lässt sich nicht öffnen. Prüfen Sie, ob das Laufwerk verbunden ist und Ihr Synchronisationsdienst läuft.",
-  "sync.problem.REMOVED":
-    "Dieser Computer wurde auf einem anderen Computer aus der Synchronisation entfernt. Beenden Sie die Synchronisation hier, oder richten Sie sie neu ein.",
+  "sync.problem.REMOVED": "Dieser Computer wurde auf einem anderen Computer aus der Synchronisation entfernt. Beenden Sie die Synchronisation hier; danach können Sie sie neu einrichten.",
   "sync.problem.LEAVING":
     "Das Beenden der Synchronisation ist nicht abgeschlossen. Versuchen Sie es nochmals, oder beenden Sie, ohne es den anderen Computern zu melden.",
   "sync.problem.SPLIT":
@@ -120,9 +119,8 @@ export const sync: Translation<typeof en> = {
   "sync.held.wrongNew": "Das ist nicht das neue Master-Passwort vom anderen Computer.",
   "sync.held.dropsKeyFile":
     "Das neue Master-Passwort kommt ohne Schlüsseldatei aus. Übernehmen Sie es, lässt sich dieser Tresor auf diesem Computer ohne seine Schlüsseldatei öffnen.",
-  "sync.held.conflict.master": "Das Master-Passwort wurde auch auf diesem Computer geändert. Wählen Sie, welches bleibt.",
-  "sync.held.conflict.recovery":
-    "Auch auf diesem Computer wurde ein neuer Wiederherstellungscode erstellt. Wählen Sie, welcher bleibt: Nur dessen Blatt gilt danach noch.",
+  "sync.held.conflict.master": "Das Master-Passwort wurde auch auf diesem Computer geändert.",
+  "sync.held.conflict.recovery": "Auch auf diesem Computer wurde ein neuer Wiederherstellungscode erstellt. Nur das Blatt desjenigen, der bleibt, gilt danach noch.",
   "sync.held.recoveryText":
     "Der Wiederherstellungscode vom anderen Computer ersetzt dann den von diesem Computer. Vernichten Sie das alte Blatt.",
   "sync.held.addedText": "Damit lässt sich der Tresor dann auch auf diesem Computer öffnen.",
@@ -134,6 +132,19 @@ export const sync: Translation<typeof en> = {
   "sync.held.kept": "Auf diesem Computer bleibt es, wie es ist.",
   "sync.held.currentMaster": "Master-Passwort auf diesem Computer",
 
+  "sync.held.claims": "Name und Zeit stehen so in der Datei des anderen Computers.",
+  "sync.held.choose": "Wählen Sie, was bleibt.",
+  "sync.held.keepSubmit": "Behalten",
+  "sync.held.takeSubmit": "Übernehmen",
+  "sync.held.needsKeyFile": "Danach braucht dieser Tresor auch auf diesem Computer diese Schlüsseldatei; eine bisherige öffnet ihn nicht mehr.",
+  "sync.held.failed": "Ob Entsperrmethoden auf einem anderen Computer geändert wurden, liess sich gerade nicht lesen.",
+  "sync.held.retry": "Nochmals versuchen",
+  "sync.unlock.keyFile": "Schlüsseldatei des neuen Master-Passworts",
+  "sync.unlock.keyFileHint": "Nur für das neue Master-Passwort. Lassen Sie das Feld leer, wenn Sie das bisherige eingeben.",
+  "sync.unlock.wrongOrNoKeyFile": "Das Master-Passwort ist falsch. Haben Sie das neue vom anderen Computer eingegeben, wählen Sie auch seine Schlüsseldatei.",
+  "sync.join.doneNoTime": "Der Tresor wurde hinzugefügt, wie ihn {device} hatte. Neuere Änderungen folgen von selbst.",
+  "sync.join.again": "Der Ordner enthält vielleicht mehr als einen Stand des Tresors. Es wurde noch nichts hinzugefügt. Fügen Sie ihn nochmals hinzu, um einen zu wählen.",
+  "sync.join.lost": "Es kam keine Antwort, und der Tresor wurde nicht hinzugefügt. Versuchen Sie es nochmals.",
   "sync.join.menu": "Synchronisierten Tresor hinzufügen …",
   "sync.join.title": "Synchronisierten Tresor hinzufügen",
   "sync.join.lead":
@@ -154,8 +165,7 @@ export const sync: Translation<typeof en> = {
   "sync.join.cancelHint": "Falls der Ordner nicht antwortet: Das beendet den Vorgang und sperrt Hatchlock.",
   "sync.join.ended": "Hatchlock wurde gesperrt oder ein anderer Tresor geöffnet. Der Tresor wurde darum nicht hinzugefügt.",
   "sync.join.done": "Der Tresor wurde hinzugefügt, wie ihn {device} am {time} hatte. Neuere Änderungen folgen von selbst.",
-  "sync.join.doneRemoved":
-    "Eine andere Datei sagt, dass dieser Computer aus der Synchronisation entfernt wurde. Prüfen Sie, ob der Tresor aktuell ist.",
+  "sync.join.doneRemoved": "Eine andere Datei sagt, dass {device} aus der Synchronisation entfernt wurde. Der Stand von dort ist vielleicht veraltet. Prüfen Sie den Tresor.",
   "sync.join.choice.lead":
     "Der Ordner enthält vielleicht mehr als einen Stand des Tresors. Es wurde noch nichts hinzugefügt. Hier steht, was die Dateien über sich selbst sagen.",
   "sync.join.choice.legend": "Mit welchem wollen Sie weiterfahren?",
@@ -167,7 +177,7 @@ export const sync: Translation<typeof en> = {
   "sync.join.choice.replaces":
     "Sagt, dass er einen anderen Stand in diesem Ordner mit einem neuen Schlüssel ersetzt hat (nach «Ist etwas bekannt geworden?»).",
   "sync.join.choice.otherVault": "Ist ein anderer Tresor als ein anderer Stand in diesem Ordner.",
-  "sync.join.choice.removed": "Dieser Computer wurde seither aus der Synchronisation entfernt.",
+  "sync.join.choice.removed": "Eine andere Datei sagt, dass {device} seither aus der Synchronisation entfernt wurde. Dieser Stand ist vielleicht veraltet.",
   "sync.join.choice.unopened": {
     one: "{count} weiterer Stand lässt sich mit diesem Master-Passwort nicht öffnen. Haben Sie das Passwort anderswo geändert, gehen Sie zurück und geben Sie das neue ein.",
     other: "{count} weitere Stände lassen sich mit diesem Master-Passwort nicht öffnen. Haben Sie das Passwort anderswo geändert, gehen Sie zurück und geben Sie das neue ein.",
@@ -180,9 +190,8 @@ export const sync: Translation<typeof en> = {
   "sync.join.choice.missing": "Wählen Sie einen Stand.",
   "sync.join.choice.submit": "Mit diesem weiterfahren",
 
-  "sync.unlock.waiting": "Das Master-Passwort wurde auf einem anderen Computer geändert. Sie können hier schon das neue eingeben.",
-  "sync.unlock.waitingKeyFile":
-    "Das Master-Passwort wurde auf einem anderen Computer geändert. Sie können hier schon das neue eingeben, mit seiner Schlüsseldatei.",
+  "sync.unlock.waiting": "Das Master-Passwort wurde auf einem anderen Computer geändert. Geben Sie hier das neue ein, gilt es auch auf diesem Computer, und das bisherige öffnet den Tresor nicht mehr.",
+  "sync.unlock.waitingKeyFile": "Das Master-Passwort wurde auf einem anderen Computer geändert. Geben Sie hier das neue mit seiner Schlüsseldatei ein, gilt es auch auf diesem Computer, und das bisherige öffnet den Tresor nicht mehr.",
   "sync.unlock.takenOver": "Das neue Master-Passwort vom anderen Computer gilt jetzt auch hier.",
   "sync.unlock.waits":
     "Sie haben mit dem neuen Master-Passwort eines anderen Computers entsperrt. Bis Sie es übernehmen, fragt Hatchlock beim Bestätigen noch nach dem bisherigen.",

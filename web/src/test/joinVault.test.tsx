@@ -172,7 +172,7 @@ describe("adding a synced vault to this computer", () => {
     const { submit } = await filled();
     await submit();
     await act(() => vi.advanceTimersByTimeAsync(JOIN_POLL_MS + 100));
-    await waitFor(() => expect(toasts().join()).toMatch(/was not added/));
+    await waitFor(() => expect(formError()).toMatch(/no answer, and the vault was not added/));
     expect(toasts().join()).not.toMatch(/The vault was added/);
   });
 
@@ -188,6 +188,25 @@ describe("adding a synced vault to this computer", () => {
     const asked = mock.callsTo("GET", "/api/sync/join").length;
     await act(() => vi.advanceTimersByTimeAsync(3 * JOIN_POLL_MS));
     expect(mock.callsTo("GET", "/api/sync/join")).toHaveLength(asked);
+  });
+
+  it("shows nothing of the former vault afterwards, even if the new list cannot be read", async () => {
+    const mock = installMock();
+    const { submit } = await filled();
+    expect(screen.getByText("github.com")).toBeTruthy();
+    mock.overrides.push((method, url) => (method === "GET" && url === "/api/entries" ? error429() : null));
+    await submit();
+    await screen.findByRole("button", { name: /^Vault: family/ });
+    expect(screen.queryByText("github.com")).toBeNull();
+  });
+
+  it("has a text for a state without a time, from a removed computer", async () => {
+    const mock = installMock();
+    mock.overrides.push((method, url) => (method === "POST" && url === "/api/sync/join"
+      ? new Response(JSON.stringify({ result: "JOINED", device: "iMac", publishedAt: null, removed: true }), { status: 200 }) : null));
+    const { submit } = await filled();
+    await submit();
+    await waitFor(() => expect(toasts().join()).toMatch(/as iMac had it\. Newer.*iMac was removed from the sync/s));
   });
 
   it("says that a lock elsewhere ended it", async () => {
@@ -211,7 +230,7 @@ describe("adding a synced vault to this computer", () => {
     await submit();
     const first = await screen.findByRole("radio", { name: /iMac, Dec 14, 2026.*recovery code 2.*replaced another state/ });
     expect(document.activeElement).toBe(first);
-    expect(screen.getByRole("radio", { name: /computer without a name.*removed from the sync since/ })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /computer without a name.*was removed from the sync since/ })).toBeTruthy();
     expect(screen.getByText(/^1 further state does not open/)).toBeTruthy();
     expect(screen.getByText(/^2 files could not be read/)).toBeTruthy();
     expect(screen.getByText(/more files than/)).toBeTruthy();
