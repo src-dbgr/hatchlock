@@ -15,4 +15,12 @@ public interface KeyDerivationFunction {
      * @return a fresh secret of {@link #KEY_LENGTH} bytes; the caller closes it
      */
     Secret deriveKey(Secret passphrase, byte[] salt, KdfParameters parameters);
+
+    /**
+     * Refuses parameters that come from a file nobody vouches for, before a run, if the memory has no room for them.
+     *
+     * @throws app.hatchlock.message.RefusedException if a run would take too much of the heap
+     */
+    default void requireMemory(KdfParameters parameters) {
+    }
 }

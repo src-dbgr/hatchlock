@@ -26,7 +26,23 @@ public final class SyncSetupException extends RuntimeException {
         /** This computer was removed from sync on another device. */
         REMOVED,
         /** The user began to stop the sync on this computer, and that is not finished. */
-        LEAVING
+        LEAVING,
+        /** The folder to join holds no snapshot. */
+        NO_SNAPSHOT,
+        /** The snapshots in the folder to join are not downloaded yet, or are just being written. */
+        NOT_DOWNLOADED,
+        /** The passphrase opens a snapshot, but its content is damaged or was changed. */
+        DAMAGED_SNAPSHOT,
+        /**
+         * No file was tried: they ask for more memory than vaults of this app need, or there are too many. The user has to name
+         * the file.
+         */
+        NAME_A_FILE,
+        /**
+         * The passphrase opened none of the files that were tried, and others were not: there are more than are tried at
+         * once, or they are not downloaded yet. So the passphrase is wrong, or the user has to wait or to name the file.
+         */
+        NOT_ALL_TRIED
     }
 
     private final Problem problem;

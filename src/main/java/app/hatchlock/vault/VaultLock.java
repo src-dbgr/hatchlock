@@ -277,6 +277,12 @@ public final class VaultLock implements AutoCloseable {
         return lockFile.getParent().resolveSibling("sync").resolve(stem + ".json");
     }
 
+    boolean isClosed() {
+        synchronized (HELD) {
+            return closed;
+        }
+    }
+
     /** Releases the lock. The lock file stays (see the class comment). Idempotent. */
     @Override
     public void close() {
