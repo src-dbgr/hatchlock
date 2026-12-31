@@ -1,5 +1,4 @@
 Approved: 2026-12-31 (reviewer)
-
 # Plan: a hanging sync folder never keeps the snapshot key in memory
 
 ## Task
