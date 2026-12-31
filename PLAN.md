@@ -1,84 +1,51 @@
-Approved: 2026-12-31 (reviewer)
-
-# Plan: endpoints to set up, look at, run and stop the folder sync
+# Plan: join a synced vault over the API
 
 ## Task
-The sync engine is complete and tested, but nothing in the app can start it. Offer it over the local HTTP API: set
-up, details (folder, computers), "sync now", stop. The frontend follows in a later change.
+`SwitchableVault.join` makes a vault on this computer from the snapshots in a sync folder. Offer it over the local HTTP API.
+The frontend follows later. This branch is stacked on the endpoints to set up, run and stop the sync.
 
 ## Class
-risky — it makes the first path by which the app writes a (sealed) copy of the vault into a folder that other
-computers read, and it touches the threads of the schedule.
-
-## Baseline
-`mvn -B -q test-compile` exit 0. `mvn -B -q verify`: only the 8 tests that need IPv6 fail on this machine.
+risky — it takes the master passphrase, creates a vault, and waits for a folder that may never answer.
 
 ## Assumptions
-- No re-entry of the master: what leaves is sealed, no plain text. Residual risk: someone at an unlocked, unattended app can
-  send sealed copies to a folder of their choice and guess the master offline (concept 11). Refuted if the concept (8.1, 11) asks for one; it does not.
-- A network path (`\\host\share`, `//host/…`) is refused, as for the Pwned Passwords file: opening it contacts that
-  host, on Windows with the user's credentials. A mounted share or mapped drive works.
-- Details are read only when asked for, never polled: each look at the state record costs memory that is not freed.
+- One join at a time is enough (`SwitchableVault` allows only one). Refuted if two vaults must be joined at once.
+- As a vault switch, it needs no unlocked vault and works in every state but RECOVERING.
 
 ## Changes at a glance
-- `web/ApiHandler`: `GET /api/sync`, `POST /api/sync` `{folder, exchange, label}`, `POST /api/sync/now`,
-  `POST /api/sync/leave` `{tellOthers}`; `SyncSetupException` → `409 SYNC_SETUP_REFUSED` with `problem`.
-  All need the token (as everything under `/api`), a vault directory and an unlocked vault.
-- `message/Code`: `SYNC_SETUP_REFUSED`, `SYNC_FOLDER_INVALID` (`problem`: network, relative, path), `SYNC_OFF`; texts
-  in both languages; docs/API.md.
-- `vault/SwitchableVault`: public `syncDetails()`, `syncNow()`, `leaveSync(boolean tellOthers)`. None of them waits for
-  the folder under a monitor. `setUpSync` tells the schedule.
-- `vault/SyncDetails` (new, public record), `vault/SqliteVault.syncDetails()`, `sync/LocalMerge.activeDevices`.
-- `vault/SyncSchedule.setUp()`: a new session, mode ON, first cycle at once and `asked`; a pending leave is answered FAILED.
-  So nothing that a cycle or leave of the former set-up still reports counts. Called in the same `synchronized` block of
-  `SwitchableVault` as `vault.setUpSync` (lock order SwitchableVault, vault, schedule). `leaveAnyway` reads session and token together at the start, as `leave` does, and forgets only the
-  set-up of that token; else it is refused with VAULT_STATE and changes nothing.
-- `vault/SyncSchedule.syncNow()`: at once and past the distance after a snapshot, at most 6 times an hour, also across
-  locks; more are answered the same and change nothing. The first cycle of a set-up does not count, and its `asked` outlives a lock.
-  Leaves that failed are bounded likewise (6 an hour until a cycle goes well); leaving without telling never is.
-- `vault/SyncCycle.runAsked()` (`Work.cycle(boolean asked)`): resets `cycles` (not after NO_MEMORY), `pulling` and `publishing`.
-  `waiting`, `Name.failures`, `repairs` and the budgets per hour stay.
-- A set-up through the same real folder and exchange name changes nothing (a double click must not use up one of the 32
-  registry places), unless this computer is REMOVED, LEAVING or SPLIT, or a leave
-  still waits or runs: then a real set-up is made, which ends the leave.
-- Network addresses: all four prefixes of `BreachList.localPath`. Error answers carry `problem` and a fixed text, no paths.
-- Concept 8.1 gets the rules for repeated set-ups, network addresses and "sync now".
-
-| Answer | When |
-|---|---|
-| leave `200 LEFT` | does not sync any more, or never did |
-| leave `200 FAILED` | still syncs; `sync.problem` in the state says why |
-| leave `200 RUNNING` | no result after 3 s; the wish stands and may be fulfilled later |
-| leave `423`/`409 VAULT_STATE` | locked meanwhile |
-| now `204` | also right after an unlock (the first cycle follows), read-only, or while a cycle runs (another follows) |
-| now `409 SYNC_OFF` | this computer does not sync the vault |
-| `GET /api/sync` | works also when REMOVED or LEAVING; this computer is then not among `devices`, but folder and label are given; `vaultCopiedBy` is the warning of concept 3.1 |
-- Call chain: ApiHandler → SwitchableVault (monitor only to read which vault and schedule) → SyncSchedule → its thread →
-  SyncCycle.
+- `web/JoinJob` (new): runs one join on a daemon thread of its own and keeps its outcome (a result or a throwable) until the next
+  one starts, at most 5 minutes. It owns passphrase and key file and wipes them when the join ends, whatever happens.
+- `POST /api/sync/join`, a secret frame of 7 fields: name, exchange folder, file, epoch, label, key file, master passphrase. Waits up
+  to 15 s for the outcome, else answers `202 { "result": "RUNNING" }`; the join goes on. While one runs: `409 SYNC_JOINING`,
+  and the passphrase of the second request is wiped at once.
+- `GET /api/sync/join`: `200 { "result": "NONE" | "RUNNING" }`, else the same answer as the POST would have given. No activity for
+  the auto-lock is suppressed: a client that polls keeps the app from locking, as any request does; docs say to poll every 2 s at most
+  while the page is shown.
+- Outcomes: `200 { "result": "JOINED", "device", "publishedAt", "removed" }`; `409 SYNC_JOIN_CHOICE` with `choices`, `unopened`, `unread`,
+  `tooMany`; `409 SYNC_SETUP_REFUSED` with the problems of a join as well (`NO_SNAPSHOT`, `NOT_DOWNLOADED`, `DAMAGED_SNAPSHOT`,
+  `NAME_A_FILE`, `NOT_ALL_TRIED`); `401 WRONG_MASTER`/`WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`, `409 VAULT_EXISTS`/`VAULT_IN_USE`; a lock meanwhile:
+  `409 VAULT_STATE`, whatever vault is open by then. They go through the dispatcher that maps every other exception; no paths in answers.
+- Folder: the same rule as for the set-up (full path, no network address).
+- `message/Code.SYNC_JOIN_CHOICE`, `SYNC_JOINING`, texts in both languages, docs/API.md, DESIGN.md.
+- Call chain: ApiHandler → JoinJob (its thread) → SwitchableVault.join, which holds its monitor only at the end.
 
 ## Slices
 | # | Slice | Check command | expected |
 |---|-------|---------------|----------|
-| 1 | "Sync now" and "set up" in the schedule and the cycle | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest='SyncScheduleTest,SyncCycleTest,SyncLeaveTest,SyncJoinTest'` | exit 0 |
-| 2 | Details, "sync now" and leaving on the open vault | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest='SyncSetUpInAppTest'` | exit 0 |
-| 3 | The endpoints with their codes and texts, on a real server with two vaults and a folder | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest='SyncApiTest,CodeTest'` and `npm --prefix web test -- serverMessages` | exit 0 |
-
-Named tests: stale cycle and leave of a former set-up, set-up between the steps of `leaveAnyway`, seventh "sync now", failing
-leaves, a move after a failed publish, the same set-up sent twice, every refusal over HTTP.
+| 1 | The job: outcome, a join that hangs, a second one, secrets wiped | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest='JoinJobTest'` | exit 0 |
+| 2 | The endpoints on a real server with a folder that another vault filled | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest='SyncJoinApiTest,SyncApiTest,CodeTest'` and `npm --prefix web test -- serverMessages` | exit 0 |
 
 Final gate: `mvn -B verify` with nothing but the 8 IPv6 tests failing here, and CI on three systems.
 
 ## Way back
-Door: two-way for the code. A set-up itself takes a registry place for good. Reverting the commit removes the endpoints; a vault that was set up meanwhile keeps its state key and its
-local configuration, which earlier versions read already.
+Door: two-way. Reverting removes the endpoints; vaults that were joined stay ordinary vaults.
 
 ## Cleanup
-"Not used yet" in DESIGN.md for the parts that the endpoints reach.
+None.
 
 ## Risks
-- A request that hangs with a dead folder: set-up answers after 10 s, leaving after 3 s, at most three folders hang. A cycle that
-  hangs keeps the next set-up from syncing until the folder answers or the app restarts: documented in docs/API.md.
-- Stopping without telling the others by mistake: `tellOthers` has no default; without it the request is refused.
-- "Sync now" again and again costs memory: a cycle that finds nothing costs next to nothing, one with edits about
-  50 KB per entry, hence the bound of 6 an hour.
-- A lock, a switch or a second set-up in between: refused by the token of the unlock (existing), tested over the API.
+- A folder that never answers: one thread and its keys stay until it does or the app ends (concept 8.2 accepts that); further joins are refused with
+  `SYNC_JOINING`, everything else works, and the request itself ends after 15 s, so that no place of the API is kept.
+- A late join switches the vault while the user works in another one: a lock or quit ends it (`locks`); documented, and `GET /api/state` names the vault.
+- What a hostile folder says (labels, slot names, file names) is shown to the user: it is data in JSON, bounded by the readers' limits, and
+  docs/API.md says that nothing vouches for it.
+- The outcome names computers of the vault: only holders of the session token can read it, and it is forgotten after 5 minutes.
