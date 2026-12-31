@@ -106,7 +106,7 @@ It serves the frontend (static files) and this JSON API under `/api`.
   vault locks itself. Entry endpoints then answer `423`. Every authenticated
   request counts as activity except those that a page makes without its user: `GET /api/state`, `GET /api/sync/join`,
   `GET /api/entries/{id}/fields/{field}/code` (a one-time code, which an open code view asks for once per period), and
-  `GET /api/entries`, `GET /api/trash` and `GET /api/sync/slots`, which it asks for again when the folder sync took something in.
+  `GET /api/entries`, `GET /api/trash`, `GET /api/sync/slots` and `GET /api/sync/new-devices`, which it asks for again when the folder sync took something in.
   What counts includes
   `POST /api/ping`, which the frontend sends (at most once a minute) while the
   user turns the wheel, types, touches or moves the mouse in the tab. (The frontend asks for the

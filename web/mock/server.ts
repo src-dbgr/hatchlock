@@ -316,7 +316,7 @@ export class MockServer {
     // that a page makes without its user (docs/API.md, "Auto-lock").
     const now = this.now();
     if (now - this.lastRequest > vault.idleLockSeconds * 1000) vault.lock();
-    const passive = ["/api/state", "/api/sync/join", "/api/entries", "/api/trash", "/api/sync/slots"];
+    const passive = ["/api/state", "/api/sync/join", "/api/entries", "/api/trash", "/api/sync/slots", "/api/sync/new-devices"];
     const noActivity = method === "GET" && (passive.includes(url.pathname) || /^\/api\/entries\/[^/]+\/fields\/[^/]+\/code$/.test(url.pathname));
     if (!noActivity) this.lastRequest = now;
 

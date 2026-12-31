@@ -2912,7 +2912,7 @@ gets the focus again, so it shows the lock screen at once; that request does
 not count as activity, nor does asking for a one-time code (`GET
 /api/entries/{id}/fields/{field}/code`, at most once per period while a code is
 visible), so that an open code view never keeps the vault unlocked, for the outcome of a join, or for the entries, the trash
-and the unlock methods that wait, which a page loads again whenever the folder sync took something in: another computer in
+and the unlock methods and new computers that wait, which a page loads again whenever the folder sync took something in: another computer in
 use must not keep this vault unlocked. What the user does in the tab counts by `POST /api/ping`, the first time at once. Limits: the vault locks on wake, not before sleep, so
 its keys stay in memory while the computer sleeps (on disk during hibernation,
 protected only by full-disk encryption). A tab that stays visible and focused

@@ -271,7 +271,7 @@ class SyncJoinApiTest {
 
     @Test
     void whatAPageLoadsAfterAMergeKeepsNoVaultOpen() {
-        for (String path : new String[] {"/api/entries", "/api/trash", "/api/sync/slots"}) {
+        for (String path : new String[] {"/api/entries", "/api/trash", "/api/sync/slots", "/api/sync/new-devices"}) {
             assertTrue(ApiHandler.passive("GET", path), path);
             assertFalse(ApiHandler.passive("POST", path), path);
         }
