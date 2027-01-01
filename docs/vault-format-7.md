@@ -1194,11 +1194,14 @@ its entries and slots. Keys, all optional:
   `entries` that names an entry without `rotationDone` is open. Writers write `entries` as `[]`: a list of entry
   ids (39 bytes each) would not fit into the 16 320 bytes of the state record for a vault of more than about 400
   entries. A writer that finds ids there keeps them. A new re-key sets `since` anew, which puts every entry back
-  on the list; the forget step removes `rotation`. An entry carried over a re-key by sync has `ext.sync.rekey`
-  (12.3): while `rotation` is present, it is also open if that instant is later than its `rotationDone.at`, or if
-  it has no `rotationDone`. A released version without sync does not know this rule and shows a carried entry
-  whose `created` is after `since` as checked off. That is not damage: the former key stays in the keyring while
-  a token needs it (section 15), and sync notices a forget step such a version runs (it records `forgot`,
+  on the list, as `since` is later than every `created` and every `rotationDone.at` (one that is no instant of 8.2
+  counts as absent). It is never after `9999-12-31T23:59:59.999999999Z`, the latest instant of 8.2: an entry checked
+  off at exactly that time, which no working clock writes, stays off the list. The forget step removes
+  `rotation`. An entry carried over a re-key by sync has `ext.sync.rekey` (12.3): while `rotation` is present,
+  it is also open if that instant is later than its `rotationDone.at`, or if it has no `rotationDone`. A
+  released version without sync does not know this rule and shows a carried entry whose `created` is after
+  `since` as checked off. That is not damage: the former key stays in the keyring while a token needs it
+  (section 15), and sync notices a forget step such a version runs (it records `forgot`,
   docs/sync-1.md, 9.4).
 * **`sync`** (written by versions with sync): the sync state of this vault — sync id, epochs, device registry,
   removed slots, last-writer-wins counters, the publisher block. Its form and merge are
