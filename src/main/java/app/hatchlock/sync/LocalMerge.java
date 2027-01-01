@@ -270,7 +270,7 @@ public final class LocalMerge {
      * The state record after a re-key on this device (docs/sync-1.md 13.1), with the rotation list it opens. A re-key that
      * nobody recorded yet goes into the chain first. Null if the state has no valid {@code sync}, this device no id, or
      * the record no room: the re-key then writes the rotation list alone, as a version without sync does, and the next
-     * merge records the epoch (13.2).
+     * merge that the record allows records the epoch (13.2).
      *
      * @param former  the epoch before the re-key
      * @param slotIds the slots before the re-key
