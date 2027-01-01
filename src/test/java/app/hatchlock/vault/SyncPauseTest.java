@@ -320,6 +320,20 @@ class SyncPauseTest {
         paused();
     }
 
+    /** Its size and time stay the same: it is looked at as soon as it can be read, however long that took. */
+    @Test
+    void aFileThatCanBeReadAgainPausesAtOnce() throws Exception {
+        Files.write(file("0badc0de.hlsync"), unknownOfThePc(1));
+        cycle.unreadableForTest(name -> name.equals("0badc0de.hlsync"));
+        for (int minute = 0; minute < 64; minute++) {
+            later = Duration.ofMinutes(minute);
+            cycle.run();
+        }
+        cycle.unreadableForTest(name -> false);
+        editOfThePc("by pc");
+        paused();
+    }
+
     @Test
     void manyIgnoredFilesStayIgnoredWhateverTheBudget() throws Exception {
         for (int i = 1; i <= 4; i++) {

@@ -1209,7 +1209,8 @@ review copies on the rotation list, never as a main entry, a slot or a setting.
 **As built (step 1):** only the user ends the pause. The file's name and header go into the local configuration (3.1, `strangers`, at
 most 16), so the pause outlives a lock, a restart, and the file itself: whoever has the former key could take it away or put something
 else in its place. Every listed file's header is looked at before any payload is read. A file under the name of a removed device pauses as
-well, since the removal mark may be forged too. *Ignore this file* records the SHA-256 (`ignored`, at most 64); if the file is gone by then, the
+well, since the removal mark may be forged too. *Ignore this file* records the SHA-256 (`ignored`, at most 64; files that are together
+larger than the hourly budget for wrong files may be asked about again after a restart); if the file is gone by then, the
 sync just goes on. Not looked at are files beyond the limits of 3.6, and one that could not be read yet; and the pause cannot help
 if the new file is withheld from the start. Steps 2 to 5 are not built: the way on is to stop syncing and to join again (8.2), and
 the text says that edits made here do not reach the new epoch.

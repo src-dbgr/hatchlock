@@ -174,9 +174,13 @@ final class SyncCycle {
         private Instant lookedAt;
         /** Its header then, if it is a file that the user ignores. */
         private Key ignored;
-        /** A file whose header cannot be read: it is tried again later, unless it changes. */
+        /** A file whose header could not be read, and since when that is counted: every run tries again, which costs little. */
         private ExchangeFolder.Entry unseen;
-        private final Backoff looks = new Backoff();
+        private Instant unseenAt;
+
+        boolean isCounted(ExchangeFolder.Entry now, Instant at) {
+            return now.equals(unseen) && !at.isBefore(unseenAt) && at.isBefore(unseenAt.plus(HOUR));
+        }
 
         boolean isLookedAt(ExchangeFolder.Entry now, Instant at) {
             return now.equals(looked) && !at.isBefore(lookedAt) && at.isBefore(lookedAt.plus(HOUR));
@@ -431,6 +435,13 @@ final class SyncCycle {
     /** Test hook: files that count as being written while they are read. */
     void changingForTest(java.util.function.Predicate<String> names) {
         changing = names;
+    }
+
+    private java.util.function.Predicate<String> unreadable = name -> false;
+
+    /** Test hook: files that cannot be opened when their header is looked at. */
+    void unreadableForTest(java.util.function.Predicate<String> names) {
+        unreadable = names;
     }
 
     /** What one run has done so far. */
@@ -888,9 +899,8 @@ final class SyncCycle {
         }
         for (ExchangeFolder.Entry file : scan.files()) {
             Name name = names.computeIfAbsent(file.name(), n -> new Name());
-            boolean other = !canonical.contains(file.name());
+            boolean other = !canonical.contains(file.name()) && !name.isCounted(file, now);
             if (name.isLookedAt(file, now) || opened.contains(file.name()) || other && !all && othersOpened >= OTHERS_OPENED
-                    || file.equals(name.unseen) && name.looks.waits(now)
                     || file.equals(name.looked) && wrongTagBytes >= maxWrongTagBytes) { // an ignored one would not be recognised
                 continue;
             }
@@ -900,12 +910,9 @@ final class SyncCycle {
                 name.looked = file;
                 name.lookedAt = now;
                 name.unseen = null;
-            } else {
-                if (!file.equals(name.unseen)) {
-                    name.looks.reset();
-                }
+            } else if (!name.isCounted(file, now)) {
                 name.unseen = file;
-                name.looks.failed(now);
+                name.unseenAt = now;
             }
         }
         return opened;
@@ -921,7 +928,8 @@ final class SyncCycle {
         boolean none = ignored.isEmpty();
         boolean[] hashed = {false};
         Stranger[] seen = {null}; // what its header said counts, also if the rest of it cannot be read
-        Pulled one = folder.read(file, view.epoch(), null, null, header -> true, header -> {
+        Pulled one = unreadable.test(file) ? new Pulled(file, ExchangeFolder.Status.UNREADABLE, null, null, 0, 0, null, null, null)
+                : folder.read(file, view.epoch(), null, null, header -> true, header -> {
             seen[0] = vault.isUnknownEpoch(header) ? strangerOf(file, header) : null;
             hashed[0] = seen[0] != null && (seen[0].equals(ignore) || !none && wrongTagBytes < maxWrongTagBytes);
             return hashed[0];

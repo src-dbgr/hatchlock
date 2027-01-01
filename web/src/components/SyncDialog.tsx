@@ -263,8 +263,11 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
   const asked = useRef<{ complete: string | null; problem: string | null; until: number } | null>(null);
   const { state: syncState, complete = null, problem = null } = info.sync ?? {};
   const lastProblem = useRef(problem);
+  const toldPause = useRef(false);
   useEffect(() => {
-    const pauses = problem === "OTHER_KEY" && lastProblem.current !== problem; // once: now there is something to decide
+    // Now there is something to decide. Once while the dialog is open, however often a folder comes and goes.
+    const pauses = problem === "OTHER_KEY" && lastProblem.current !== problem && !toldPause.current;
+    if (pauses) toldPause.current = true;
     lastProblem.current = problem;
     const before = asked.current;
     if (!pauses) {
