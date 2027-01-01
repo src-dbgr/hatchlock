@@ -100,6 +100,11 @@ public final class LocalMerge {
         return meta == null || meta.rekey() == null ? null : java.time.Instant.parse(meta.rekey());
     }
 
+    /** The ids of the attachments of an entry; empty for null. */
+    public static List<String> attachments(Obj entry) {
+        return entry == null ? List.of() : EntryRefs.attachments(entry);
+    }
+
     /** The entry JSON with every secret reference replaced by {@code f} (F7 §10.1). */
     public static Obj mapSecrets(Obj entry, java.util.function.UnaryOperator<String> f) {
         return EntryRefs.mapSecrets(entry, f);

@@ -42,6 +42,35 @@ class SnapshotMergeMemoryTest {
         measure(1, 200, 40, 0, 0, false);
     }
 
+    /** Every copy keeps attachments of its own: finding what they were made from must not take a look at all others. */
+    @Test
+    void norDoManySmallAttachmentsOfCopies() throws Exception {
+        SyncedDevices devices = new SyncedDevices(Files.createDirectories(dir.resolve("small")));
+        try (SqliteVault live = devices.first("live")) {
+            for (int i = 0; i < 20; i++) {
+                live.add(draft("site-" + i + ".example", "x"), PasswordPolicy.DEFAULT);
+            }
+            try (SqliteVault peer = devices.join("peer", "live")) {
+                for (SqliteVault vault : List.of(live, peer)) {
+                    for (Entry entry : vault.entries()) {
+                        for (int n = 0; n < 5; n++) {
+                            vault.attach(entry.id(), vault == live ? "here" + n : "there" + n, new byte[10]);
+                        }
+                    }
+                }
+                devices.publish(peer);
+                Pulled pulled = devices.pull(live, device(peer) + ".hlsync");
+                long start = HostIndexMemoryTest.allocated();
+                SnapshotsOutcome outcome = live.mergeSnapshots(List.of(pulled));
+                long used = HostIndexMemoryTest.allocated() - start;
+                assertEquals(20, outcome.copies().size());
+                assertEquals(5, live.attachments(outcome.copies().getFirst()).size());
+                System.out.printf("merge with 20 copies of 5 small attachments each: %d KiB allocated%n", used >> 10);
+                assertTrue(used <= 60L << 20, used + " bytes; measured: 34 MiB, and 300 with a look at all others");
+            }
+        }
+    }
+
     /** A preview, and then the write, which looks for the snapshot again: each within what its checks ask for. */
     @Test
     void norDoesACatchUp() throws Exception {

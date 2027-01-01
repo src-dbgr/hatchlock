@@ -8150,6 +8150,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     change.deleteSecret(UUID.fromString(id));
                 }
             }
+            Map<String, String> originals = originalAttachments(result.copies(), kSync, live, sources);
             long taken = 0;
             for (Map.Entry<String, app.hatchlock.sync.SyncModel.AttachmentOut> a : result.attachments().entrySet()) {
                 taken += attachmentOwners.containsKey(a.getKey()) ? 0
@@ -8169,7 +8170,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 }
                 String source = a.getKey();
                 if (fileWith(source, sources) == null) {
-                    source = originalAttachment(a.getKey(), result.copies(), kSync, live, sources);
+                    source = originals.get(a.getKey());
+                    if (source == null) {
+                        throw new VaultCorruptedException("Attachment " + a.getKey() + " of the merge has no source");
+                    }
                 }
                 VaultRepository from = live.attachments().containsKey(source) ? repository : fileWith(source, sources);
                 byte[] headerJson = a.getValue().header().canonical();
@@ -8227,19 +8231,21 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return null;
     }
 
-    /** The attachment a conflict copy's attachment with a derived id was copied from (concept 4.3). */
-    private static String originalAttachment(String id, List<app.hatchlock.sync.SyncModel.Copy> copies, byte[] kSync,
-                                             app.hatchlock.sync.SyncModel.Snapshot live, List<Source> sources) {
-        Set<String> known = new java.util.TreeSet<>(live.attachments().keySet());
-        sources.forEach(source -> known.addAll(source.model().attachments().keySet()));
-        for (app.hatchlock.sync.SyncModel.Copy c : copies) {
+    /**
+     * The attachments that those of the conflict copies with their derived ids were copied from (concept 4.3): each copy is made
+     * from a version of its entry, so only the attachments of those versions come into question.
+     */
+    private static Map<String, String> originalAttachments(List<app.hatchlock.sync.SyncModel.Copy> copies, byte[] kSync,
+                                                           app.hatchlock.sync.SyncModel.Snapshot live, List<Source> sources) {
+        Map<String, String> originals = new HashMap<>();
+        for (app.hatchlock.sync.SyncModel.Copy copy : copies) {
+            Set<String> known = new java.util.TreeSet<>(LocalMerge.attachments(live.entries().get(copy.of())));
+            sources.forEach(source -> known.addAll(LocalMerge.attachments(source.model().entries().get(copy.of()))));
             for (String original : known) {
-                if (LocalMerge.derivedId(kSync, "copy-attachment", c.id(), original).equals(id)) {
-                    return original;
-                }
+                originals.put(LocalMerge.derivedId(kSync, "copy-attachment", copy.id(), original), original);
             }
         }
-        throw new VaultCorruptedException("Attachment " + id + " of the merge has no source");
+        return originals;
     }
 
     /**
