@@ -510,8 +510,6 @@ class SyncTakeOverTest extends HeldSlots {
                 + "\"}").getBytes(UTF_8), 8)));
         rekeyTheMac();
         unchanged(() -> assertEquals("full.example", refused("too-large", this::take).data().get("title")));
-        pc.moveToTrash(note);
-        refused("too-large", this::take);
         pc.delete(note);
         take();
     }
@@ -545,6 +543,8 @@ class SyncTakeOverTest extends HeldSlots {
         rekey(mac, "another one", NEW);
         devices.publish(mac);
         unchanged(() -> assertEquals("bad.example", refused("keyring-conflict", this::take).data().get("title")));
+        pc.moveToTrash(bad);
+        refused("keyring-conflict", this::take);
         pc.delete(bad);
         take();
         assertEquals(password, password(pc, fine));
