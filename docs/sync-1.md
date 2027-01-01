@@ -46,7 +46,7 @@ derived(purpose, inputs) = UUID form of the first 16 bytes of
     with byte 6 = (byte 6 & 0x0f) | 0x40 and byte 8 = (byte 8 & 0x3f) | 0x80
 ```
 
-`purpose` is ASCII. `inputs` is the concatenation, without separator, of the ASCII texts of its parts: an
+For the copies of a catch-up, `K_rekey` takes the place of `K_sync` (13.4). `purpose` is ASCII. `inputs` is the concatenation, without separator, of the ASCII texts of its parts: an
 id as its 36-character canonical UUID, a content hash as its 16 hex digits. The purposes:
 
 | Purpose | Inputs | Names |
@@ -632,7 +632,8 @@ everything but the former's entries:
 
   The ids of these copies, their secrets and attachments are derived as in 6.5, but with `K_rekey` instead of `K_sync`. Whoever has the
   former key has `K_sync` and could otherwise put something under the id of a copy before it is made. Every device that catches up
-  into the same epoch still makes the same ids.
+  into the same epoch still makes the same ids. They differ from those of an ordinary merge: an edit that the authority holds as a
+  `purge` copy already, or held as one and deleted, is added once more.
 
   No former version ever wins: a former vector is self-asserted (FS 7.2, R2). Copies are made by 6.5
   against the ids of the authority's entries and tombstones.
