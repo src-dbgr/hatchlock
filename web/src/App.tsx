@@ -114,7 +114,7 @@ export function App() {
         return;
       }
       if (err.superseded) return; // a second start handed over a new token: the tab reads the state again by itself
-      if (stoppedRef.current && isFatal(err)) return; // the tab already shows why it stopped
+      if (stoppedRef.current && (isFatal(err) || err.kind === "locked")) return; // the tab already shows why it stopped
       switch (err.kind) {
         case "locked":
           if (err.reason === "RECOVERING") {
@@ -166,6 +166,7 @@ export function App() {
     async (notice: string | null = null) => {
       try {
         const next = await api.state();
+        if (stoppedRef.current) return; // the answer was under way: the tab already shows why it stopped
         setInfo(next);
         if (lockingRef.current !== null && next.state === "UNLOCKED") return; // asked before the lock got through
         setScreen(screenFor(next, notice));
@@ -340,6 +341,7 @@ export function App() {
   const refreshInfo = useCallback(async () => {
     try {
       const next = await api.state();
+      if (stoppedRef.current) return; // as in refresh
       setInfo(next);
       // locked by another tab or the app itself: the tab that asks in the background must not go on showing entries
       if (screenRef.current.kind === "vault" && next.state !== "UNLOCKED") {
