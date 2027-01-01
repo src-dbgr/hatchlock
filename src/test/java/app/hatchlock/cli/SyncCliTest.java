@@ -209,6 +209,8 @@ class SyncCliTest {
         sync("mac", "enable", cloud.toString(), "family", "--label", "", "--yes").failed("1 to 48 bytes");
         twoComputers();
         Files.move(cloud, dir.resolve("gone"));
+        Run again = sync("mac", "enable", cloud.toString(), "family", "--label", "mac", "--yes").failed("Cannot use the folder");
+        assertFalse(again.errors().contains("hatch sync leave"), again.errors());
         Run run = sync("mac", "now").failed("The sync folder cannot be opened");
         assertFalse(run.text().contains("up to date"), run.text());
     }
@@ -262,7 +264,7 @@ class SyncCliTest {
         twoComputers();
         sync("pc", "now").ok();
         sync("pc", "leave", "--yes").ok();
-        sync("pc", "enable", cloud.toString(), "--label", "pc", "--yes").failed("Other computers sync this vault already: \"mac\"");
+        sync("pc", "enable", cloud.toString(), "--label", "pc", "--yes").failed("or this one did before: \"mac\"");
         sync("pc", "enable", cloud.resolve("family").toString(), "--label", "pc", "--yes").failed("is itself the folder");
         onlyOneFolder();
         sync("pc", List.of("n"), "enable", cloud.toString(), "typo", "--label", "pc").ok().says("no change reaches them")

@@ -95,6 +95,7 @@ class FolderSyncTest {
             FolderSync.Outcome outcome = command(mac).now(told::incrementAndGet);
             assertNull(outcome.problem());
             assertTrue(outcome.published());
+            assertTrue(outcome.isComplete(), outcome.toString());
             assertTrue(waited.compareTo(SyncCycle.OWN_UNREAD) >= 0, waited.toString());
         }
     }
@@ -140,6 +141,40 @@ class FolderSyncTest {
             assertEquals(outcome.isComplete(), SyncedDevices.notes(mac, "a.example").equals("[by pc]"));
             assertTrue(command(mac).now(told::incrementAndGet).isComplete());
             assertEquals("[by pc]", SyncedDevices.notes(mac, "a.example"));
+        }
+    }
+
+    @Test
+    void aLeaveThatSucceededIsNotRepeatedForAFileThatIsBeingWritten() throws Exception {
+        try (SqliteVault mac = devices.first("mac", "a.example"); SqliteVault pc = devices.join("pc", "mac")) {
+            command(pc).now(told::incrementAndGet);
+            command(mac).now(told::incrementAndGet);
+            Path file = devices.exchange().resolve(device(pc) + ".hlsync");
+            edit(pc, "a.example", "by pc");
+            command(pc).now(told::incrementAndGet);
+            SyncCycle cycle = new SyncCycle(mac, () -> now).forCommand();
+            int[] changes = {0};
+            cycle.changingForTest(name -> name.equals(file.getFileName().toString()) && changes[0]++ >= 0);
+            FolderSync.Outcome outcome = new FolderSync(mac, cycle, () -> now, time -> waited = waited.plus(time))
+                    .leave(told::incrementAndGet);
+            assertNull(outcome.problem());
+            assertTrue(changes[0] > 0, "it was being written");
+            assertEquals(java.util.List.of(file.getFileName().toString()), outcome.unread());
+            assertEquals(Duration.ZERO, waited);
+            assertNull(mac.syncDetails().folder());
+        }
+    }
+
+    @Test
+    void theFileOfAComputerThatLeftIsNotWaitedFor() throws Exception {
+        try (SqliteVault mac = devices.first("mac", "a.example"); SqliteVault pc = devices.join("pc", "mac")) {
+            command(pc).now(told::incrementAndGet);
+            command(mac).now(told::incrementAndGet);
+            String name = device(pc) + ".hlsync";
+            assertNull(command(pc).leave(told::incrementAndGet).problem());
+            assertTrue(command(mac).now(told::incrementAndGet).isComplete());
+            Files.move(devices.exchange().resolve(name), devices.exchange().resolve("." + name + ".icloud"));
+            assertTrue(command(mac).now(told::incrementAndGet).isComplete());
         }
     }
 

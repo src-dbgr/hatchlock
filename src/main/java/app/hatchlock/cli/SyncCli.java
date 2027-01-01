@@ -355,18 +355,18 @@ public final class SyncCli {
     /** Two folders for one vault would be two groups of computers that never hear of each other, each of them "up to date". */
     private void requireRightFolder(FolderSync.Look look, boolean named, Path folder, String exchange) {
         String chosen = Printable.of(folder.normalize().resolve(exchange).toString());
-        if (look.present() != null && !isSame(look.present(), folder.resolve(exchange))) {
-            throw new IllegalArgumentException("This vault already syncs through " + Printable.of(look.present().toString()) + "."
-                    + " To use " + chosen + " instead, first run hatch sync leave" + hint.option() + ", on every computer.");
-        }
         if (look.isOwn()) {
             throw new IllegalArgumentException(Printable.of(folder.normalize().toString()) + " is itself the folder of a synced vault."
                     + " Give the folder above it and then its name: hatch sync enable <folder> <name>" + hint.option());
         }
+        if (look.present() != null && !isSame(look.present(), folder.resolve(exchange))) {
+            throw new IllegalArgumentException("This vault already syncs through " + Printable.of(look.present().toString()) + "."
+                    + " To use " + chosen + " instead, first run hatch sync leave" + hint.option() + ", on every computer.");
+        }
         if (look.present() == null && !look.others().isEmpty() && !look.hasFiles()) {
             String others = look.others().stream().limit(SHOWN).map(SyncCli::name).collect(java.util.stream.Collectors.joining(", "));
-            String warning = "Other computers sync this vault already: " + others + ". " + chosen + " holds nothing of them, so it is"
-                    + " not the folder they use, or it has not arrived here yet. Through another folder no change reaches them.";
+            String warning = "Other computers sync this vault already, or this one did before: " + others + ". " + chosen + " holds no file of a synced"
+                    + " vault, so it is not the folder they use, or that has not arrived here yet. Through another folder no change reaches them.";
             if (!named) {
                 throw new IllegalArgumentException(warning + " Give the vault's folder by its name: hatch sync enable <folder> <name>"
                         + hint.option());
@@ -379,8 +379,8 @@ public final class SyncCli {
     private static boolean isSame(Path present, Path chosen) {
         try {
             return present.equals(chosen.getParent().toRealPath().resolve(chosen.getFileName()));
-        } catch (java.io.IOException e) {
-            return false;
+        } catch (java.io.IOException e) { // it is gone just now: the set-up says so
+            return present.equals(chosen.normalize());
         }
     }
 

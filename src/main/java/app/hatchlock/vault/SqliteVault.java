@@ -5589,6 +5589,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                         .map(d -> new SyncDetails.Device(d.id(), d.label(), d.added(), d.id().equals(self))).toList(), null);
     }
 
+    /** The name of this computer's file in the sync folder. */
+    synchronized String ownFile() {
+        return app.hatchlock.sync.ExchangeFolder.nameOf(String.valueOf(deviceId));
+    }
+
     /** The ids in the registry that are marked as removed. */
     synchronized Set<String> removedDevices() {
         requireUnlocked();
