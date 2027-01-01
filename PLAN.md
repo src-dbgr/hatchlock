@@ -1,3 +1,4 @@
+Approved: 2027-01-01 (reviewer)
 # Plan: open a re-keyed snapshot and show what a catch-up would do
 
 ## Task
