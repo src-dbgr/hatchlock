@@ -67,6 +67,28 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         this.currentName = initialName;
     }
 
+    /**
+     * For a command that ends: no vault syncs by itself, so the caller syncs the current one with {@link #folderSync}.
+     *
+     * @throws VaultInUseException if the vault is open in another instance
+     */
+    public static SwitchableVault withoutBackgroundSync(VaultDirectory directory, String initialName, KeyDerivationFunction kdf,
+                                                        SecureRandom random) {
+        SwitchableVault vault = new SwitchableVault(directory, initialName, kdf, random, SyncSchedule::idle);
+        vault.syncsItself = false;
+        return vault;
+    }
+
+    private boolean syncsItself = true;
+
+    /** The sync of the current vault, in the foreground. */
+    public synchronized FolderSync folderSync() {
+        if (syncsItself) {
+            throw new IllegalStateException("This vault syncs in the background");
+        }
+        return new FolderSync(current);
+    }
+
     /** Makes a vault the current one, which syncs by itself from its next unlock on. */
     private void use(SqliteVault vault) {
         SyncSchedule next = schedules.apply(vault);

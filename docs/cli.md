@@ -43,6 +43,10 @@ hatch recover                               # forgot the master: new master and 
 hatch recovery-code new                     # a new recovery code (the old one works until you confirm it)
 hatch slots                                 # the ways in: master, recovery code, devices with Touch ID or Face ID
 hatch slots remove 0a1b2c3d                 # remove a lost device (the 8 hex digits hatch slots shows)
+hatch sync enable ~/Dropbox family          # sync the vault through a folder (asks for a name for this computer)
+hatch sync join ~/Dropbox/family --vault family  # on another computer: add that vault
+hatch sync now                              # take in the others' changes, bring this computer's there
+hatch sync status                           # also: devices, conflicts, leave
 hatch rekey                                 # something leaked: new data key, master and recovery code
 hatch rotation                              # after a re-key: the entries whose passwords to change
 hatch rotation done github                  # ... checked off once changed at the site; then: hatch rotation forget
@@ -72,6 +76,12 @@ An option a command does not use is an error, not ignored.
   32 MiB per vault, entries in the trash included. A file is checked completely (every piece and its
   SHA-512) before `hatch save` writes anything; a damaged one is refused on its own and the rest of
   the vault stays usable.
+- **Folder sync** (`hatch sync`, see [Sync a vault between your computers](user-guide.md#sync-a-vault-between-your-computers)):
+  on the command line a vault syncs only while `hatch sync enable`, `join`, `now` or `leave` runs; the app syncs by itself while
+  the vault is open. These four need a terminal, so a script never syncs. `enable` takes the sync folder, `join` the vault's own
+  folder inside it. `enable` never starts a second folder for a vault that syncs already. `now` ends with 0 only if this computer's changes are in the folder and everything there was taken in; else
+  with 1 and the reason. `status`, `devices` and `conflicts` do not look into the folder. If this computer's own file there
+  cannot be read, or another one's is being written, a sync waits up to two minutes. New computers and changed unlock methods are confirmed in the app.
 - **Order of `hatch list`:** `--sort name` (A–Z) or `-name` (Z–A) sorts as people do in the
   language of the system: umlauts with their letter ("Ärzte" with the A), case ignored, numbers by
   their value ("Bank 2" before "Bank 10"). `created`/`-created` sorts by when an entry was created,
