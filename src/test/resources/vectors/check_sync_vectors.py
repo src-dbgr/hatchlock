@@ -1002,6 +1002,13 @@ def merge(inp):
 
 # ---------------------------------------------------------------------------- 13.4
 
+def without_check_mark(entry):
+    e = ext(entry)
+    if e.get("rotationDone") is None or "rotationDone" in (entry.get("crit") or []):
+        return entry
+    return with_(entry, "ext", Obj([(k, v) for k, v in e.pairs if k != "rotationDone"]))
+
+
 def catch_up(inp):
     k, local, now = bytes.fromhex(inp["kSync"]), inp["localDevice"], inp["now"]
     former, auth, fv = read_snapshot(inp["former"]), read_snapshot(inp["authority"]), inp["formerVault"]
@@ -1015,6 +1022,7 @@ def catch_up(inp):
     for i in sorted(former["entries"]):
         mine = former["entries"][i]
         mm, mh = effective(mine, local), H(mine)
+        mine = without_check_mark(mine)
         if i in auth["entries"]:
             theirs = auth["entries"][i]
             tm, th = effective(theirs, auth["device"]), H(theirs)
@@ -1027,7 +1035,7 @@ def catch_up(inp):
             if not dom:
                 maker.make(i, mine, "rekey", None, now)
         else:
-            entries[i] = with_meta(mine, meta({}, [mh], rev_of(mine), rekey=now))
+            entries[i] = with_meta(mine, meta({}, [H(mine)], rev_of(mine), rekey=now))
             carried.append(i)
     listed = [i for i in sorted(former["tombstones"]) if i in auth["entries"]]
     out = records_json(entries, auth["tombstones"], secrets, headers, copies, None)

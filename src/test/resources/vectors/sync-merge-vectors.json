@@ -7160,6 +7160,117 @@
       "removedSlots" : [ ],
       "state" : "{\"rotation\":{\"since\":\"2026-12-17T08:00:00Z\",\"entries\":[]},\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\",\"a2dbd41771f6d0c6\"],\"since\":\"2026-12-17T08:00:00Z\"},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"17718516819f4d14e2b9c50ac66954f0\",\"7f13c3e852e4a8b6c6c96f185f33dd7b\"],\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":null,\"pub\":{\"dev\":\"a07e55d2\",\"epoch\":\"a2dbd41771f6d0c6\",\"seq\":0,\"seen\":{}}},\"migratedFrom\":5}"
     }
+  }, {
+    "name" : "E10 a catch-up drops the check mark of the rotation list, but for one that crit names",
+    "input" : {
+      "kSync" : "2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958",
+      "localDevice" : "a07e55d2",
+      "now" : "2026-12-20T12:00:00Z",
+      "former" : {
+        "device" : "a07e55d2",
+        "epoch" : "648644fbaf9bf90f",
+        "seq" : 0,
+        "generation" : 10,
+        "entries" : {
+          "165c209e-0214-4abc-9453-967934ecadfb" : "{\"kind\":\"note\",\"title\":\"New here\",\"username\":\"\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"passwordSet\":{},\"rotationDone\":{\"at\":\"9999-12-31T23:59:59.999999999Z\"}},\"crit\":[]}",
+          "7b3a5148-96aa-4a8b-a3a8-746cf65759f6" : "{\"kind\":\"note\",\"title\":\"Read-only\",\"username\":\"\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"rotationDone\":{\"at\":\"9999-12-31T23:59:59.999999999Z\"}},\"crit\":[\"rotationDone\"]}",
+          "b9f1cf64-8b64-4f11-acf9-65bde48184bb" : "{\"kind\":\"login\",\"title\":\"Mail of B\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"a5d35dc1-243e-4d24-bd80-614505b645dd\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":4,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-18T08:00:00Z\",\"ext\":{\"rotationDone\":{\"at\":\"9999-12-31T23:59:59.999999999Z\"},\"sync\":{\"vv\":{\"a07e55d2\":1},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":4}},\"crit\":[]}"
+        },
+        "tombstones" : { },
+        "secrets" : {
+          "a5d35dc1-243e-4d24-bd80-614505b645dd" : "68756e74657232"
+        },
+        "attachments" : { },
+        "slots" : [ {
+          "id" : "f0014a45623d2ad11509a63e6f77f517",
+          "kind" : 1,
+          "params" : "01e6bf4526d211a8a5a5d0e342e334c47123cbd759e6e0b35cd4ba2ac1d5890a5400100000020400",
+          "created" : "2026-12-01T09:00:00Z"
+        }, {
+          "id" : "b8bf1e7136932934c173831eb64d3af4",
+          "kind" : 3,
+          "params" : "01813116acd673e3cfd3b2d0f0eab0691217245ac62a44051448af3ba4eac27e1700100000020400000001",
+          "created" : "2026-12-01T09:00:00Z"
+        } ],
+        "keyring" : [ ],
+        "state" : "{\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\"]},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"b8bf1e7136932934c173831eb64d3af4\",\"f0014a45623d2ad11509a63e6f77f517\"],\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":null,\"pub\":{\"dev\":\"a07e55d2\",\"epoch\":\"648644fbaf9bf90f\",\"seq\":0,\"seen\":{}}}}"
+      },
+      "formerVault" : {
+        "tokenSalt" : "c8effb3faaf854bc3a29d095490a5f6cb2eb14ebcd7470251520f69edaef71af",
+        "m" : 1048576,
+        "t" : 2,
+        "p" : 4
+      },
+      "authority" : {
+        "device" : "3f9c01ab",
+        "epoch" : "a2dbd41771f6d0c6",
+        "seq" : 1,
+        "ident" : "4027df960d3af38152b1f0985c86bc838419df48a0aba73f6ea3c753c6d5badc",
+        "generation" : 10,
+        "entries" : {
+          "5a812a70-ef2d-45be-87f3-46edc9c10e69" : "{\"kind\":\"note\",\"title\":\"Kept there\",\"username\":\"\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":1},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":1}},\"crit\":[]}",
+          "b9f1cf64-8b64-4f11-acf9-65bde48184bb" : "{\"kind\":\"login\",\"title\":\"Mail\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"a5d35dc1-243e-4d24-bd80-614505b645dd\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":3,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-16T08:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":2},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":3}},\"crit\":[]}"
+        },
+        "tombstones" : {
+          "6e75f615-da4d-4da5-a0d9-421130b8c730" : "{\"deleted\":\"2026-12-17T08:00:00Z\",\"rev\":2,\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":2},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":2}}}"
+        },
+        "secrets" : {
+          "a5d35dc1-243e-4d24-bd80-614505b645dd" : "68756e74657232"
+        },
+        "attachments" : { },
+        "slots" : [ {
+          "id" : "17718516819f4d14e2b9c50ac66954f0",
+          "kind" : 1,
+          "params" : "0158ba4829d6a90453bd629e97d38d37d4b233b851607f3bc29badd1cb2016ddb800100000020400",
+          "created" : "2026-12-17T08:00:00Z"
+        }, {
+          "id" : "7f13c3e852e4a8b6c6c96f185f33dd7b",
+          "kind" : 3,
+          "params" : "01cd86ae7dd7ad74b75c007a49f653f90e641527d38d5b60db5f06b4611d878dcc00100000020400000005",
+          "created" : "2026-12-17T08:00:00Z"
+        } ],
+        "keyring" : [ ],
+        "state" : "{\"rotation\":{\"since\":\"2026-12-17T08:00:00Z\",\"entries\":[]},\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\",\"a2dbd41771f6d0c6\"],\"since\":\"2026-12-17T08:00:00Z\"},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"17718516819f4d14e2b9c50ac66954f0\",\"7f13c3e852e4a8b6c6c96f185f33dd7b\"],\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":null,\"pub\":{\"dev\":\"3f9c01ab\",\"epoch\":\"a2dbd41771f6d0c6\",\"seq\":1,\"seen\":{}}}}"
+      }
+    },
+    "result" : {
+      "entries" : {
+        "165c209e-0214-4abc-9453-967934ecadfb" : "{\"kind\":\"note\",\"title\":\"New here\",\"username\":\"\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"passwordSet\":{},\"sync\":{\"vv\":{},\"base\":[\"46b0966bef58f4a1\"],\"rev\":1,\"rekey\":\"2026-12-20T12:00:00Z\"}},\"crit\":[]}",
+        "4bf2d50c-6d02-4fcf-b80c-68edc38ba2ca" : "{\"kind\":\"login\",\"title\":\"Mail of B\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"f5b68edb-abb7-42c0-bc29-c69fe9b7d5a9\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":4,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-18T08:00:00Z\",\"ext\":{\"sync\":{\"vv\":{},\"base\":[\"810d180bcea813d7\"],\"rev\":4,\"copy\":{\"of\":\"b9f1cf64-8b64-4f11-acf9-65bde48184bb\",\"why\":\"rekey\"},\"rekey\":\"2026-12-20T12:00:00Z\"}},\"crit\":[]}",
+        "5a812a70-ef2d-45be-87f3-46edc9c10e69" : "{\"kind\":\"note\",\"title\":\"Kept there\",\"username\":\"\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":1},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":1}},\"crit\":[]}",
+        "7b3a5148-96aa-4a8b-a3a8-746cf65759f6" : "{\"kind\":\"note\",\"title\":\"Read-only\",\"username\":\"\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"rotationDone\":{\"at\":\"9999-12-31T23:59:59.999999999Z\"},\"sync\":{\"vv\":{},\"base\":[\"6ed9f86aada14483\"],\"rev\":1,\"rekey\":\"2026-12-20T12:00:00Z\"}},\"crit\":[\"rotationDone\"]}",
+        "b9f1cf64-8b64-4f11-acf9-65bde48184bb" : "{\"kind\":\"login\",\"title\":\"Mail\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"a5d35dc1-243e-4d24-bd80-614505b645dd\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":3,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-16T08:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":2},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":3}},\"crit\":[]}"
+      },
+      "tombstones" : {
+        "6e75f615-da4d-4da5-a0d9-421130b8c730" : "{\"deleted\":\"2026-12-17T08:00:00Z\",\"rev\":2,\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":2},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":2}}}"
+      },
+      "secrets" : {
+        "a5d35dc1-243e-4d24-bd80-614505b645dd" : {
+          "entry" : "b9f1cf64-8b64-4f11-acf9-65bde48184bb",
+          "aad" : "b9f1cf64-8b64-4f11-acf9-65bde48184bb/secret/a5d35dc1-243e-4d24-bd80-614505b645dd",
+          "value" : "68756e74657232"
+        },
+        "f5b68edb-abb7-42c0-bc29-c69fe9b7d5a9" : {
+          "entry" : "4bf2d50c-6d02-4fcf-b80c-68edc38ba2ca",
+          "aad" : "4bf2d50c-6d02-4fcf-b80c-68edc38ba2ca/secret/f5b68edb-abb7-42c0-bc29-c69fe9b7d5a9",
+          "value" : "68756e74657232"
+        }
+      },
+      "attachments" : { },
+      "copies" : [ {
+        "id" : "4bf2d50c-6d02-4fcf-b80c-68edc38ba2ca",
+        "of" : "b9f1cf64-8b64-4f11-acf9-65bde48184bb",
+        "why" : "rekey"
+      } ],
+      "carried" : [ "165c209e-0214-4abc-9453-967934ecadfb", "7b3a5148-96aa-4a8b-a3a8-746cf65759f6" ],
+      "listedTombstones" : [ ],
+      "discardedSlots" : [ "b8bf1e7136932934c173831eb64d3af4", "f0014a45623d2ad11509a63e6f77f517" ],
+      "keyring" : [ ],
+      "formerKeyNeeded" : false,
+      "slots" : [ "17718516819f4d14e2b9c50ac66954f0", "7f13c3e852e4a8b6c6c96f185f33dd7b" ],
+      "removedSlots" : [ ],
+      "state" : "{\"rotation\":{\"since\":\"2026-12-17T08:00:00Z\",\"entries\":[]},\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\",\"a2dbd41771f6d0c6\"],\"since\":\"2026-12-17T08:00:00Z\"},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"17718516819f4d14e2b9c50ac66954f0\",\"7f13c3e852e4a8b6c6c96f185f33dd7b\"],\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":null,\"pub\":{\"dev\":\"a07e55d2\",\"epoch\":\"a2dbd41771f6d0c6\",\"seq\":0,\"seen\":{}}}}"
+    }
   } ],
   "epochs" : [ {
     "name" : "E1 a chain that extends this device's",

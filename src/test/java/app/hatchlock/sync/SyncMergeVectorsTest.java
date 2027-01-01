@@ -1017,6 +1017,37 @@ class SyncMergeVectorsTest {
         assertEquals("5", Json.text(r.state().get("migratedFrom")));
         assertTrue(r.formerKeyNeeded() == false);
         assertEquals(Sequences.PeerVerdict.MERGE, Sequences.classifyPeer(0, null, 1, hex("a", 32)));
+        checkMarks(a, authority);
+    }
+
+    /** What was checked off under the former key, or by whoever had it, is open again. */
+    private void checkMarks(ArrayNode a, Snap authority) {
+        String mark = "\"rotationDone\":{\"at\":\"9999-12-31T23:59:59.999999999Z\"}";
+        String carriedId = uuid("carried");
+        String readOnly = uuid("read-only");
+        Snap former = with(B, 0, login("Mail of B").rev(4).updated("2026-12-18T08:00:00Z")
+                .set("ext", "{" + mark + ",\"sync\":" + syncJson(vv(B, 1), List.of(X), 4) + "}"));
+        former.entries.put(carriedId, new Ent("New here", null).set("kind", "\"note\"").set("username", "\"\"")
+                .set("ext", "{\"passwordSet\":{}," + mark + "}").obj());
+        former.entries.put(readOnly, new Ent("Read-only", null).set("kind", "\"note\"").set("username", "\"\"")
+                .set("ext", "{" + mark + "}").set("crit", "[\"rotationDone\"]").obj());
+        CatchUp.Result r = CatchUp.catchUp(K_SYNC, B, NOW, former.build(true), VAULT, authority.build(false));
+        ObjectNode v = a.addObject();
+        v.put("name", "E10 a catch-up drops the check mark of the rotation list, but for one that crit names");
+        ObjectNode in = v.putObject("input");
+        in.put("kSync", HEX.formatHex(K_SYNC));
+        in.put("localDevice", B);
+        in.put("now", NOW);
+        in.set("former", SyncVectorsJson.snapshot(former.build(true)));
+        in.set("formerVault", SyncVectorsJson.vault(VAULT));
+        in.set("authority", SyncVectorsJson.snapshot(authority.build(false)));
+        v.set("result", SyncVectorsJson.catchUpResult(r));
+        assertEquals(1, r.copies().size());
+        assertEquals(List.of("sync"), ((Obj) r.entries().get(r.copies().getFirst().id()).get("ext")).keys());
+        Obj carried = r.entries().get(carriedId);
+        assertEquals(List.of("passwordSet", "sync"), ((Obj) carried.get("ext")).keys());
+        assertEquals(java.util.Set.of(SyncHashes.contentHash(carried)), meta(carried).base());
+        assertEquals(List.of("rotationDone", "sync"), ((Obj) r.entries().get(readOnly).get("ext")).keys());
     }
 
     private void epochs() {

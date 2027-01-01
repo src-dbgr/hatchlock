@@ -435,7 +435,7 @@ class RekeyTest {
         assertTrue(reopened.rotation().isEmpty());
     }
 
-    private static ForgetOutcome forget(SqliteVault vault, String master) throws Exception {
+    static ForgetOutcome forget(SqliteVault vault, String master) throws Exception {
         try (Secret secret = master(master)) {
             return vault.forgetBeforeRekey(new ReEntry.Master(secret, null));
         }

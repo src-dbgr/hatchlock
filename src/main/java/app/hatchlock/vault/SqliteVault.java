@@ -2115,7 +2115,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             Instant set = PasswordAge.setAt(v2);
             items.add(new RotationList.Item(stored.id(), v2.kind(), v2.title(), v2.username(),
                     v2.urls().isEmpty() ? "" : v2.urls().getFirst().url(), stored.hasPassword(), v2.token() != null,
-                    set != null && set.isAfter(since), v2.trashed() != null, v2.readOnly()));
+                    set != null && set.isAfter(java.util.Objects.requireNonNullElse(RotationDone.knownUntil(v2, since), since)), v2.trashed() != null, v2.readOnly()));
         }
         items.sort(Comparator.comparing(RotationList.Item::title, String.CASE_INSENSITIVE_ORDER)
                 .thenComparing(RotationList.Item::username, String.CASE_INSENSITIVE_ORDER)
@@ -2138,7 +2138,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             return; // checked off already, or made after the re-key
         }
         Instant now = Instant.now();
-        Instant at = now.isBefore(since) ? since : now; // a clock set back still marks it for this re-key
+        Instant known = RotationDone.knownUntil(entry.v2(), since);
+        Instant at = now.isBefore(known) ? known : now; // a clock set back still marks it for this re-key
         EntryV2 next = LoginView.revised(entry.v2(), RotationDone.marked(entry.v2(), at), now);
         Change change = new Change();
         change.updateEntry(LoginView.view(id, next));
@@ -2164,11 +2165,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         int stillOld = 0;
         for (StoredEntry stored : List.copyOf(entries.values())) {
             EntryV2 v2 = stored.v2();
-            if (v2.readOnly() || v2.created().isAfter(since)) {
+            Instant known = RotationDone.knownUntil(v2, since);
+            if (v2.readOnly() || known == null) {
                 continue;
             }
             Instant set = PasswordAge.setAt(v2);
-            if (stored.hasPassword() && (set == null || !set.isAfter(since))) {
+            if (stored.hasPassword() && (set == null || !set.isAfter(known))) {
                 stillOld++;
             }
             EntryV2 cleared = RotationDone.without(v2);

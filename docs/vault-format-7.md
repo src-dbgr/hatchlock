@@ -990,8 +990,9 @@ An optional key of the **entry's** `ext` (never in `crit`): when the user confir
 entry's secrets were changed at their source ("Changed at the site", section 16, `rotation`).
 
 * **Value:** `{"at": instant}`. It records only its time, which is all its meaning depends on (rule 2): it
-  checks the entry off the rotation list of a re-key whose `since` is not after `at`, and of no later one.
-* **Reading:** a malformed value counts as absent (the entry is open).
+  checks the entry off the rotation list of a re-key whose `since` is not after `at`, and of no later one. For
+  an entry that sync carried over the re-key, `at` must not be before `ext.sync.rekey` either (section 16).
+* **Reading:** a malformed value, and one that the entry's `crit` names, counts as absent (the entry is open).
 * **Writing:** checking an entry off sets it (in place of an earlier value, else at the end of `ext`), `rev` + 1;
   it is a content change (9.8) and subject to the byte limit (9.9). The forget step of the re-key removes it
   from every entry together with `rotation` (section 16). Read-only entries (rule 3) are not checked off.

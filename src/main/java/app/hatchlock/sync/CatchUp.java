@@ -105,6 +105,16 @@ public final class CatchUp {
         return known ? Fate.NOTHING : Fate.COPY;
     }
 
+    /**
+     * Whoever had the former key could set one, which would keep the entry off the rotation list. One that {@code crit} names
+     * stays, since the entry would not be valid without it; it does not count (docs/vault-format-7.md 12.2).
+     */
+    private static Obj withoutCheckMark(Obj entry) {
+        Obj ext = SyncMerge.ext(entry);
+        return !ext.has("rotationDone") || Json.items(entry.get("crit")).contains(new app.hatchlock.vault.JsonValue.Str("rotationDone")) ? entry : Json.with(entry, "ext",
+                new Obj(ext.members().stream().filter(m -> !m.key().equals("rotationDone")).toList()));
+    }
+
     private static List<String> listedTombstones(Snapshot former, Snapshot authority) {
         return former.tombstones().keySet().stream().filter(authority.entries()::containsKey).toList();
     }
@@ -136,8 +146,9 @@ public final class CatchUp {
         SyncMerge.CopyMaker maker = new SyncMerge.CopyMaker(kSync, taken, secretValues, headerValues, entries, copies);
         for (Map.Entry<String, Obj> e : former.entries().entrySet()) {
             String id = e.getKey();
-            Obj mine = e.getValue();
-            switch (fate(id, mine, localDevice, authority)) {
+            Fate fate = fate(id, e.getValue(), localDevice, authority);
+            Obj mine = withoutCheckMark(e.getValue());
+            switch (fate) {
                 case NOTHING -> {
                 }
                 case COPY -> {

@@ -91,6 +91,15 @@ public final class LocalMerge {
         return meta == null || meta.of() == null ? null : new CopyMark(meta.of(), meta.why());
     }
 
+    /**
+     * When a catch-up added this entry from a former key epoch ({@code ext.sync.rekey}, docs/vault-format-7.md 16); null if none
+     * did.
+     */
+    public static java.time.Instant carriedOverRekey(Obj ext) {
+        SyncMeta meta = ext == null || !ext.has("sync") ? null : SyncMeta.read(ext.get("sync"));
+        return meta == null || meta.rekey() == null ? null : java.time.Instant.parse(meta.rekey());
+    }
+
     /** The entry JSON with every secret reference replaced by {@code f} (F7 §10.1). */
     public static Obj mapSecrets(Obj entry, java.util.function.UnaryOperator<String> f) {
         return EntryRefs.mapSecrets(entry, f);

@@ -616,6 +616,10 @@ everything but the former's entries:
   * neither: `x` is **carried** under its own id, with `ext.sync` = `{"vv":{}, "base":[H(x)], "rev":
     x.rev, "rekey": now}`: its former vector is dropped, it starts a lineage of its own.
 
+  Before it is copied or carried, `x` loses `ext.rotationDone` (F7 §12.2) unless its `crit` names it: a mark made under the former
+  key must not keep the entry off the rotation list. `H(x)` above, for the base of a carried entry and the id of a copy, is that of `x`
+  without it; what `x` is compared with is not.
+
   No former version ever wins: a former vector is self-asserted (FS 7.2, R2). Copies are made by 6.5
   against the ids of the authority's entries and tombstones.
 * **Tombstones:** the authority's. A former tombstone whose id is an entry of the authority is **listed**
