@@ -399,9 +399,12 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         return mode != SqliteVault.SyncMode.OFF;
     }
 
-    /** Whether the last cycle of this unlock found this device's file and the vault holds what is in it ({@link SyncCycle#takenIn}). */
+    /**
+     * Whether the last cycle of this unlock found this device's file and the vault holds what is in it
+     * ({@link SyncCycle#takenIn}). Open, so false, from {@link #syncNow} until the cycle that the user asked for has ended.
+     */
     synchronized boolean hasTakenIn(String device) {
-        return mode == SqliteVault.SyncMode.ON && takenIn.contains(device);
+        return mode == SqliteVault.SyncMode.ON && !atOnce && takenIn.contains(device);
     }
 
     /** Stays the same while {@link SqliteVault#heldSlotChanges} answers the same. */
@@ -652,6 +655,9 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             taken = edits;
             byUser = asked;
             if (!ask) {
+                if (atOnce || byUser) {
+                    takenIn = Set.of(); // the one before this may have ended after the user asked
+                }
                 atOnce = false;
                 asked = false;
                 earlyAt = NEVER;
@@ -769,6 +775,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     }
 
     private void record(Report report, Problem failed, String why, boolean stopped) {
+        takenIn = Set.of();
         if (stopped) {
             followEarly(times.retry);
             return;

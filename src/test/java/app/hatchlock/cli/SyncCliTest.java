@@ -325,6 +325,8 @@ class SyncCliTest {
         sync("mac", List.of("y"), "devices", "remove", "pc").ok().says("Removed \"pc\"");
         assertEquals(List.of("by pc"), notes("mac"));
         assertFalse(sync("mac", "devices").ok().text().contains("\"pc\""));
+        Run learns = sync("pc", "devices", "remove", "mac", "--yes", "--at-once").failed("was removed from the sync");
+        assertEquals(1, learns.terminal().errors.size());
         sync("pc", "now").failed("was removed from the sync on another computer");
         sync("pc", "status").ok().says("was removed from the sync on another computer");
         Run refused = sync("pc", "devices", "remove", "mac", "--yes", "--at-once").failed("was removed from the sync");

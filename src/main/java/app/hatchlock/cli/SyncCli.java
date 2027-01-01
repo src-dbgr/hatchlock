@@ -441,7 +441,10 @@ public final class SyncCli {
         if (ended != null) {
             throw new IllegalStateException(problem(ended, null));
         }
-        now(sync); // also tells which computers there are
+        int code = now(sync); // also tells which computers there are
+        if (sync.standing().problem() != null) {
+            return code; // this computer learned right now that it was removed itself, and said so
+        }
         SyncDetails.Device device = find(sync, args.positional().get(2));
         String shown = name(device.label()) + " (" + device.id() + ")";
         if (!sync.hasTakenIn(device.id()) && !args.flag("--at-once")) {
@@ -464,7 +467,7 @@ public final class SyncCli {
         }
         sync.removeDevice(reEntry, device.id());
         terminal.info("Removed " + shown + " from the sync. Telling the others:");
-        int code = now(sync);
+        code = now(sync);
         if (code != VaultCli.OK) {
             terminal.warning("It is removed here; the others learn it with the next complete sync.");
         }
