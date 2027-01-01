@@ -8,6 +8,7 @@ import app.hatchlock.cli.ConsoleTerminal;
 import app.hatchlock.cli.NewKeyFile;
 import app.hatchlock.cli.PassphraseSuggestion;
 import app.hatchlock.cli.TokenTool;
+import app.hatchlock.cli.SyncCli;
 import app.hatchlock.cli.VaultCli;
 import app.hatchlock.cli.VaultHint;
 import app.hatchlock.cli.VaultsCli;
@@ -115,6 +116,9 @@ public final class Main {
                                           take a backup or sync conflict copy in as a new vault
               hatch vaults merge <file> <vault>
                                           merge a sync conflict copy into the vault: nothing is lost
+              hatch sync                  sync a vault between your computers through a folder
+                                          (status, enable, join, now, devices, conflicts, leave;
+                                          see hatch sync --help)
               --vault <name>              use another vault, e.g. --vault work (created with hatch init
                                           or in the browser app); default: vault
               --vault <file>.db           a vault file somewhere else
@@ -265,6 +269,9 @@ public final class Main {
             return new VaultsCli(ConsoleTerminal.create(), location.directory(),
                     VaultHint.of(location, DEFAULT_DIRECTORY).defaultFolder()).run(arguments);
         }
+        if (command.equals("sync") && !arguments.positional().isEmpty() && arguments.positional().getFirst().equals("join")) {
+            return joinSynced(arguments, location);
+        }
         boolean openBrowser = !arguments.flag("--no-browser");
         try {
             if (command.isEmpty()) {
@@ -323,6 +330,33 @@ public final class Main {
                     .interactive(interactive).run(Arguments.parse(argv.toArray(String[]::new)));
         } catch (VaultInUseException e) {
             System.err.println(vaultInUseMessage(target, false));
+            return 1;
+        } catch (app.hatchlock.vault.VaultStorageException e) {
+            System.err.println(e.getMessage());
+            return 1;
+        } catch (OutOfMemoryError e) {
+            System.err.println("Not enough memory for Argon2id.");
+            return 1;
+        }
+    }
+
+    /** {@code hatch sync join <folder>}: makes the vault of {@code --vault} from a synced folder (concept folder-sync 8.2). */
+    private static int joinSynced(Arguments arguments, VaultDirectory.Location location) {
+        Optional<String> refusal = SyncCli.joinRefusal(arguments, location.explicitFile() != null);
+        if (refusal.isPresent()) {
+            System.err.println(refusal.get());
+            return VaultCli.USAGE;
+        }
+        VaultHint hint = VaultHint.of(location, DEFAULT_DIRECTORY);
+        if (location.directory().exists(location.name())) { // before its lock is taken
+            System.err.println(SyncCli.existsMessage(location.name()));
+            return 1;
+        }
+        try (SwitchableVault vault = SwitchableVault.withoutBackgroundSync(location.directory(), location.name(),
+                new Argon2idKdf(), Randomness.drbg())) {
+            return SyncCli.join(ConsoleTerminal.create(), ConsoleTerminal.isInteractive(), hint, vault, arguments);
+        } catch (VaultInUseException e) {
+            System.err.println(vaultInUseMessage(location, false));
             return 1;
         } catch (app.hatchlock.vault.VaultStorageException e) {
             System.err.println(e.getMessage());

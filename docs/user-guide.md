@@ -422,6 +422,8 @@ if it has one).
   there. One of your own is announced again if its vault was restored from a backup, or its sync was set up anew or moved to another folder. If it is **not** yours, stop syncing on all computers, and see
   "Something leaked?" above.
 - **Stop syncing here…** in the same dialog ends it on this computer. The vault stays, and the other computers go on.
+- **On the command line:** `hatch sync enable`, `join`, `now`, `status`, `devices`, `conflicts` and `leave` do the same; see
+  [the command line](cli.md). There a vault syncs only while such a command runs.
 - A vault that syncs cannot be re-keyed: stop syncing on all computers first.
 
 ## Share some logins with someone

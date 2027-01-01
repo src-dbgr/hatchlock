@@ -305,6 +305,29 @@ public final class Commands {
                     hatch keyfile off           remove the protection - no password changes
                       --trash-backups   on and off: move the copies made before to the trash folder without asking
                       A key file is a second secret in a file, e.g. on a USB stick. Keep a backup."""),
+            vaultCommand("sync", Set.of("--label", "--file", "--at-once", "--yes"), """
+                    hatch sync [status]          how this computer syncs the vault; does not look into the folder
+                    hatch sync enable <folder> [<name>] [--label <computer>] [--yes]
+                                                 sync the vault through an existing folder that your sync service
+                                                 (Dropbox, iCloud Drive, Syncthing ...) or a network drive takes to
+                                                 your other computers. It holds complete encrypted copies of the
+                                                 vault, in a folder <name> in it (default: the name of the vault)
+                    hatch sync join <folder> [--label <computer>] [--file <file>]
+                                                 on another computer: add the vault from its own folder (the <name>
+                                                 folder inside the sync folder), as the vault of --vault
+                    hatch sync now               take in the changes of the others, bring this computer's there
+                    hatch sync devices           the computers that sync the vault
+                    hatch sync conflicts         entries that were changed on two computers: both versions are kept
+                    hatch sync leave [--at-once] [--yes]
+                                                 stop on this computer; the vault stays
+                      --label <computer>   the name of this computer for the others (asked for without it)
+                      --file <file>        join: the file to open, if Hatchlock asks for one
+                      --at-once            leave: without a last sync, if the folder is gone; the others may miss
+                                           the last changes made here
+                      --yes                enable, leave: do not ask for confirmation
+                      On the command line a vault syncs only while hatch sync now runs; the app syncs by itself.
+                      enable, join, now and leave need a terminal. Unlock methods changed on another computer and
+                      new computers are confirmed in the app."""),
             command("vaults", Set.of("--vault", "--yes"), """
                     hatch vaults                        list the vaults
                     hatch vaults rename <from> <to>

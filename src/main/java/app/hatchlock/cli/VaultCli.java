@@ -123,6 +123,7 @@ import java.util.function.Supplier;
  *   hatch export-csv &lt;file&gt;          the same as hatch export --plain
  *   hatch master                     change the master passphrase
  *   hatch keyfile [new|on|off] ...   optional key file (second factor)
+ *   hatch sync ...                   the folder sync ({@link SyncCli})
  * </pre>
  * Every command that reads entries asks for the master passphrase once, since the entries are
  * encrypted. Options are checked against the command by {@link Commands} before. Contains no
@@ -155,7 +156,7 @@ public final class VaultCli {
     /** Commands that write the vault; on a read-only vault they are refused before anything is asked. */
     private static final Set<String> WRITING = Set.of("init", "add", "rotate", "rm", "import", "set-password", "import-csv",
             "master", "keyfile", "recover", "recovery-code", "field", "new", "attach", "detach", "reprompt",
-            "tag", "favorite", "expires", "rekey", "rotation", "slots", VaultCli.MERGE_COMMAND);
+            "tag", "favorite", "expires", "rekey", "rotation", "slots", "sync", VaultCli.MERGE_COMMAND);
 
     /**
      * {@code hatch vaults merge <file> <vault>} runs here as this command on the vault (Main opens it): the
@@ -316,6 +317,9 @@ public final class VaultCli {
                 case "rotation" -> rotation(args);
                 case "slots" -> slots(args);
                 case MERGE_COMMAND -> mergeCopy(args);
+                case "sync" -> {
+                    return sync(args);
+                }
                 default -> throw new IllegalArgumentException("Unknown command \"" + args.command() + "\" - see --help");
             }
             return OK;
@@ -368,6 +372,9 @@ public final class VaultCli {
         }
         if (command.equals("recovery-code")) {
             return !args.positional().isEmpty() && args.positional().getFirst().equals("new");
+        }
+        if (command.equals("sync")) {
+            return SyncCli.writes(args);
         }
         if (command.equals("slots")) {
             return !args.positional().isEmpty() && args.positional().getFirst().equals("remove");
@@ -2391,6 +2398,21 @@ public final class VaultCli {
                     + " taken over: this vault opens as before.");
         }
         terminal.info("The copy itself was not changed. Delete it when you no longer need it.");
+    }
+
+    private int sync(Arguments args) throws WrongMasterException, WrongKeyFileException {
+        String refusal = SyncCli.refusal(args);
+        if (refusal != null) {
+            throw new UsageException(refusal);
+        }
+        SyncCli sync = new SyncCli(terminal, interactive, hint);
+        sync.requireTerminal(args);
+        if (!(vault instanceof app.hatchlock.vault.SqliteVault file)) {
+            throw new IllegalStateException("This vault cannot be synced");
+        }
+        unlock();
+        return sync.run(args, new app.hatchlock.vault.FolderSync(file),
+                () -> vault.entries().stream().map(entry -> vault.details(entry.id())).toList());
     }
 
     private void slots(Arguments args) throws WrongMasterException, WrongKeyFileException {

@@ -167,6 +167,42 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         this.clock = clock;
     }
 
+    /** One that never runs a cycle, for an instance that syncs in the foreground ({@link FolderSync}). */
+    static SyncSchedule idle(SqliteVault vault) {
+        Work work = work(vault, new SyncCycle(vault, InstantSource.system()));
+        return new SyncSchedule(new Work() {
+            @Override
+            public SqliteVault.SyncMode mode() {
+                return SqliteVault.SyncMode.OFF;
+            }
+
+            @Override
+            public Report cycle(boolean asked) {
+                throw new IllegalStateException("no cycle in the background");
+            }
+
+            @Override
+            public boolean unpublished() {
+                return false;
+            }
+
+            @Override
+            public long token() {
+                return work.token();
+            }
+
+            @Override
+            public Report leave(long token) {
+                throw new IllegalStateException("no cycle in the background");
+            }
+
+            @Override
+            public void forget(long token) {
+                work.forget(token);
+            }
+        }, Times.NORMAL, HeapCheck::usedPercent, InstantSource.system());
+    }
+
     static Work work(SqliteVault vault, SyncCycle cycle) {
         return new Work() {
             @Override
