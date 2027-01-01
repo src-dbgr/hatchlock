@@ -575,7 +575,8 @@ the new rotation list by 9.4). A former re-key that the chain lacks is recorded 
 If the live vault's epoch is not the last element of `epoch.chain` (a re-key by a writer without sync),
 materialisation appends it (dropping the oldest beyond 16), sets `pub` as in 13.1, empties
 `removedSlots`, sets every `lww.<key>.n` to 0 and `slots` to the live slot ids, sets `forgot` to `null` unless it
-is before `rotation.since` (if the vault has one), and then applies 9.3 and 9.4. 10.1 does not record removals then, and the sync index does not apply (7.4).
+is before `rotation.since` (if the vault has one), and then applies 9.3 and 9.4. 10.1 does not record removals
+then, and the sync index does not apply (7.4).
 
 ### 13.3 Classifying a peer's chain
 

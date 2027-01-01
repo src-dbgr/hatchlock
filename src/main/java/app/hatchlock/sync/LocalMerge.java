@@ -262,7 +262,8 @@ public final class LocalMerge {
         String since = rotation == null ? s.since() : Json.str(rotation.get("since"));
         return withSyncState(state, s.with(SyncState.append(s.chain(), epoch), since, s.devices(), slotIds,
                 new TreeSet<>(), lww, s.merge(),
-                rotation == null ? s.forgot() : SyncMerge.forgotAfterRekey(s.forgot(), since), new SyncState.Pub(device, epoch, 0, null, new TreeMap<>())));
+                rotation == null ? s.forgot() : SyncMerge.forgotAfterRekey(s.forgot(), since),
+                new SyncState.Pub(device, epoch, 0, null, new TreeMap<>())));
     }
 
     /**
