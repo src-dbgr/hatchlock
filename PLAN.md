@@ -12,7 +12,8 @@ risky: it writes the registry of the vault for good, and the others ignore a rem
 - Assumption: edits that the removed computer never brought into the folder are only on it. Set up again there, the vault gets a
   new id and brings them; if that computer is gone, they are lost. The dialog and the command say so before the question.
 - Assumption: what its file holds by now is taken in first, judged by what is there and not by what failed: the last cycle found its
-  file under its name, and the vault holds that very snapshot (`SyncCycle.takenIn`). Absent, being written, blocked, damaged or not
+  file under its name, and that is the latest snapshot of it that the vault has merged (`SyncCycle.takenIn`). An older one that was
+  put back, absent, being written, blocked, damaged or not
   downloaded all count as "not taken in", in the app (`NOT_SYNCED`, then "remove anyway") and the command (`--at-once`) alike. The
   schedule keeps the answer of the last cycle of this unlock only. What arrives between that cycle (minutes ago at most) and the mark
   is the case above.
@@ -43,5 +44,5 @@ Door: one-way for the user (a mark is never taken back; the computer can be set 
 none
 
 ## Risks
-- The mark without the last merge strands edits: see the third assumption; tested with a damaged file (also after a lock and unlock), an absent one and one that is being written; each seen red.
+- The mark without the last merge strands edits: see the third assumption; tested with a damaged file (also after a lock and unlock), an absent one, an older one (seen before or not) and one that is being written; each seen red.
 - A removed computer that someone else has can still read its copies and write under another id: every text says that only a re-key helps.

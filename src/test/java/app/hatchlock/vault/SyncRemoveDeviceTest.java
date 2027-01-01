@@ -103,6 +103,25 @@ class SyncRemoveDeviceTest {
     }
 
     @Test
+    void anOlderFileThatWasPutBackIsNotItsLatest() throws Exception {
+        String id = device(pc);
+        java.nio.file.Path file = devices.exchange().resolve(id + ".hlsync");
+        SyncCycle cycle = new SyncCycle(mac, InstantSource.system());
+        cycle.run();
+        byte[] old = java.nio.file.Files.readAllBytes(file);
+        edit(pc, "a.example", "by pc");
+        sync(pc);
+        cycle.run();
+        assertEquals(java.util.Set.of(id), cycle.takenIn());
+        java.nio.file.Files.write(file, old);
+        cycle.run();
+        assertEquals(java.util.Set.of(), cycle.takenIn(), "merged before by this cycle");
+        SyncCycle anew = new SyncCycle(mac, InstantSource.system());
+        anew.run();
+        assertEquals(java.util.Set.of(), anew.takenIn(), "known from the vault only");
+    }
+
+    @Test
     void whatItBroughtBeforeStays() throws Exception {
         edit(pc, "a.example", "by pc");
         sync(pc);

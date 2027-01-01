@@ -290,8 +290,8 @@ final class SyncCycle {
     }
 
     /**
-     * The other devices whose present file in the folder is in the vault, as the last run found it; empty if that did not get
-     * so far. A device whose file is absent, unread or refused is not among them: changes of it may be missing here.
+     * The other devices whose file in the folder is the latest that the vault merged of them, as the last run found it; empty if
+     * that did not get so far. A device whose file is absent, unread, refused or an older one is not among them: changes of it may be missing here.
      */
     synchronized Set<String> takenIn() {
         return takenIn;
@@ -302,9 +302,9 @@ final class SyncCycle {
         for (String id : view.devices()) {
             Name name = names.get(ExchangeFolder.nameOf(id));
             if (!id.equals(view.device()) && name != null && name.settled != null && name.settled.device().equals(id)
-                    && scan.files().contains(name.file) && name.file.name().equals(ExchangeFolder.nameOf(id))) {
+                    && !isBehind(name.settled) && scan.files().contains(name.file) && name.file.name().equals(ExchangeFolder.nameOf(id))) {
                 switch (verdicts.get(name.settled)) {
-                    case MERGED, MERGED_IMPLAUSIBLE, KNOWN, OLDER -> found.add(id);
+                    case MERGED, KNOWN -> found.add(id);
                     case null, default -> {
                     }
                 }
