@@ -482,7 +482,8 @@ class SyncJoinTest {
         void aDamagedAttachment() throws Exception {
             mac.attach(SyncedDevices.id(mac, "a.example"), "scan.pdf", new byte[100]);
             devices.publish(mac);
-            plant(real, resealed(read(real), "UPDATE chunks SET record = CAST(substr(record, 1, 60) || x'00' || substr(record, 62) AS BLOB)"));
+            plant(real, resealed(read(real), "UPDATE chunks SET record = CAST(substr(record, 1, 60) "
+                    + "|| CASE substr(record, 61, 1) WHEN x'00' THEN x'01' ELSE x'00' END || substr(record, 62) AS BLOB)")); // never the same byte
             refused(Problem.DAMAGED_SNAPSHOT, SyncJoinTest.this::join);
         }
 
