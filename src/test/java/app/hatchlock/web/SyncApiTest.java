@@ -175,7 +175,7 @@ class SyncApiTest {
     @Test
     void aFileWithAnUnknownKeyPausesUntilTheUserIgnoresIt() throws Exception {
         refused(409, "SYNC_OFF", null, null, send("POST", "/api/sync/ignore", Map.of("id", "x")));
-        assertEquals(204, setUp(cloud, "family", "Mac").statusCode());
+        assertEquals(204, setUp(cloud.toString(), "family", "Mac").statusCode());
         until("synced", s -> s.path("state").asText().equals("SYNCED"));
         assertEquals(0, json(send("GET", "/api/sync", null)).get("pausing").size());
         Path own;

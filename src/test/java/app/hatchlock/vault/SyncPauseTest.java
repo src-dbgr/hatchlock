@@ -69,7 +69,7 @@ class SyncPauseTest {
         return file(ExchangeFolder.nameOf(device(vault)));
     }
 
-    private byte[] unknown(int key) throws Exception {
+    private byte[] unknownOfThePc(int key) throws Exception {
         return unknown(Files.readAllBytes(fileOf(pc)), key, 0);
     }
 
@@ -110,7 +110,7 @@ class SyncPauseTest {
     @ValueSource(strings = {"!.hlsync", "zz (conflict).hlsync"})
     void nothingIsMergedWhereverTheFileLies(String name) throws Exception {
         editOfThePc("by pc");
-        Files.write(file(name), unknown(1));
+        Files.write(file(name), unknownOfThePc(1));
         cycle.budgetsForTest(1, 1L << 30);
         edit(mac, "a.example", "one");
         Report report = paused();
@@ -124,7 +124,7 @@ class SyncPauseTest {
 
     @Test
     void aFileUnderTheNameOfAComputerIsToldAsSuch() throws Exception {
-        Files.write(fileOf(pc), unknown(1));
+        Files.write(fileOf(pc), unknownOfThePc(1));
         paused();
         assertEquals(device(pc), cycle.found().pausing().getFirst().device());
         assertEquals(DeviceFile.OTHER_KEY, cycle.found().files().get(device(pc)));
@@ -136,9 +136,9 @@ class SyncPauseTest {
     void onlyTheUserEndsIt() throws Exception {
         editOfThePc("by pc");
         byte[] good = Files.readAllBytes(fileOf(pc));
-        Files.write(fileOf(pc), unknown(1));
+        Files.write(fileOf(pc), unknownOfThePc(1));
         paused();
-        Files.write(fileOf(pc), java.util.Arrays.copyOf(unknown(1), 20));
+        Files.write(fileOf(pc), java.util.Arrays.copyOf(unknownOfThePc(1), 20));
         paused();
         Files.delete(fileOf(pc));
         paused();
@@ -158,7 +158,7 @@ class SyncPauseTest {
     @Test
     void aFileThatIsNotDownloadedOrChangingAfterARestartStillPauses() throws Exception {
         Path stranger = file("0badc0de.hlsync");
-        Files.write(stranger, unknown(1));
+        Files.write(stranger, unknownOfThePc(1));
         editOfThePc("by pc");
         paused();
         Path placeholder = Files.createFile(file(".0badc0de.hlsync.icloud"));
@@ -173,7 +173,7 @@ class SyncPauseTest {
     /** Then the folder is listed once an hour only. */
     @Test
     void aCrowdedFolderDoesNotHideIt() throws Exception {
-        Files.write(file("!.hlsync"), unknown(1));
+        Files.write(file("!.hlsync"), unknownOfThePc(1));
         for (int i = 0; i < 80; i++) {
             Files.writeString(file("junk " + i + ".hlsync"), "x");
         }
@@ -249,7 +249,7 @@ class SyncPauseTest {
     @Test
     void moreFilesThanAreOnRecordCanAllBeIgnored() throws Exception {
         for (int i = 1; i <= 20; i++) {
-            Files.write(file("x" + i + ".hlsync"), unknown(i));
+            Files.write(file("x" + i + ".hlsync"), unknownOfThePc(i));
         }
         editOfThePc("by pc");
         paused();
@@ -298,7 +298,7 @@ class SyncPauseTest {
     @Test
     void theFileOfARemovedComputerPausesToo() throws Exception {
         mac.removeDevice(new ReEntry.Master(SyncedDevices.master(), null), device(pc));
-        Files.write(fileOf(pc), unknown(1));
+        Files.write(fileOf(pc), unknownOfThePc(1));
         assertEquals(Problem.OTHER_KEY, cycle.run().problem());
     }
 
@@ -320,7 +320,7 @@ class SyncPauseTest {
 
     @Test
     void underThisComputersOwnNameItIsReplacedAndStillPauses() throws Exception {
-        Files.write(fileOf(mac), unknown(1));
+        Files.write(fileOf(mac), unknownOfThePc(1));
         editOfThePc("by pc");
         assertTrue(paused().published());
         assertEquals(mac.liveStateForTest().epoch(), devices.pull(mac, ExchangeFolder.nameOf(device(mac))).header().epochHex());
@@ -332,7 +332,7 @@ class SyncPauseTest {
     /** Another computer's good snapshot under this one's name is a merge today: not during the pause. */
     @Test
     void aSnapshotUnderThisComputersNameIsNotMerged() throws Exception {
-        Files.write(file("0badc0de.hlsync"), unknown(1));
+        Files.write(file("0badc0de.hlsync"), unknownOfThePc(1));
         editOfThePc("by pc");
         Files.move(fileOf(pc), fileOf(mac), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         assertTrue(paused().published());
@@ -341,7 +341,7 @@ class SyncPauseTest {
 
     @Test
     void aPauseThatCannotBeRecordedMergesNothing() throws Exception {
-        Files.write(file("0badc0de.hlsync"), unknown(1));
+        Files.write(file("0badc0de.hlsync"), unknownOfThePc(1));
         editOfThePc("by pc");
         Path config = mac.syncConfigForTest();
         Path aside = dir.resolve("aside.json");
@@ -371,7 +371,7 @@ class SyncPauseTest {
 
     @Test
     void aPausedCycleWithoutNewsCostsNextToNothing() throws Exception {
-        Files.write(file("0badc0de.hlsync"), unknown(1));
+        Files.write(file("0badc0de.hlsync"), unknownOfThePc(1));
         for (int i = 0; i < 200; i++) {
             cycle.run();
         }
@@ -386,8 +386,8 @@ class SyncPauseTest {
 
     @Test
     void theSetUpKeepsBothLists() throws Exception {
-        Files.write(file("0badc0de.hlsync"), unknown(1));
-        Files.write(file("0badc0d1.hlsync"), unknown(2));
+        Files.write(file("0badc0de.hlsync"), unknownOfThePc(1));
+        Files.write(file("0badc0d1.hlsync"), unknownOfThePc(2));
         paused();
         cycle.ignore(Set.of(cycle.found().pausing().getFirst().id()));
         paused();
