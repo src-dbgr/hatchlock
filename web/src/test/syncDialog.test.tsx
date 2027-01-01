@@ -554,7 +554,7 @@ describe("the other computers", () => {
     synced();
     const { dialog } = await openSync();
     expect(await within(dialog).findByText(/^latest state from .*, by its clock$/)).toBeTruthy();
-    expect(within(dialog).queryByText(/under its name|14 days|other computers$/)).toBeNull();
+    expect(within(dialog).queryByText(/under its name|14 days|Taken in from other computers/)).toBeNull();
   });
 
   it("have what is wrong with their file, also with what a newer version says", async () => {
