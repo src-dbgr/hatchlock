@@ -1,5 +1,4 @@
 Approved: 2027-01-01 (reviewer)
-
 # Plan: what the sync knows of every other computer, and what came from them
 
 Concept `docs/concepts/folder-sync.md` 9.1, 9.3, 6.2 ("Freezing"), 6.3. Today the Sync dialog lists the computers with
