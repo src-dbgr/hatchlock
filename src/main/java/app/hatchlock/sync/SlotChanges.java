@@ -39,7 +39,7 @@ public final class SlotChanges {
     }
 
     /** The latest instant format 7 can write (8.2). */
-    static final Instant LAST = Instant.parse("9999-12-31T23:59:59.999999999Z");
+    public static final Instant LAST = Instant.parse("9999-12-31T23:59:59.999999999Z");
 
     /**
      * The {@code created} of a new slot: {@code now}, but at least 1 ms after the latest {@code created}
