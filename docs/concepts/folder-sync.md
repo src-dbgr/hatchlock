@@ -1212,8 +1212,25 @@ else in its place. Every listed file's header is looked at before any payload is
 well, since the removal mark may be forged too. *Ignore this file* records the SHA-256 (`ignored`, at most 64; files that are together
 larger than the hourly budget for wrong files may be asked about again after a restart); if the file is gone by then, the
 sync just goes on. Not looked at are files beyond the limits of 3.6, and one that could not be read yet; and the pause cannot help
-if the new file is withheld from the start. Steps 2 to 5 are not built: the way on is to stop syncing and to join again (8.2), and
+if the new file is withheld from the start. The write is not built yet: the way on is to stop syncing and to join again (8.2), and
 the text says that edits made here do not reach the new epoch.
+
+**As built (steps 2 to 5, not reachable for users yet):** `SyncCatchUp` shares the search with a join. It differs from the text above in
+these points:
+
+* A file of another vault, or one whose epochs do not continue this vault's, is refused by name. It does not end the pause, which only the
+  user does, and the next candidate is tried.
+* Step 3 is asked as soon as a slot opens. It fails closed: if this vault's own slot needs a key file, that one must be given too, since
+  whoever has the former secrets could make a slot without it. A master that another computer had set under the former key and that
+  still waits here (5.8) counts as a former one, for the user may know no newer one. At most 3 of these are tried, within the default
+  memory; if one cannot be tried, the file is refused. If the user cannot decide about those, the way on is to join again.
+* Not covered: a passphrase from before the present one, which no vault remembers; one that another computer had set and that this one
+  never received, since its file was replaced before; a waiting master that someone with the former
+  key replaced or marked as removed before the pause. If the sync index is missing at
+  that moment, the preview says that nobody knows of waiting ones; the next publish writes a new one, and then it does not.
+  So only the passphrase that the user chose at the re-key counts, and the text has to say so.
+* The preview also names what was not opened: other unknown epochs (one of them may be later than the one shown), unread files, and
+  whether there are too many files. Names and times in it are the file's own claims.
 
 ### 7.3 Concurrent re-keys
 

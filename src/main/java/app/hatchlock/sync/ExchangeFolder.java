@@ -274,6 +274,15 @@ public final class ExchangeFolder implements Closeable {
         return name.endsWith(SUFFIX) && DEVICE.matcher(name.substring(0, name.length() - SUFFIX.length())).matches();
     }
 
+    /** Whether nothing has this name; false as well if the system does not tell. */
+    public boolean isAbsent(String name) throws IOException {
+        try {
+            return access.stat(name) == null;
+        } catch (Failure e) {
+            return e.why() == FolderAccess.Cause.GONE;
+        }
+    }
+
     private boolean exists(String name) throws IOException {
         try {
             return access.stat(name) != null;

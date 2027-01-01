@@ -110,6 +110,11 @@ class SyncMergeVectorsTest {
                     in.get("now").asText(), SyncVectorsJson.readSnapshot(in.get("former")),
                     SyncVectorsJson.readVault(in.get("formerVault")), SyncVectorsJson.readSnapshot(in.get("authority")));
             assertEquals(v.get("result"), norm(SyncVectorsJson.catchUpResult(r)), v.get("name").asText());
+            CatchUp.Outlook outlook = CatchUp.outlook(in.get("localDevice").asText(), SyncVectorsJson.readSnapshot(in.get("former")),
+                    SyncVectorsJson.readSnapshot(in.get("authority")));
+            assertEquals(r.carried(), outlook.carried());
+            assertEquals(r.copies().stream().map(SyncModel.Copy::of).sorted().toList(), outlook.copied());
+            assertEquals(r.listedTombstones(), outlook.listedTombstones());
             checked++;
         }
         assertTrue(checked > 40, "too few vectors: " + checked);

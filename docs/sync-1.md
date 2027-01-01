@@ -595,6 +595,9 @@ applies:
 | `TOO_FAR_BEHIND` | no common element and the peer's chain has 16 elements: join again (FS 7.2 step 4) |
 | `NOT_EXTENDING` | no common element |
 
+`OLD_MASTER` is known, and refuses, as soon as a slot opens, before the peer's state is read; a master that another device set in the own
+epoch and that waits for the user (10.2) counts as this device's too.
+
 ### 13.4 Catch-up
 
 Both inputs' `sync` must pass 8.1 (else the file is damaged and there is no catch-up). Inputs: this
@@ -694,7 +697,9 @@ registry (when joining, with no registry: every such name), sorted by name as by
 sorted by name as bytes. Going down this list, each file's master slot is a candidate unless an earlier
 candidate had the same `(epoch, slot id, params)`; at most **3** candidates are tried per typed
 passphrase, the first that opens ends the search (when joining: the search in its epoch, FS 8.2). One run is tried
-on every distinct `wrapped` that files carry for this slot. When joining, a slot is no candidate if its key file is missing, or
+on every distinct `wrapped` that files carry for this slot. For a catch-up (FS 7.2) only files count whose epoch is not in this
+device's chain, and the first snapshot whose tag is right and whose chain is `CATCH_UP` or `CONCURRENT` (13.3) ends the search; a slot
+that opens a file that fails there is followed by the next candidate. When joining or catching up, a slot is no candidate if its key file is missing, or
 if it needs more memory than F7's default and the user did not pick its file.
 
 ## 15. Limits
