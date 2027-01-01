@@ -117,7 +117,7 @@ class SyncCatchUpTest extends HeldSlots {
         for (Path folder : List.of(devices.file("pc").getParent(), devices.exchange(), config.getParent())) {
             try (java.util.stream.Stream<Path> files = Files.walk(folder)) {
                 for (Path file : files.filter(Files::isRegularFile).toList()) {
-                    if (folder != config.getParent() || file.toString().contains(config.getFileName().toString().replace(".json", ""))) {
+                    if (!folder.equals(config.getParent()) || file.toString().contains(config.getFileName().toString().replace(".json", ""))) {
                         found.put(file.toString(), file.toString().endsWith(".lock") ? "" : java.util.HexFormat.of().formatHex(
                                 java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))));
                     }
@@ -512,7 +512,7 @@ class SyncCatchUpTest extends HeldSlots {
         java.util.function.IntConsumer before = kdf.before;
         kdf.before = run -> {
         };
-        assertTrue(everything().keySet().stream().noneMatch(name -> name.contains("catch-up-")));
+        assertEquals(List.of(), everything().keySet().stream().filter(name -> name.contains("catch-up-")).toList());
         pc.unlockVault(SyncedDevices.master());
         kdf.before = before;
     }

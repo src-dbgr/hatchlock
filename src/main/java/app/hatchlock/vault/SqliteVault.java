@@ -6522,6 +6522,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             return recoveryCodeOf(rows.slots(), rows.metas());
         }
 
+        /** Which snapshot this is, for a user who is asked about it. */
+        CatchUpPreview.Shown shown() {
+            return new CatchUpPreview.Shown(file, epoch(), device(), header.seq(), java.util.HexFormat.of().formatHex(header.ident()),
+                    fromRemoved);
+        }
+
         boolean needsKeyFile() {
             return masterParamsOf(rows.slots()).map(SlotParams.Master::hasKeyFile).orElse(false);
         }
@@ -6684,9 +6690,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @param own        this vault's master slot
      * @param waiting    the master slots that other computers brought and that are not this vault's
      * @param known      whether the sync index, which holds those, is there
+     * @param device     this computer's id
+     * @param earlier    this id and those that the computer had before, each with the last of its snapshots that the vault holds
      */
     record CatchUpStart(long token, Path exchange, Path temporary, String syncId, List<String> chain, Set<String> registered,
-                        Envelope.UnlockSlot own, List<Envelope.UnlockSlot> waiting, boolean known, KeyDerivationFunction kdf) {
+                        Envelope.UnlockSlot own, List<Envelope.UnlockSlot> waiting, boolean known, KeyDerivationFunction kdf,
+                        String device, Map<String, Long> earlier) {
     }
 
     /**
@@ -6709,7 +6718,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             CatchUpStart start = new CatchUpStart(syncToken, Path.of(setup.folder()).resolve(setup.exchange()),
                     emptyFolder(fileLock.syncConfig(), "catch-up-"), live.syncId(), live.chain(), live.devices(),
                     unlockSlotOf(masterSlotOf(slots)), waitingMasters(),
-                    syncIndex().read(recordKey) != null, kdf);
+                    syncIndex().read(recordKey) != null, kdf, deviceId, ownNumbers(setup, live));
             done = true;
             return start;
         } finally {
@@ -6717,6 +6726,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 catchingUp.set(false);
             }
         }
+    }
+
+    private Map<String, Long> ownNumbers(FolderSetup setup, LiveState live) {
+        Map<String, Long> seen = LocalMerge.seenIn(state.json(), live.epoch());
+        Map<String, Long> earlier = new HashMap<>();
+        setup.retire().forEach(id -> earlier.put(id, Math.max(seen.getOrDefault(id, 0L),
+                id.equals(live.publisher()) ? live.sequence() : 0)));
+        earlier.put(deviceId, setup.epoch().equals(live.epoch()) && !setup.publishes().isEmpty()
+                ? setup.publishes().getLast().seq() : 0);
+        return earlier;
     }
 
     /** All that are held, also one that somebody recorded as removed: whoever has the key could do that to hide it here. */
@@ -6754,17 +6773,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @throws CatchUpRefusedException   if it does not follow this vault's epoch any more, or the master passphrase changed
      * @throws HeapCheck.Refused         if the app has too little memory
      */
-    synchronized CatchUpPreview previewCatchUp(CatchUpStart start, SyncJoin.One found) {
-        requireSyncToken(start.token());
-        requireWritable();
-        requireNotRemoved(requireSyncing());
+    synchronized CatchUpPreview previewCatchUp(CatchUpStart start, SyncJoin.One found, SyncCatchUp.Hints hints) {
         Verified verified = found.verified();
-        LiveState live = liveState();
-        Epochs.Verdict verdict = Epochs.classify(live.syncId(), live.chain(), verified.syncId(), verified.epochs(), false);
-        if (!isSame(List.of(start.own()), List.of(unlockSlotOf(masterSlotOf(slots)))) || !isSame(start.waiting(), waitingMasters())
-                || verdict != Epochs.Verdict.CATCH_UP && verdict != Epochs.Verdict.CONCURRENT) {
-            throw new CatchUpRefusedException(CatchUpRefusedException.Reason.CHANGED_MEANWHILE, verified.file());
-        }
+        Epochs.Verdict verdict = requireFollows(start, verified);
         VaultRepository.Records here = repository.records();
         VaultRepository.Records there = new VaultRepository(verified.payload(), true).records();
         requireHeap(mergeRecordCost(here.count() + there.count(), here.bytes() + there.bytes()));
@@ -6778,7 +6789,289 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 LocalMerge.epochSince(theirs), verdict == Epochs.Verdict.CONCURRENT, verified.isFromRemoved(),
                 LocalMerge.isRemoved(theirs, deviceId), verified.needsKeyFile(), verified.recoveryCode().orElse(null),
                 verified.slots(), outlook.carried().size(), outlook.copied().size(), outlook.listedTombstones().size(),
-                !start.known(), found.others(), found.unread(), found.tooMany());
+                !start.known(), found.others(), found.unread(), found.tooMany(), hints.earlier());
+    }
+
+    /** What the snapshot is for this vault as it is now: {@code CATCH_UP} or {@code CONCURRENT}, else it is refused. */
+    private Epochs.Verdict requireFollows(CatchUpStart start, Verified verified) {
+        requireSyncToken(start.token());
+        requireWritable();
+        requireNotRemoved(requireSyncing());
+        LiveState live = liveState();
+        Epochs.Verdict verdict = Epochs.classify(live.syncId(), live.chain(), verified.syncId(), verified.epochs(), false);
+        if (!isSame(List.of(start.own()), List.of(unlockSlotOf(masterSlotOf(slots)))) || !isSame(start.waiting(), waitingMasters())
+                || verdict != Epochs.Verdict.CATCH_UP && verdict != Epochs.Verdict.CONCURRENT) {
+            throw new CatchUpRefusedException(CatchUpRefusedException.Reason.CHANGED_MEANWHILE, verified.file());
+        }
+        return verdict;
+    }
+
+    /** What {@link #takeOverEpoch} allocates besides attachments, for the records of the vault and of the snapshot. */
+    static long takeOverCost(VaultRepository.Records here, VaultRepository.Records there) {
+        // opened, compared and verified as by a merge; every entry here may become one more there
+        return mergeRecordCost(here.count() + there.count(), here.bytes() + there.bytes())
+                + mergeWriteCost(here.count(), here.bytes());
+    }
+
+    private java.util.function.IntConsumer rowTakenOver = n -> {
+    };
+    private java.util.function.Consumer<String> takeOverStep = step -> {
+    };
+
+    /**
+     * Test hook for {@link #takeOverEpoch}.
+     *
+     * @param row  called after each row of the snapshot that was written, with their number so far
+     * @param step called with {@code renewed} (a new id was written first), {@code verified} (right before the commit), {@code committed}
+     *             and {@code done}
+     */
+    synchronized void takeOverHooksForTest(java.util.function.IntConsumer row, java.util.function.Consumer<String> step) {
+        rowTakenOver = row;
+        takeOverStep = step;
+    }
+
+    /**
+     * This vault becomes the one of a later epoch (concept folder-sync 7.2, docs/sync-1.md 13.4): everything is the snapshot's,
+     * and what only this computer has is added as entries of their own and copies. One transaction, verified before the commit as
+     * an unlock verifies a vault; no backup is made under the former key. The vault stays open, under the new key.
+     *
+     * @param found what {@link SyncCatchUp} found with this start; its keys are this vault's afterwards
+     * @param shown what the user confirmed
+     * @throws CatchUpRefusedException if it is not that one, or as for {@link #previewCatchUp}; nothing has changed
+     * @throws RefusedException        {@link Code#MERGE_REFUSED} if the two do not fit together, {@link Code#VAULT_STATE} if the vault
+     *                                 was or is about to be locked; nothing has changed
+     * @throws HeapCheck.Refused       if the app has too little memory; nothing has changed
+     * @throws VaultStorageException   if the vault cannot be written; or if it was, and this computer cannot go on with it: then it
+     *                                 is locked and the message says so
+     */
+    synchronized CatchUpOutcome takeOverEpoch(CatchUpStart start, SyncJoin.One found, SyncCatchUp.Hints hints,
+            CatchUpPreview.Shown shown) {
+        Verified verified = found.verified();
+        Epochs.Verdict verdict = requireFollows(start, verified);
+        if (!verified.shown().isSame(shown)) {
+            throw new CatchUpRefusedException(CatchUpRefusedException.Reason.ANOTHER_SNAPSHOT, verified.file());
+        }
+        if (verdict == Epochs.Verdict.CONCURRENT) {
+            throw new CatchUpRefusedException(CatchUpRefusedException.Reason.REKEYED_HERE, verified.file());
+        }
+        VaultRepository payload = new VaultRepository(verified.payload(), true);
+        requireHeap(takeOverCost(repository.records(), payload.records()));
+        if (hints.idInUse() || deviceId.equals(verified.device())
+                || LocalMerge.seenIn(verified.rows.state().json(), verified.epoch()).containsKey(deviceId)) {
+            // the id is in use in that epoch already: its numbers and counters would stand for two things
+            use(identity.renewed(heldVersions(entries.values(), tombstoneRecords), liveState(), random));
+            requireSyncing();
+            takeOverStep.accept("renewed");
+        }
+        List<SlotInfo> formerSlots = slotList();
+        List<byte[]> plaintexts = new ArrayList<>();
+        Loaded[] next = new Loaded[1];
+        CatchUp.Result result = null;
+        java.util.concurrent.atomic.AtomicBoolean written = new java.util.concurrent.atomic.AtomicBoolean();
+        try {
+            app.hatchlock.sync.SyncModel.Snapshot former = model(entries, secretRecords, tombstoneRecords, attachmentRecords, slots,
+                    slotMetas, stateRecord, manifest.generation(), metadata, plaintexts);
+            app.hatchlock.sync.SyncModel.Snapshot rows = model(verified.key, verified.rows.entries(), verified.rows.secrets(),
+                    verified.rows.tombstones(), verified.rows.attachments(), verified.rows.slots(), verified.rows.metas(),
+                    verified.rows.stateRecord(), 0, verified.metadata, plaintexts);
+            giveWayToLock();
+            result = CatchUp.catchUp(java.util.HexFormat.of().parseHex(verified.syncId()), deviceId, Instant.now().toString(), former,
+                    vaultParams(), new app.hatchlock.sync.SyncModel.Snapshot(verified.device(), rows.epoch(), verified.header.seq(),
+                            shown.ident(), 0, rows.entries(), rows.tombstones(), rows.secrets(), rows.attachments(), rows.slots(),
+                            rows.keyring(), rows.state()));
+            VaultRepository.Write write = takeOverWrite(result, former, verified);
+            identity.reserve(List.of()); // counts nothing, but refuses while the local files cannot be kept
+            giveWayToLock();
+            repository.replaceBy(payload, verified.metadata, write, rowTakenOver, record -> Manifest.counts7(openRecord(verified.key,
+                    Manifest.AAD, record, "The manifest")), read -> {
+                        next[0] = verify7(verified.key, read);
+                        takeOverStep.accept("verified");
+                    }, written);
+        } catch (VaultCorruptedException | IllegalArgumentException e) {
+            throw mergeRefused("damaged", e);
+        } catch (VaultStorageException e) {
+            if (!written.get()) {
+                throw e;
+            }
+            // committed, and only closing the connection failed: the memory follows the file
+        } finally {
+            plaintexts.forEach(SqliteVault::wipe);
+        }
+        takeOverStep.accept("committed");
+        Secret dk = verified.dataKey;
+        Secret rk = verified.key;
+        verified.dataKey = null;
+        verified.key = null;
+        try {
+            continueWith(dk, rk, verified.metadata, next[0]);
+        } catch (RuntimeException e) {
+            lockVault(); // never "nothing changed" here: the next unlock reads the file and the local files as they are
+            throw new VaultStorageException("The vault was taken over from the other computer, but Hatchlock could not continue with it ("
+                    + e.getMessage() + "). Unlock it with the new master passphrase.", e);
+        }
+        takeOverStep.accept("done");
+        List<String> dropped = result.discardedSlots();
+        return new CatchUpOutcome(result.carried().stream().map(UUID::fromString).toList(),
+                result.copies().stream().map(copy -> UUID.fromString(copy.id())).toList(),
+                result.listedTombstones().stream().map(UUID::fromString).toList(),
+                formerSlots.stream().filter(slot -> dropped.contains(slot.id())).toList(), state.rotation().isPresent(),
+                hints.earlier());
+    }
+
+    /** After the commit of {@link #takeOverEpoch}: the open vault and this computer's files follow the vault file. */
+    private void continueWith(Secret dk, Secret rk, Metadata its, Loaded loaded) {
+        boolean lockWaits = lockAnnounced;
+        closeAll(dataKey, recordKey);
+        clearLoaded();
+        metadata = its;
+        install(dk, rk, loaded); // a new unlock number: the browser bridge ends every session opened under the former key
+        lockAnnounced = lockWaits;
+        repromptOpened = null;
+        discardPendingCode();
+        masterAtUnlock = null;
+        typedMaster = null;
+        unreported = null; // of the former epoch
+        // as an unlock: the id stays only if the vault holds exactly the counters that this computer gave out under it
+        deviceResolved = false;
+        deviceId = null;
+        identity = null;
+        device();
+        rememberCommit();
+        copyWaitingMaster(Map.of());
+        SyncIndexFile index = syncIndex();
+        if (index != null) {
+            index.putBack(null); // sealed under the former key: it says nothing any more
+        }
+        tellSlotChanges();
+        if (syncEvents != null) {
+            syncEvents.merged();
+        }
+    }
+
+    /**
+     * The rows that a catch-up adds to those of the snapshot, sealed under its key, and the manifest over all. Secrets and
+     * attachments are opened with this vault's key.
+     */
+    private VaultRepository.Write takeOverWrite(CatchUp.Result result, app.hatchlock.sync.SyncModel.Snapshot former, Verified verified) {
+        Secret rk = verified.key;
+        VaultRepository.Write write = new VaultRepository.Write();
+        Map<String, StoredEntry> added = new java.util.TreeMap<>();
+        List<String> ids = new ArrayList<>(result.carried());
+        result.copies().forEach(copy -> ids.add(copy.id()));
+        for (String text : ids) {
+            giveWayToLock();
+            UUID id = UUID.fromString(text);
+            byte[] json = result.entries().get(text).canonical();
+            StoredEntry entry = LoginView.view(id, EntryV2Codec.decode(id, json));
+            if (entry.allSecrets().stream().anyMatch(verified.rows.secrets()::containsKey) || entry.v2().attachments().stream()
+                    .anyMatch(attachment -> verified.rows.attachmentHeaders().containsKey(attachment.toString()))) {
+                throw doesNotFit("shared-record", entry); // no honest writer uses an id twice
+            }
+            added.put(text, entry);
+            write.insertedEntries.put(text, RecordCipher.seal(rk, aad(id), json, random));
+        }
+        result.secrets().forEach((id, secret) -> {
+            if (added.containsKey(secret.entry())) {
+                write.insertedSecrets.put(id, RecordCipher.seal(rk, secretAad(UUID.fromString(secret.entry()), UUID.fromString(id)),
+                        secret.value(), random));
+            }
+        });
+        Manifest next = verified.rows.manifest().withRecords(write.insertedEntries, write.insertedSecrets);
+        long there = verified.rows.attachmentHeaders().values().stream().mapToLong(AttachmentHeader::size).sum();
+        Map<String, String> sources = new java.util.TreeMap<>();
+        long taken = 0;
+        byte[] kSync = java.util.HexFormat.of().parseHex(verified.syncId());
+        for (Map.Entry<String, app.hatchlock.sync.SyncModel.AttachmentOut> a : result.attachments().entrySet()) {
+            if (added.containsKey(a.getValue().entry())) {
+                String source = attachmentHeaders.containsKey(a.getKey()) ? a.getKey()
+                        : originalAttachment(a.getKey(), result.copies(), kSync, former, List.of());
+                sources.put(a.getKey(), source);
+                taken += attachmentHeaders.get(source).size();
+            }
+        }
+        if (there + taken > AttachmentHeader.MAX_VAULT_SIZE) {
+            throw mergeRefused("attachment-limit", null);
+        }
+        requireHeap(2 * there + MERGE_WRITE_COST * taken);
+        for (Map.Entry<String, String> a : sources.entrySet()) {
+            giveWayToLock();
+            String id = a.getKey();
+            AttachmentHeader header = attachmentHeaders.get(a.getValue()); // this vault's own, which its content was checked against
+            byte[] content = new byte[(int) header.size()];
+            try {
+                readAttachment(repository, recordKey, a.getValue(), header, content);
+                List<String> chunkIds = new ArrayList<>(header.chunks());
+                for (int n = 0; n < header.chunks(); n++) {
+                    int from = n * AttachmentHeader.CHUNK_SIZE;
+                    String chunk = AttachmentHeader.chunkId(id, n);
+                    write.insertedChunks.put(chunk, RecordCipher.seal(rk, AttachmentHeader.chunkAad(id, n, header.chunks()), content,
+                            from, Math.min(content.length - from, AttachmentHeader.CHUNK_SIZE), random));
+                    chunkIds.add(chunk);
+                }
+                UUID entry = UUID.fromString(result.attachments().get(id).entry());
+                byte[] record = RecordCipher.seal(rk, AttachmentHeader.aad(entry, id),
+                        former.attachments().get(a.getValue()).canonical(), random);
+                write.insertedAttachments.put(id, record);
+                next = next.withChunks(chunkIds).withAttachment(id, record);
+            } finally {
+                wipe(content);
+            }
+        }
+        write.keyring = takeOverKeyring(added.values(), verified);
+        write.state = RecordCipher.seal(rk, VaultState.AAD, VaultState.parse(result.state().canonical()).encode(), random);
+        // above both, so that this computer's record of how far the vault got is never ahead of it
+        long generation = Math.max(manifest.generation(), verified.rows.manifest().generation()) + 1;
+        write.manifest = sealManifest(rk, next.withKeyring(write.keyring).withState(write.state).withGeneration(generation));
+        write.expectedManifest = manifestRecord;
+        return write;
+    }
+
+    /**
+     * The snapshot's keyring and what the tokens of the added entries need besides: keys of this vault's keyring, and its data key
+     * only if one of them was made with it.
+     */
+    private byte[] takeOverKeyring(java.util.Collection<StoredEntry> added, Verified verified) {
+        List<byte[]> plaintexts = new ArrayList<>();
+        try {
+            byte[] own = Keyring.open(recordKey, keyringRecord);
+            plaintexts.add(own);
+            byte[] keys = Keyring.open(verified.key, verified.rows.keyring());
+            plaintexts.add(keys);
+            KeyId ownId = KeyId.of(metadata.tokenSalt(), metadata.kdf());
+            Set<KeyId> held = new HashSet<>(verified.rows.keyringIds());
+            boolean changed = false;
+            for (StoredEntry entry : added) {
+                for (KeyId id : foreignKeys(entry, verified.metadata)) {
+                    try (Secret key = id.equals(ownId) ? Secret.wrap(dataKey.bytes().clone()) : Keyring.key(own, id)) {
+                        if (held.contains(id)) {
+                            try (Secret theirs = Keyring.key(keys, id)) {
+                                if (!MessageDigest.isEqual(theirs.bytes(), key.bytes())) {
+                                    throw doesNotFit("keyring-conflict", entry); // it would show a wrong password
+                                }
+                            }
+                            continue;
+                        }
+                        if (held.size() >= Keyring.MAX_KEYS) {
+                            throw doesNotFit("keyring-full", entry);
+                        }
+                        keys = Keyring.append(keys, id, key);
+                        plaintexts.add(keys);
+                        held.add(id);
+                        changed = true;
+                    }
+                }
+            }
+            return changed ? Keyring.seal(verified.key, keys, random) : verified.rows.keyring();
+        } finally {
+            plaintexts.forEach(SqliteVault::wipe);
+        }
+    }
+
+    /** An entry of this vault that cannot be added to the later epoch. Whoever had the former key could bring one, so it is named. */
+    private static RefusedException doesNotFit(String problem, StoredEntry entry) {
+        return new RefusedException(Code.MERGE_REFUSED, "The entry \"" + entry.v2().title() + "\" cannot be added to the vault of the"
+                + " other computer (" + problem + "). Nothing was changed. Delete it for good here, also from the trash; if you need it, export it first.",
+                Map.of("problem", problem, "title", entry.v2().title()));
     }
 
     /** Byte for byte, in this order. */
@@ -7743,31 +8036,37 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     private app.hatchlock.sync.SyncModel.Snapshot model(Map<UUID, StoredEntry> entryMap, Map<UUID, byte[]> secrets,
             Map<String, byte[]> tombstones, Map<String, byte[]> attachments, List<Slot> slotList,
             Map<String, SlotMeta> metas, byte[] stateRec, long generation, Metadata meta, List<byte[]> plaintexts) {
+        return model(recordKey, entryMap, secrets, tombstones, attachments, slotList, metas, stateRec, generation, meta, plaintexts);
+    }
+
+    private static app.hatchlock.sync.SyncModel.Snapshot model(Secret rk, Map<UUID, StoredEntry> entryMap,
+            Map<UUID, byte[]> secrets, Map<String, byte[]> tombstones, Map<String, byte[]> attachments, List<Slot> slotList,
+            Map<String, SlotMeta> metas, byte[] stateRec, long generation, Metadata meta, List<byte[]> plaintexts) {
         java.util.TreeMap<String, JsonValue.Obj> entryJson = new java.util.TreeMap<>();
         java.util.TreeMap<String, byte[]> secretPlain = new java.util.TreeMap<>();
         java.util.TreeMap<String, JsonValue.Obj> headers = new java.util.TreeMap<>();
         for (StoredEntry entry : entryMap.values()) {
             entryJson.put(entry.id().toString(), entryJson(entry.v2()));
             for (UUID secret : entry.allSecrets()) {
-                byte[] plaintext = openRecord(recordKey, secretAad(entry.id(), secret), secrets.get(secret), "A secret");
+                byte[] plaintext = openRecord(rk, secretAad(entry.id(), secret), secrets.get(secret), "A secret");
                 plaintexts.add(plaintext);
                 secretPlain.put(secret.toString(), plaintext);
             }
             for (UUID attachment : entry.v2().attachments()) {
                 String id = attachment.toString();
-                byte[] json = openRecord(recordKey, AttachmentHeader.aad(entry.id(), id), attachments.get(id),
+                byte[] json = openRecord(rk, AttachmentHeader.aad(entry.id(), id), attachments.get(id),
                         "An attachment header");
                 headers.put(id, JsonValue.parse(json, MODEL_JSON_DEPTH));
             }
         }
         java.util.TreeMap<String, JsonValue.Obj> tombstoneJson = new java.util.TreeMap<>();
         tombstones.forEach((id, record) -> tombstoneJson.put(id,
-                JsonValue.parse(openRecord(recordKey, Tombstone.aad(id), record, "A tombstone"), MODEL_JSON_DEPTH)));
+                JsonValue.parse(openRecord(rk, Tombstone.aad(id), record, "A tombstone"), MODEL_JSON_DEPTH)));
         List<app.hatchlock.sync.SyncModel.Slot> slotModel = new ArrayList<>();
         for (Slot slot : slotList) {
             slotModel.add(modelOf(slot, metas.get(slot.idHex())));
         }
-        JsonValue.Obj stateJson = JsonValue.parse(openRecord(recordKey, VaultState.AAD, stateRec, "The vault state"),
+        JsonValue.Obj stateJson = JsonValue.parse(openRecord(rk, VaultState.AAD, stateRec, "The vault state"),
                 MODEL_JSON_DEPTH);
         return new app.hatchlock.sync.SyncModel.Snapshot(null, LocalMerge.epoch(meta.tokenSalt()), 0, null, generation,
                 entryJson, tombstoneJson, secretPlain, headers, slotModel, List.of(), stateJson);

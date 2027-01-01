@@ -25,7 +25,11 @@ public final class CatchUpRefusedException extends RuntimeException {
         /** There were more re-keys than a vault remembers: this computer has to join again. */
         TOO_FAR_BEHIND,
         /** The vault was re-keyed or got another master passphrase while the file was looked at. */
-        CHANGED_MEANWHILE
+        CHANGED_MEANWHILE,
+        /** What the passphrase opens now is not the snapshot that the user was shown: the user has to look at it first. */
+        ANOTHER_SNAPSHOT,
+        /** This computer re-keyed the vault as well: one of the two has to be given up, which this version does not do. */
+        REKEYED_HERE
     }
 
     private final Reason reason;

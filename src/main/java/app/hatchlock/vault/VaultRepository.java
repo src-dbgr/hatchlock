@@ -720,13 +720,8 @@ final class VaultRepository {
                  java.util.concurrent.atomic.AtomicBoolean committed) {
         requireWritable();
         try (Connection connection = connectForWrite()) {
-            try (Statement pragmas = connection.createStatement()) {
-                // Keep every re-sealed page in SQLite's page cache (native memory, not the Java heap) until the commit:
-                // nothing reaches the vault file before it, so a crash, a kill or a power cut half-way leaves the file
-                // untouched (and a sync client never sees a half re-keyed file). The cache is bounded by the file.
-                long kib = Math.max(2048, 2 * Files.size(file) / 1024 + 8192);
-                pragmas.execute("PRAGMA cache_size = -" + kib);
-                pragmas.execute("PRAGMA cache_spill = OFF");
+            try {
+                keepPagesUntilCommit(connection, Files.size(file)); // bounded by the file
             } catch (IOException e) {
                 throw new VaultStorageException("Cannot read the size of " + file, e);
             }
@@ -804,6 +799,99 @@ final class VaultRepository {
             }
         } catch (SQLException e) {
             throw new VaultStorageException("Cannot write to the vault " + file, e);
+        }
+    }
+
+    /**
+     * This vault becomes the one in another file, plus the rows that {@code more} inserts, in <b>one</b> transaction: every row
+     * is deleted, those of the other file are written as they are (one at a time), then the inserted ones, and the keyring, state and
+     * manifest of {@code more}. Before the commit everything is read back in the transaction for {@code verify}. All or nothing as in
+     * {@link #rekey}, whose notes on crashes and the page cache hold here too.
+     *
+     * @param from         a file that was verified and that nobody changes meanwhile
+     * @param metadata     its vault row and slots
+     * @param more         only inserted rows, a keyring, a state, a manifest and the expected one
+     * @param rowWritten   called after each row that came from the other file, with their number so far
+     * @param openManifest as for {@link #loadSnapshot7}
+     * @param verify       throws if this is not to be committed
+     * @param committed    as for {@link #rekey}
+     */
+    void replaceBy(VaultRepository from, Metadata metadata, Write more, java.util.function.IntConsumer rowWritten,
+                   Function<byte[], Manifest.Counts> openManifest, java.util.function.Consumer<Snapshot> verify,
+                   java.util.concurrent.atomic.AtomicBoolean committed) {
+        requireWritable();
+        try (Connection source = from.connect(); Connection connection = connectForWrite()) {
+            keepPagesUntilCommit(connection, Files.size(file) + Files.size(from.file));
+            connection.setAutoCommit(false); // BEGIN IMMEDIATE
+            try {
+                if (schemaVersion(connection) != SCHEMA_VERSION) {
+                    throw new VaultStorageException("The vault " + file + " has not been updated to format " + SCHEMA_VERSION);
+                }
+                requireVaultSchema(connection);
+                requireManifest(connection, more.expectedManifest,
+                        "The vault " + file + " was changed by another program since it was unlocked; nothing was"
+                                + " written. Lock it and unlock it again.");
+                try (Statement delete = connection.createStatement()) {
+                    delete.executeUpdate("DELETE FROM slots");
+                    for (String table : RESEALED_TABLES) {
+                        delete.executeUpdate("DELETE FROM " + table);
+                    }
+                }
+                int rows = 0;
+                for (String table : RESEALED_TABLES) {
+                    try (Statement select = source.createStatement();
+                         ResultSet row = select.executeQuery("SELECT record, id FROM " + table);
+                         PreparedStatement insert = connection.prepareStatement(
+                                 "INSERT INTO " + table + " (record, id) VALUES (?, ?)")) {
+                        while (row.next()) {
+                            insert.setBytes(1, row.getBytes(1));
+                            insert.setString(2, row.getString(2));
+                            expectOneRow(insert.executeUpdate());
+                            rowWritten.accept(++rows);
+                        }
+                    }
+                }
+                insertSlots(connection, metadata.slots());
+                writeAll(connection, "INSERT INTO entries (record, id) VALUES (?, ?)", more.insertedEntries);
+                writeAll(connection, "INSERT INTO secrets (record, id) VALUES (?, ?)", more.insertedSecrets);
+                writeAll(connection, "INSERT INTO attachments (record, id) VALUES (?, ?)", more.insertedAttachments);
+                writeAll(connection, "INSERT INTO chunks (record, id) VALUES (?, ?)", more.insertedChunks);
+                try (PreparedStatement update = connection.prepareStatement("""
+                        UPDATE vault SET token_salt = ?, kdf_memory_kib = ?, kdf_iterations = ?, kdf_parallelism = ?,
+                                         keyring_record = ?, state_record = ?, manifest_record = ?, created = ? WHERE id = 1""")) {
+                    update.setBytes(1, metadata.tokenSalt());
+                    update.setInt(2, metadata.kdf().memoryKiB());
+                    update.setInt(3, metadata.kdf().iterations());
+                    update.setInt(4, metadata.kdf().parallelism());
+                    update.setBytes(5, more.keyring);
+                    update.setBytes(6, more.state);
+                    update.setBytes(7, more.manifest);
+                    update.setString(8, metadata.created().toString());
+                    expectOneRow(update.executeUpdate());
+                }
+                verify.accept(readSnapshot7(connection, openManifest));
+                connection.commit();
+                committed.set(true);
+            } catch (SQLException | RuntimeException | Error e) {
+                connection.rollback();
+                throw e;
+            }
+        } catch (SQLException | IOException e) {
+            throw new VaultStorageException("Cannot write to the vault " + file, e);
+        }
+    }
+
+    /**
+     * Keeps every changed page in SQLite's page cache (native memory, not the Java heap) until the commit: nothing reaches the
+     * vault file before it, so a crash, a kill or a power cut half-way leaves the file untouched (and a sync client never
+     * sees a file that is half done).
+     *
+     * @param bytes how much is written at most
+     */
+    private static void keepPagesUntilCommit(Connection connection, long bytes) throws SQLException {
+        try (Statement pragmas = connection.createStatement()) {
+            pragmas.execute("PRAGMA cache_size = -" + Math.max(2048, 2 * bytes / 1024 + 8192));
+            pragmas.execute("PRAGMA cache_spill = OFF");
         }
     }
 

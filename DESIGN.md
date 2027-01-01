@@ -2645,6 +2645,11 @@ T        = 1 ms after the latest of now, every entry's created and every rotatio
   there. So the re-key ends with a backup reminder (*Make a backup now*), the list of backups Hatchlock knows with
   the offer to move them to `.trash/` (9.9; nothing is deleted), and the rotation list.
 
+* **Another computer's re-key.** A computer that syncs the vault and missed the re-key takes it over in the same way
+  (`SqliteVault.takeOverEpoch`, concept folder-sync 7.2): one transaction, with the same settings, writes the rows of the other
+  computer's snapshot, which are sealed under `RK'` already, and adds its own changes as entries for review. The result is verified in
+  the transaction before the commit. No command or screen offers this yet.
+
 **The rotation list.** Every entry of the vault at the re-key, whatever the clocks of the devices that wrote it: `T`
 lies after every `created` and every earlier check mark (an entry from a clock that ran ahead, or a mark of an
 earlier rotation, is still listed); entries added after the re-key by a clock that runs behind may be listed too,

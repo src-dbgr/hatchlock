@@ -30,9 +30,30 @@ import java.util.List;
  *                            were not tried: one of them may be the later one. {@code former} if this epoch replaced it
  * @param unread              files that could not be read
  * @param tooMany             whether there are more files than were looked at
+ * @param earlier             files of this computer with changes that this vault does not hold, as after it was restored from a backup: a
+ *                            take-over leaves them out, since somebody with the former key may have made them
  */
 public record CatchUpPreview(String epoch, String file, String deviceId, long seq, String ident, String device, String publishedAt, String rekeyedAt, boolean concurrent,
                              boolean fromRemoved, boolean thisComputerRemoved, boolean needsKeyFile,
                              RecoveryCodeInfo recoveryCode, List<SlotInfo> slots, int added, int copies, int deletedHere,
-                             boolean waitingUnknown, List<JoinChoiceException.Unopened> others, List<String> unread, boolean tooMany) {
+                             boolean waitingUnknown, List<JoinChoiceException.Unopened> others, List<String> unread, boolean tooMany,
+                             List<String> earlier) {
+
+    /**
+     * Which snapshot the user said yes to.
+     *
+     * @param file its name when it was shown, where it is looked for first
+     */
+    public record Shown(String file, String epoch, String deviceId, long seq, String ident, boolean fromRemoved) {
+
+        /** Whether this is the same one, whatever its file is called by now. */
+        boolean isSame(Shown other) {
+            return epoch.equals(other.epoch) && deviceId.equals(other.deviceId) && seq == other.seq && ident.equals(other.ident)
+                    && fromRemoved == other.fromRemoved;
+        }
+    }
+
+    public Shown shown() {
+        return new Shown(file, epoch, deviceId, seq, ident, fromRemoved);
+    }
 }

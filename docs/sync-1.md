@@ -624,13 +624,15 @@ everything but the former's entries:
   against the ids of the authority's entries and tombstones.
 * **Tombstones:** the authority's. A former tombstone whose id is an entry of the authority is **listed**
   for review, never applied.
-* **Secrets and attachments:** as 7.5 over the result.
+* **Secrets and attachments:** as 7.5 over the result. A carried entry keeps the ids of its own. If the authority holds one of them
+  (under another entry, which no honest writer brings about), there is no catch-up; the refusal names the entry.
 * **Slots and `removedSlots`:** the authority's. Former slot ids that are not the authority's are
   **listed** as discarded.
 * **Keyring:** the authority's, then (in the order of the former's keyring, if not present) the former's
   keys that a token of a carried entry or a copy needs. If such a token uses the former vault's own token
   salt and parameters, the result says so (*former key needed*): the engine adds the former `DK` under
-  them.
+  them. If the authority holds another key under the parameters of such a token, or the keyring has no room for it, there is no
+  catch-up: the entry would show a wrong password. The refusal names it, so that the user can purge it.
 * **State:** the authority's keys in their order, except the `local` keys of 9.1, which are the former's
   (appended in its order); in `sync`: `slots` the authority's slot ids, `pub` reset as in 13.1 with the
   authority's epoch.
