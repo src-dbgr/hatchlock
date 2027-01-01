@@ -212,7 +212,7 @@ byte strings are hex. `kSync` at the top is `K_sync` of every vector unless a ve
 | `derivedIds` | `name`, `purpose`, `inputs`, `id` | `derived(purpose, inputs…)` under `kSync` (section 2) |
 | `contentHashes`, `valueHashes` | `json` and `hash`; `json` (a JSON value or `null` for absent) and `v` | `H` and `V` (section 2) |
 | `merge` | `name`, `input`, `result` | the merge (section 5), see below |
-| `catchUp` | `name`, `input` (`kSync`, `localDevice`, `now`, `former`, `formerVault`, `authority`), `result` | section 13.4: `entries`, `tombstones`, `secrets`, `attachments`, `copies` as for a merge, and `carried`, `listedTombstones`, `discardedSlots`, `keyring`, `formerKeyNeeded`, `slots`, `removedSlots`, `state` |
+| `catchUp` | `name`, `input` (`recordKey` of the new epoch, `localDevice`, `now`, `former`, `formerVault`, `authority`), `result` | section 13.4: `entries`, `tombstones`, `secrets`, `attachments`, `copies` as for a merge, and `carried`, `listedTombstones`, `notAdded`, `discardedSlots`, `keyring`, `formerKeyNeeded`, `slots`, `removedSlots`, `state` |
 | `epochs` | `ownVault`, `ownChain`, `peerVault`, `peerChain`, `opensOwnMaster`, `verdict` | section 13.3 |
 | `epochAppend` | `chain`, `epoch`, `result` | the chain after a re-key (13.1) |
 | `sequences` | `peer`: `seenSeq`, `seenIdent`, `seq`, `ident`, `verdict`; `own`: `lastPublished`, `publishes`, `seq`, `ident`, `verdict` | sections 11.1 and 11.2 |

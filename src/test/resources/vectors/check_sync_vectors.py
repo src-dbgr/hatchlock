@@ -1010,7 +1010,8 @@ def without_check_mark(entry):
 
 
 def catch_up(inp):
-    k, local, now = bytes.fromhex(inp["kSync"]), inp["localDevice"], inp["now"]
+    k = hkdf_expand(bytes.fromhex(inp["recordKey"]), b"seed-perm-pw-mgr/v1/sync/rekey-copies", 64)
+    local, now = inp["localDevice"], inp["now"]
     former, auth, fv = read_snapshot(inp["former"]), read_snapshot(inp["authority"]), inp["formerVault"]
     secrets, headers = dict(former["secrets"]), dict(former["attachments"])
     entries = dict(auth["entries"])

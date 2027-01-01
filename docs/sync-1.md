@@ -36,6 +36,7 @@ already opened and verified.
 | `epoch(s)` | the **epoch** of a token salt `s`: the first 8 bytes of `SHA-256(s)`; 16 hex digits in JSON, 8 bytes in the envelope |
 | `K_sync` | the 32 bytes of `sync.vault` (section 8) |
 | `K_snap` | `HKDF-Expand(RK, "seed-perm-pw-mgr/v1/sync/snapshot", 64)` (F7 §2, `RK` of F7 §6) |
+| `K_rekey` | `HKDF-Expand(RK, "seed-perm-pw-mgr/v1/sync/rekey-copies", 64)`, `RK` that of the new epoch: in the place of `K_sync` for the copies of a catch-up (13.4) |
 
 **Derived ids** (FS 4.3):
 
@@ -629,6 +630,10 @@ everything but the former's entries:
 
   If the id of a copy is an entry or a tombstone of the authority already, no copy is made (6.5), and `x` is **listed** as not added.
 
+  The ids of these copies, their secrets and attachments are derived as in 6.5, but with `K_rekey` instead of `K_sync`. Whoever has the
+  former key has `K_sync` and could otherwise put something under the id of a copy before it is made. Every device that catches up
+  into the same epoch still makes the same ids.
+
   No former version ever wins: a former vector is self-asserted (FS 7.2, R2). Copies are made by 6.5
   against the ids of the authority's entries and tombstones.
 * **Tombstones:** the authority's. A former tombstone whose id is an entry of the authority is **listed**
@@ -640,7 +645,8 @@ everything but the former's entries:
   keys that a token of a carried entry or a copy needs. If such a token uses the former vault's own token
   salt and parameters, the result says so (*former key needed*): the engine adds the former `DK` under
   them. If the authority holds another key under the parameters of such a token, or the keyring has no room for it, there is no
-  catch-up: the entry would show a wrong password. The refusal names it, so that the user can purge it.
+  catch-up: the entry would show a wrong password. Nor is there one if an added entry becomes larger than a record. The refusal
+  names the entry, so that the user can purge it.
 * **State:** the authority's keys in their order, except the `local` keys of 9.1, which are the former's
   (appended in its order); in `sync`: `slots` the authority's slot ids, `pub` reset as in 13.1 with the
   authority's epoch.

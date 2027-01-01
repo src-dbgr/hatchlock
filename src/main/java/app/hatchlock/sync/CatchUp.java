@@ -154,12 +154,13 @@ public final class CatchUp {
     }
 
     /**
+     * @param kRekey      {@link SyncHashes#rekeyCopyKey} of the new epoch
      * @param former      this device's live vault (former epoch)
      * @param formerVault the former {@code vault} row (token salt and parameters)
      * @param authority   the new epoch's snapshot that the user confirmed
      * @param now         the catch-up time, written as {@code ext.sync.rekey}
      */
-    public static Result catchUp(byte[] kSync, String localDevice, String now, Snapshot former, VaultParams formerVault,
+    public static Result catchUp(byte[] kRekey, String localDevice, String now, Snapshot former, VaultParams formerVault,
                                  Snapshot authority) {
         requireValid(former, authority);
         // what a copy is made from, with the values of this device also where the new epoch has others under the same ids
@@ -171,7 +172,7 @@ public final class CatchUp {
         List<Copy> copies = new ArrayList<>();
         List<String> carried = new ArrayList<>();
         List<String> notAdded = new ArrayList<>();
-        SyncMerge.CopyMaker maker = new SyncMerge.CopyMaker(kSync, taken, secretValues, headerValues, entries, copies);
+        SyncMerge.CopyMaker maker = new SyncMerge.CopyMaker(kRekey, taken, secretValues, headerValues, entries, copies);
         for (Map.Entry<String, Obj> e : former.entries().entrySet()) {
             String id = e.getKey();
             Fate fate = fate(id, e.getValue(), localDevice, former, authority);

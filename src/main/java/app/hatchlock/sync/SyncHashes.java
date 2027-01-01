@@ -19,6 +19,7 @@ public final class SyncHashes {
     private static final HexFormat HEX = HexFormat.of();
     static final byte[] DERIVED_LABEL = "seed-perm-pw-mgr/v1/sync/derived-id\0".getBytes(US_ASCII);
     static final byte[] SNAPSHOT_LABEL = "seed-perm-pw-mgr/v1/sync/snapshot".getBytes(US_ASCII);
+    static final byte[] REKEY_COPIES_LABEL = "seed-perm-pw-mgr/v1/sync/rekey-copies".getBytes(US_ASCII);
 
     private SyncHashes() {
     }
@@ -94,5 +95,14 @@ public final class SyncHashes {
     /** {@code K_snap = HKDF-Expand(RK, "seed-perm-pw-mgr/v1/sync/snapshot", 64)}. */
     public static byte[] snapshotKey(byte[] recordKey) {
         return Hkdf.sha512().expand(recordKey, SNAPSHOT_LABEL, 64);
+    }
+
+    /**
+     * {@code K_rekey = HKDF-Expand(RK, "seed-perm-pw-mgr/v1/sync/rekey-copies", 64)}, {@code RK} the one of the new epoch: in the
+     * place of {@code K_sync} for the ids of the copies that a catch-up makes. Whoever has the former key knows {@code K_sync}, and
+     * could put something under the id of a copy before it is made.
+     */
+    public static byte[] rekeyCopyKey(byte[] recordKey) {
+        return Hkdf.sha512().expand(recordKey, REKEY_COPIES_LABEL, 64);
     }
 }

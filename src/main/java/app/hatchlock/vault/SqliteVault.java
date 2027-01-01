@@ -6834,11 +6834,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * This vault becomes the one of a later epoch (concept folder-sync 7.2, docs/sync-1.md 13.4): everything is the snapshot's,
      * and what only this computer has is added as entries of their own and copies. One transaction, verified before the commit as
      * an unlock verifies a vault; no backup is made under the former key. The vault stays open, under the new key.
+     * After a refusal the vault is as it was; this computer may have a new id.
      *
      * @param found what {@link SyncCatchUp} found with this start; its keys are this vault's afterwards
      * @param shown what the user confirmed
-     * After a refusal the vault is as it was; this computer may have a new id.
-     *
      * @throws CatchUpRefusedException if it is not that one, or as for {@link #previewCatchUp}; nothing has changed
      * @throws RefusedException        {@link Code#MERGE_REFUSED} if the two do not fit together, {@link Code#VAULT_STATE} if the vault
      *                                 was or is about to be locked; nothing has changed
@@ -6877,11 +6876,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     verified.rows.tombstones(), verified.rows.attachments(), verified.rows.slots(), verified.rows.metas(),
                     verified.rows.stateRecord(), 0, verified.metadata, plaintexts);
             giveWayToLock();
-            result = CatchUp.catchUp(java.util.HexFormat.of().parseHex(verified.syncId()), deviceId, Instant.now().toString(), former,
+            byte[] kRekey = SyncHashes.rekeyCopyKey(verified.key.bytes());
+            plaintexts.add(kRekey);
+            result = CatchUp.catchUp(kRekey, deviceId, Instant.now().toString(), former,
                     vaultParams(), new app.hatchlock.sync.SyncModel.Snapshot(verified.device(), rows.epoch(), verified.header.seq(),
                             shown.ident(), 0, rows.entries(), rows.tombstones(), rows.secrets(), rows.attachments(), rows.slots(),
                             rows.keyring(), rows.state()));
-            VaultRepository.Write write = takeOverWrite(result, former, verified);
+            VaultRepository.Write write = takeOverWrite(result, former, verified, kRekey);
             identity.reserve(List.of()); // counts nothing, but refuses while the local files cannot be kept
             giveWayToLock();
             repository.replaceBy(payload, verified.metadata, write, rowTakenOver, record -> Manifest.counts7(openRecord(verified.key,
@@ -6955,7 +6956,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * The rows that a catch-up adds to those of the snapshot, sealed under its key, and the manifest over all. Secrets and
      * attachments are opened with this vault's key.
      */
-    private VaultRepository.Write takeOverWrite(CatchUp.Result result, app.hatchlock.sync.SyncModel.Snapshot former, Verified verified) {
+    private VaultRepository.Write takeOverWrite(CatchUp.Result result, app.hatchlock.sync.SyncModel.Snapshot former, Verified verified,
+            byte[] kRekey) {
         Secret rk = verified.key;
         VaultRepository.Write write = new VaultRepository.Write();
         Map<String, StoredEntry> added = new java.util.TreeMap<>();
@@ -6969,11 +6971,6 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 throw doesNotFit("too-large", ((JsonValue.Str) result.entries().get(text).get("title")).value());
             }
             StoredEntry entry = LoginView.view(id, EntryV2Codec.decode(id, json));
-            if (entry.allSecrets().stream().anyMatch(verified.rows.secrets()::containsKey) || entry.v2().attachments().stream()
-                    .anyMatch(attachment -> verified.rows.attachmentHeaders().containsKey(attachment.toString()))) {
-                // whoever had the former key can compute the ids of a copy; an edit of the entry changes them
-                throw doesNotFit("shared-record", entry.v2().title());
-            }
             added.put(text, entry);
             write.insertedEntries.put(text, RecordCipher.seal(rk, aad(id), json, random));
         }
@@ -6985,12 +6982,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         });
         Manifest next = verified.rows.manifest().withRecords(write.insertedEntries, write.insertedSecrets);
         long there = verified.rows.attachmentHeaders().values().stream().mapToLong(AttachmentHeader::size).sum();
-        byte[] kSync = java.util.HexFormat.of().parseHex(verified.syncId());
         Map<String, String> originals = new HashMap<>();
         for (app.hatchlock.sync.SyncModel.Copy copy : result.copies()) {
             for (UUID original : entries.get(UUID.fromString(copy.of())).v2().attachments()) {
                 giveWayToLock();
-                originals.put(LocalMerge.derivedId(kSync, "copy-attachment", copy.id(), original.toString()), original.toString());
+                originals.put(LocalMerge.derivedId(kRekey, "copy-attachment", copy.id(), original.toString()), original.toString());
             }
         }
         Map<String, String> sources = new java.util.TreeMap<>();

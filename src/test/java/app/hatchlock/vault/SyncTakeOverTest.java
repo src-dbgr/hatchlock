@@ -471,7 +471,7 @@ class SyncTakeOverTest extends HeldSlots {
         mac.replaceSecretForTest(mac.secretIdsForTest(id).getFirst(), "forged".getBytes(UTF_8)); // the same JSON
         pc.setStoredPassword(other, "changed here".toCharArray());
         UUID changed = pc.entryV2ForTest(other).secret();
-        plant(pc.entryV2ForTest(id), changed);
+        plant(mac, pc.entryV2ForTest(id), changed);
         rekeyTheMac();
         CatchUpOutcome outcome = take();
         assertEquals(Set.of("typed by hand", "changed here"),
@@ -479,15 +479,15 @@ class SyncTakeOverTest extends HeldSlots {
         assertEquals("forged", password(pc, id));
     }
 
-    /** The mac gets an entry like this one whose password is another one, under this id. */
-    private void plant(EntryV2 like, UUID secretId) {
+    /** The vault gets an entry like this one whose password is another one, under this id. */
+    private static void plant(SqliteVault vault, EntryV2 like, UUID secretId) {
         String json = new String(EntryV2Codec.encode(like), UTF_8).replace(like.secret().toString(), secretId.toString());
-        mac.insertRawEntryForTest(json.getBytes(UTF_8), Map.of(secretId, "forged".getBytes(UTF_8)));
+        vault.insertRawEntryForTest(json.getBytes(UTF_8), Map.of(secretId, "forged".getBytes(UTF_8)));
     }
 
-    /** With the sync id, the ids of a copy can be computed before it is made. */
+    /** Whoever had the former key has the sync id, and computed from it what the ids of a copy are in an ordinary merge. */
     @Test
-    void theIdOfACopysSecretIsTaken() throws Throwable {
+    void theIdsOfACopyCannotBeTakenBefore() throws Exception {
         UUID id = pc.addStored(draft("stored.example", ""), "typed by hand".toCharArray()).id();
         everywhere();
         pc.setStoredPassword(id, "changed here".toCharArray());
@@ -495,11 +495,13 @@ class SyncTakeOverTest extends HeldSlots {
         EntryV2 mine = pc.entryV2ForTest(id);
         String copy = LocalMerge.derivedId(kSync, "copy", id.toString(), LocalMerge.contentHash(SqliteVault.entryJson(mine)));
         UUID taken = UUID.fromString(LocalMerge.derivedId(kSync, "copy-secret", copy, mine.secret().toString()));
-        plant(mac.entryV2ForTest(id), taken);
+        plant(mac, mac.entryV2ForTest(id), taken);
+        plant(pc, mac.entryV2ForTest(id), taken);
         rekeyTheMac();
-        unchanged(() -> assertEquals("stored.example", refused("shared-record", this::take).data().get("title")));
-        edit(pc, "stored.example", "any change gives the copy another id");
-        assertEquals("changed here", password(pc, take().copies().getFirst()));
+        CatchUpOutcome outcome = take();
+        assertEquals(List.of("changed here", "forged"), outcome.copies().stream().map(one -> password(pc, one)).sorted().toList());
+        synced();
+        same();
     }
 
     /** Readers take more than writers write, and a catch-up adds to an entry. */
