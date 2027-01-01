@@ -229,6 +229,20 @@ class RekeySyncTest extends HeldSlots {
         assertEquals(1, mac.rotationSummary().orElseThrow().open());
     }
 
+    /** The list was finished before any merge: a copy from before that does not bring it back. */
+    @Test
+    void aFinishedListStaysFinished() throws Exception {
+        rekey(mac);
+        mac.close();
+        Path copy = Files.copy(devices.file("mac"), dir.resolve("copy.db"));
+        mac = SqliteVault.open(devices.file("mac"), new FastTestKdf(), SyncedDevices.RANDOM);
+        mac.unlockVault(secret(RekeyTest.NEW));
+        mac.rotationDone(SyncedDevices.id(mac, "a.example"));
+        mac.forgetBeforeRekey(new ReEntry.Master(secret(RekeyTest.NEW), null));
+        mac.mergeCopy(copy);
+        assertTrue(mac.rotation().isEmpty());
+    }
+
     /** A vault that left the sync keeps its sync state: a later set-up, or a merge of a copy, finds the epoch in it. */
     @Test
     void aVaultThatNoLongerSyncsRecordsItAsWell() throws Exception {

@@ -248,8 +248,8 @@ public final class LocalMerge {
     }
 
     /**
-     * The state record after a re-key that its epoch chain does not hold yet (docs/sync-1.md 13.2): a re-key does not
-     * write the chain, and every count of a setting starts again with it.
+     * The state record after a re-key that its epoch chain does not hold yet (docs/sync-1.md 13.2): a version
+     * without sync made it. Every count of a setting starts again with it.
      */
     private static Obj epochRecorded(Obj state, String epoch, List<String> slotIds, String device) {
         SyncState s = SyncState.of(state);
