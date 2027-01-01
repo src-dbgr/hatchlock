@@ -77,6 +77,7 @@ class SyncScheduleTest {
         private volatile Supplier<Report> leave = () -> report(null, true, false);
         private volatile int leaves;
         private volatile Set<String> takenIn = Set.of();
+        private volatile SyncCycle.Look found = SyncCycle.Look.NOTHING;
         private volatile long token = 1;
         private volatile long leftToken;
         private volatile long forgotten;
@@ -114,6 +115,11 @@ class SyncScheduleTest {
                 @Override
                 public Set<String> takenIn() {
                     return takenIn;
+                }
+
+                @Override
+                public SyncCycle.Look look() {
+                    return found;
                 }
 
                 @Override
@@ -274,6 +280,56 @@ class SyncScheduleTest {
             assertFalse(schedule.hasTakenIn("aaaaaaaa"));
             schedule.locked();
             assertFalse(schedule.hasTakenIn("bbbbbbbb"));
+        }
+
+        private static final SyncDetails VAULT = new SyncDetails("/cloud", "family", "mac", List.of(
+                new SyncDetails.Device("cccccccc", "mac", java.time.Instant.EPOCH, true, null, null),
+                new SyncDetails.Device("aaaaaaaa", "pc", java.time.Instant.EPOCH, false, null, null)), null, false, List.of());
+
+        private static Report brought(int updated, List<String> from, List<String> settings) {
+            return new Report(null, null, List.of(), new SnapshotsOutcome(List.of(), true, false, 0, updated, 0, List.of(), settings,
+                    null, List.of(), from, false, false), false, false, List.of(), false);
+        }
+
+        /** What the user sees stays while the next cycle looks; what removing a computer relies on does not. */
+        @Test
+        void whatWasFoundIsShownUntilTheNextCycleHasEndedOrTheVaultIsLocked() throws Exception {
+            takenIn = Set.of("aaaaaaaa");
+            found = new SyncCycle.Look(java.util.Map.of("aaaaaaaa", SyncDetails.DeviceFile.TAKEN_IN), true);
+            started();
+            CountDownLatch slow = new CountDownLatch(1);
+            cycle = () -> {
+                hold(slow);
+                return report(null, false, false);
+            };
+            schedule.syncNow();
+            until("it runs", () -> count() == 2);
+            SyncDetails shown = schedule.describe(VAULT);
+            assertEquals(SyncDetails.DeviceFile.TAKEN_IN, shown.devices().getLast().file());
+            org.junit.jupiter.api.Assertions.assertNull(shown.devices().getFirst().file(), "this computer");
+            assertTrue(shown.otherKey());
+            assertFalse(schedule.hasTakenIn("aaaaaaaa"));
+            found = SyncCycle.Look.NOTHING;
+            slow.countDown();
+            until("its answer", () -> !schedule.describe(VAULT).otherKey());
+            org.junit.jupiter.api.Assertions.assertNull(schedule.describe(VAULT).devices().getLast().file());
+            assertEquals(SyncDetails.OFF, schedule.describe(SyncDetails.OFF));
+        }
+
+        @Test
+        void whatMergesBroughtIsKeptUntilTheLock() throws Exception {
+            cycle = () -> brought(0, List.of("aaaaaaaa"), List.of());
+            started();
+            assertEquals(List.of(), schedule.describe(VAULT).brought(), "a sign of life brings nothing");
+            cycle = () -> brought(2, List.of("aaaaaaaa", "dddddddd"), List.of("browserAccess"));
+            schedule.syncNow();
+            until("the merge", () -> schedule.describe(VAULT).brought().size() == 1);
+            SyncDetails.Brought one = schedule.describe(VAULT).brought().getFirst();
+            assertEquals(List.of(new SyncDetails.Source("aaaaaaaa", "pc"), new SyncDetails.Source("dddddddd", null)), one.from());
+            assertEquals(2, one.updated());
+            assertEquals(List.of("browserAccess"), one.settings());
+            schedule.locked();
+            assertEquals(List.of(), schedule.describe(VAULT).brought());
         }
 
         /** It may have looked at the folder before the user's change arrived there. */

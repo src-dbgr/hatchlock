@@ -1368,6 +1368,11 @@ vectors.
 * **A small sync indicator** in the header: synced, syncing, paused (with the reason on hover and
   in the settings). Nothing interrupts the user for a successful merge.
 
+As built: the time of a device's newest merged snapshot is kept in the local configuration (3.1, `heard`: epoch, number and
+time), since the vault keeps only its number. It is shown only while the vault's `sync.pub.seen` names exactly that snapshot, so a
+restored vault or a re-key shows "no state on record" instead of a wrong time. The state of each file is known from the last cycle
+since the unlock only. The cross-check of 6.2 (withheld files) is not built yet.
+
 ### 9.2 Conflicts
 
 After a merge that made conflict copies: a banner "2 entries were changed on two devices at the
@@ -1396,6 +1401,9 @@ other devices*:
 * a re-key elsewhere (7.2), with the catch-up action;
 * an older copy ignored, a damaged copy, a device not heard from for 14 days (6.2, 6.3);
 * a merge refused, with the limit and what to do (5.11).
+
+As built: *Recent changes* lists the last 20 merges since the unlock, in memory only, with the devices whose files were merged. A
+file holds what its device had taken in from others as well, so it never says who changed something.
 
 ### 9.4 Command line
 

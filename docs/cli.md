@@ -82,6 +82,7 @@ An option a command does not use is an error, not ignored.
   folder inside it. `enable` never starts a second folder for a vault that syncs already. `now` ends with 0 only if this computer's changes are in the folder and everything there was taken in; else
   with 1 and the reason. `status`, `devices` and `conflicts` do not look into the folder. If this computer's own file there
   cannot be read, or another one's is being written, a sync waits up to two minutes. New computers and changed unlock methods are confirmed in the app.
+  `devices` says when each computer made the latest state that this vault holds, and warns after 14 days without one.
   `devices remove <computer>` takes another computer out of the sync for good, after it took in what that one put into the folder;
   it needs a terminal too. A computer in someone else's hands can still open the copies it has: then also re-key the vault.
 - **Order of `hatch list`:** `--sort name` (A–Z) or `-name` (Z–A) sorts as people do in the

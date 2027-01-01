@@ -638,6 +638,18 @@ public final class LocalMerge {
         return SyncState.of(state).pub().at();
     }
 
+    /** By device, the number of its latest snapshot that the vault recorded as merged in this epoch. */
+    public static Map<String, Long> seenIn(Obj state, String epoch) {
+        Map<String, Long> numbers = new TreeMap<>();
+        if (SyncState.valid(state)) {
+            SyncState.Pub pub = SyncState.of(state).pub();
+            if (pub.epoch().equals(epoch)) {
+                pub.seen().forEach((device, seen) -> numbers.put(device, seen.seq()));
+            }
+        }
+        return numbers;
+    }
+
     // ------------------------------------------------------------------ the sync index (concept 5.5)
 
     /**

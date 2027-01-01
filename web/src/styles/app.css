@@ -2259,6 +2259,19 @@ html:has(.topbar) {
   color: var(--warning);
 }
 
+.device-slots .sync-file {
+  margin: 4px 0 0;
+}
+
+.sync-brought {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
 .sync-path {
   overflow-wrap: anywhere;
 }

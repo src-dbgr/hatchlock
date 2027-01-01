@@ -112,6 +112,11 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
         return new LocalRecord(counters, folder.knowing(devices));
     }
 
+    /** With these as the latest merged snapshots of the other devices; only with folder sync. */
+    public LocalRecord hearing(java.util.SortedMap<String, FolderSetup.Heard> devices) {
+        return new LocalRecord(counters, folder.hearing(devices));
+    }
+
     /** Whether this device syncs this vault through a folder; not if the setup was made for another sync id. */
     public boolean syncs(LiveState live) {
         return folder != null && belongsTo(live);
@@ -135,7 +140,8 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
                 folder == null || !belongsTo(live) ? List.of() : folder.publishes(),
                 folder == null || !belongsTo(live) ? List.of() : folder.retire(),
                 folder == null || !belongsTo(live) ? null : folder.waiting(),
-                folder == null || !belongsTo(live) ? List.of() : folder.known());
+                folder == null || !belongsTo(live) ? List.of() : folder.known(),
+                folder == null || !belongsTo(live) ? java.util.Collections.emptySortedMap() : folder.heard());
         return new LocalRecord(DeviceCounters.none(device), setup.renewed(device(), live));
     }
 

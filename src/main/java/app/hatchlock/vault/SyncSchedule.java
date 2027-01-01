@@ -46,6 +46,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             return Set.of();
         }
 
+        /** {@link SyncCycle#found}. */
+        default SyncCycle.Look look() {
+            return SyncCycle.Look.NOTHING;
+        }
+
         /** {@link SyncCycle#leave}. */
         Report leave(long token);
 
@@ -90,6 +95,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private static final long NEVER = Long.MAX_VALUE;
     private static final int REFUSED_KEPT = 32;
     private static final int LEAVE_ATTEMPTS = 3;
+    static final int BROUGHT_KEPT = 20;
 
     private static final AtomicLong MERGES = new AtomicLong();
 
@@ -161,7 +167,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private volatile long slotNews = MERGES.incrementAndGet();
     private Report last;
     private Set<String> takenIn = Set.of();
+    /** What the last cycle that ended found. For the user only: {@link #takenIn} is stricter. */
+    private SyncCycle.Look look = SyncCycle.Look.NOTHING;
     private final Deque<Refused> refused = new ArrayDeque<>();
+    /** The latest first. */
+    private final Deque<SyncDetails.Brought> brought = new ArrayDeque<>();
 
     SyncSchedule(SqliteVault vault) {
         this(work(vault, new SyncCycle(vault, InstantSource.system())), Times.NORMAL, HeapCheck::usedPercent, InstantSource.system());
@@ -230,6 +240,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             @Override
             public Set<String> takenIn() {
                 return cycle.takenIn();
+            }
+
+            @Override
+            public SyncCycle.Look look() {
+                return cycle.found();
             }
 
             @Override
@@ -332,6 +347,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         last = null;
         takenIn = Set.of();
         refused.clear();
+        look = SyncCycle.Look.NOTHING;
+        brought.clear();
     }
 
     private void wake() {
@@ -351,6 +368,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
                 : complete == null ? SyncStatus.State.SYNCING : SyncStatus.State.SYNCED;
         return new SyncStatus(state, problem, detail, complete, mode == SqliteVault.SyncMode.ON && (unsure || out < edits),
                 List.copyOf(refused), last);
+    }
+
+    /** What the syncs of this unlock found and brought, added to what the vault says. Never waits either. */
+    synchronized SyncDetails describe(SyncDetails vault) {
+        return vault.folder() == null ? vault : vault.with(look, List.copyOf(brought));
     }
 
     /** For the user; null if this computer does not sync the vault. Never waits either. */
@@ -782,6 +804,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         }
         last = report;
         takenIn = report == null ? Set.of() : work.takenIn();
+        look = report == null ? SyncCycle.Look.NOTHING : work.look();
         problem = failed;
         detail = failed == null ? null : why;
         if (failed == Problem.READ_ONLY) {
@@ -790,6 +813,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         if (report == null) {
             return;
         }
+        remember(report.merged());
         report.refused().forEach(file -> {
             if (refused.size() == REFUSED_KEPT) {
                 refused.removeFirst();
@@ -802,6 +826,19 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             failedLeaves.clear();
             complete = clock.instant();
         }
+    }
+
+    private void remember(SnapshotsOutcome merged) {
+        if (merged == null || merged.added() + merged.updated() + merged.removed() + merged.copies().size() == 0
+                && merged.settings().isEmpty()) {
+            return;
+        }
+        if (brought.size() == BROUGHT_KEPT) {
+            brought.removeLast();
+        }
+        brought.addFirst(new SyncDetails.Brought(clock.instant(), merged.from().stream()
+                .map(id -> new SyncDetails.Source(id, null)).toList(), merged.added(), merged.updated(), merged.removed(),
+                merged.copies().size(), merged.settings()));
     }
 
     /** The next cycle comes early, unless many did within the hour. */

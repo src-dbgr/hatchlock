@@ -230,7 +230,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         SyncDetails details;
         Path file;
         synchronized (this) {
-            details = current.syncDetails();
+            details = schedule.describe(current.syncDetails());
             file = directory.fileOf(currentName);
         }
         return details.copiedBy(SyncFolderCheck.copiedBy(file)); // looks at every folder above it, so without the monitor

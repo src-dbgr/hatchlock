@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isFatal, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { HeldSlot, NewDevice, SyncDetails, SyncDevice, SyncInfo } from "../api/types";
+import type { HeldSlot, NewDevice, SyncBrought, SyncDetails, SyncDevice, SyncInfo } from "../api/types";
 import { useApp } from "../context";
-import { formatDateTime, t as translate, useI18n, type MessageKey } from "../i18n";
+import { formatDateTime, formatList, t as translate, useI18n, type MessageKey } from "../i18n";
 import { formatDate } from "../lib/format";
 import { readKeyFileInput } from "../lib/keyFileInput";
 import { printable } from "../lib/text";
@@ -41,6 +41,23 @@ const PROBLEMS = {
   READ_ONLY: "sync.problem.READ_ONLY",
   UNEXPECTED: "sync.problem.UNEXPECTED",
 } as const satisfies Record<string, MessageKey>;
+
+const FILES = {
+  WAITING: "sync.file.WAITING",
+  MISSING: "sync.file.MISSING",
+  OLDER: "sync.file.OLDER",
+  UNREADABLE: "sync.file.UNREADABLE",
+  NOT_ITS_OWN: "sync.file.NOT_ITS_OWN",
+  OTHER_KEY: "sync.file.OTHER_KEY",
+  NEWER_VERSION: "sync.file.NEWER_VERSION",
+  IMPLAUSIBLE: "sync.file.IMPLAUSIBLE",
+  REFUSED: "sync.file.REFUSED",
+} as const satisfies Record<string, MessageKey>;
+
+/** A computer in use makes a new state every day. */
+const SILENT_MS = 14 * 86_400_000;
+/** How long the details are loaded again for a sync that the user asked for. */
+const ASKED_MS = 60_000;
 
 /** The text of a code that the server may know better than this page: then the one for `fallback`. */
 function textOf<T extends Record<string, MessageKey>>(texts: T, code: string, fallback: keyof T): MessageKey {
@@ -216,6 +233,8 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
   const [changes, setChanges] = useState(0);
   const syncs = info.sync != null;
 
+  /** The latest load after a sync; another number voids the answer of one under way. */
+  const reloads = useRef(0);
   // Only when the dialog opens and after a change: each answer costs the app memory that it never frees.
   useEffect(() => {
     let current = true;
@@ -232,8 +251,29 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
     );
     return () => {
       current = false;
+      reloads.current++;
     };
   }, [syncs, changes, handleError]);
+  // Once more after the sync that the user asked for: it may have found the folder otherwise. Never by itself, which would
+  // count as activity and put the automatic lock off.
+  const asked = useRef<{ complete: string | null; problem: string | null; until: number } | null>(null);
+  const { state: syncState, complete = null, problem = null } = info.sync ?? {};
+  useEffect(() => {
+    const before = asked.current;
+    if (before === null || syncState === "SYNCING" || (before.complete === complete && before.problem === problem)) return;
+    asked.current = null;
+    if (Date.now() > before.until) return;
+    const mine = ++reloads.current; // not ended by the next look at the state, which may come before the answer
+    api.syncDetails().then(
+      (d) => {
+        if (reloads.current === mine) setDetails(d);
+      },
+      (err: unknown) => {
+        // what is shown stays; only a lock or an app that is gone matters to whoever types here
+        if (reloads.current === mine && (isFatal(err) || (err instanceof ApiError && err.kind === "locked"))) handleError(err);
+      },
+    );
+  }, [syncState, complete, problem, handleError]);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -282,6 +322,9 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
           sync={info.sync}
           details={details}
           held={held}
+          onAsked={() => {
+            asked.current = { complete, problem, until: Date.now() + ASKED_MS };
+          }}
           onLeave={() => setView("leave")}
           onDecide={(change) => {
             setChosen(change);
@@ -399,10 +442,11 @@ function SetUpForm({ details, onBusyChange, onDirtyChange, onDone }: {
   );
 }
 
-function Status({ sync, details, held: { list: held, devices: newDevices, failed, reload }, onLeave, onDecide, onRemove }: {
+function Status({ sync, details, held: { list: held, devices: newDevices, failed, reload }, onAsked, onLeave, onDecide, onRemove }: {
   sync: SyncInfo;
   details: SyncDetails;
   held: HeldSlots;
+  onAsked: () => void;
   onLeave: () => void;
   onDecide: (change: HeldSlot) => void;
   onRemove: (device: SyncDevice) => void;
@@ -424,6 +468,7 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
     if (asking) return;
     setAsking(true);
     try {
+      onAsked();
       await api.syncNow();
       notify(t("sync.status.nowDone"), "info");
       await refreshInfo();
@@ -566,6 +611,7 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
                     {t("sync.status.added", { date: formatDate(device.added) })}
                     {" · "}<span className="mono">{printable(device.id, 8)}</span>
                   </div>
+                  {device.self ? null : <Standing device={device} />}
                 </div>
                 {device.self || stopped ? null : (
                   <button
@@ -583,10 +629,61 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
               </li>
             ))}
           </ul>
+          {details.otherKey ? (
+            <p className="warning small">
+              <AlertIcon /> <span>{t("sync.status.otherKey")}</span>
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {details.brought.length > 0 ? (
+        <div className="security-section">
+          <h3>{t("sync.brought.heading")}</h3>
+          <p className="small">{t("sync.brought.lead")}</p>
+          <ul className="sync-brought small">
+            {details.brought.map((brought, i) => (
+              <li key={i}>
+                {broughtText(brought)} <span className="muted"><bdi>{broughtFrom(brought)}</bdi></span>
+              </li>
+            ))}
+          </ul>
         </div>
       ) : null}
     </div>
   );
+}
+
+/** When the latest state of another computer was made, and what is wrong with its file. The name of a file can be forged. */
+function Standing({ device }: { device: SyncDevice }) {
+  const { t } = useI18n();
+  const now = Date.now();
+  const heard = device.heard === null ? NaN : Math.min(new Date(device.heard).getTime(), now);
+  const known = !Number.isNaN(heard);
+  // Right after an unlock nobody has looked into the folder yet. By the same answer as the time: the state polled since may be newer.
+  const silent = device.file !== null && now - (known ? heard : new Date(device.added).getTime()) > SILENT_MS;
+  const file = device.file === null || device.file === "TAKEN_IN" ? null : t(textOf(FILES, device.file, "REFUSED") as (typeof FILES)["MISSING"]);
+  return (
+    <>
+      <div className="small muted">{known ? t("sync.status.heard", { time: when(new Date(heard).toISOString()) }) : t("sync.status.notHeard")}</div>
+      {file !== null ? <p className="small sync-file">{file}</p> : null}
+      {silent ? (
+        <p className="warning small sync-file">
+          <AlertIcon /> <span>{t(known ? "sync.status.silent" : "sync.status.neverHeard")}</span>
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function broughtText({ added, updated, removed, copies, settings }: SyncBrought): string {
+  const parts = ([["sync.brought.added", added], ["sync.brought.updated", updated], ["sync.brought.removed", removed], ["sync.brought.copies", copies]] as const)
+    .flatMap(([key, number]) => (number > 0 ? [translate(key, { number })] : []));
+  return [...parts, ...(settings.length > 0 ? [translate("sync.brought.settings")] : [])].join(", ");
+}
+
+function broughtFrom({ at, from }: SyncBrought): string {
+  const time = when(at);
+  return from.length === 0 ? translate("sync.brought.fromUnknown", { time }) : translate("sync.brought.from", { time, devices: formatList(from.map((f) => deviceName(f.label, f.id))) });
 }
 
 function LeaveView({ held, unread, onBack, onBusyChange, onLeft }: {

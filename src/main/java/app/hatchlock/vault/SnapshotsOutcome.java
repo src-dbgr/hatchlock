@@ -26,6 +26,7 @@ import java.util.stream.Stream;
  * @param slots         unlock methods that were added or removed elsewhere, also those that earlier merges brought;
  *                      never taken over without the user (5.8)
  * @param newDevices    ids that joined the registry
+ * @param from         the devices whose files were merged, whatever they brought
  * @param removedHere   whether another device removed this computer from sync
  * @param newId         whether this computer took a new device id, because another device holds edits counted under its
  *                      old one that this vault does not have (3.3). It is to be registered. The {@code OWN…} verdicts
@@ -33,20 +34,21 @@ import java.util.stream.Stream;
  */
 record SnapshotsOutcome(List<File> files, boolean changed, boolean news, int added, int updated, int removed,
                         List<UUID> copies, List<String> settings, SyncModel.SlotOutcome slots, List<String> newDevices,
-                        boolean removedHere, boolean newId) {
+                        List<String> from, boolean removedHere, boolean newId) {
 
     SnapshotsOutcome {
         files = List.copyOf(files);
         copies = List.copyOf(copies);
         settings = List.copyOf(settings);
         newDevices = List.copyOf(newDevices);
+        from = List.copyOf(from);
     }
 
     /** This outcome and then {@code next}, a merge after it. */
     SnapshotsOutcome and(SnapshotsOutcome next) {
         return new SnapshotsOutcome(next.files, changed || next.changed, news || next.news, added + next.added,
                 updated + next.updated, removed + next.removed, joined(copies, next.copies), joined(settings, next.settings),
-                next.slots, joined(newDevices, next.newDevices),
+                next.slots, joined(newDevices, next.newDevices), joined(from, next.from),
                 next.removedHere, newId || next.newId);
     }
 
@@ -56,7 +58,7 @@ record SnapshotsOutcome(List<File> files, boolean changed, boolean news, int add
 
     SnapshotsOutcome with(File[] all, boolean isRemovedHere) {
         return new SnapshotsOutcome(List.of(all), changed, news, added, updated, removed, copies, settings, slots, newDevices,
-                isRemovedHere, newId);
+                from, isRemovedHere, newId);
     }
 
     /** One file. {@code reason}: what is wrong with it, for the log; null if the verdict says it all. */

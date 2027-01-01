@@ -5622,12 +5622,58 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         List<LocalMerge.Device> active = LocalMerge.activeDevices(state.json());
         List<String> ids = new ArrayList<>(setup.retire()); // this computer's, the present one last
         ids.add(deviceId);
+        String epoch = liveState().epoch();
+        Map<String, Long> seen = LocalMerge.seenIn(state.json(), epoch);
         // with a new id it is in the registry under an earlier one until the next cycle; one line stands for all of them
         String self = ids.reversed().stream().filter(id -> active.stream().anyMatch(d -> d.id().equals(id))).findFirst()
                 .orElse(null);
         return new SyncDetails(setup.folder(), setup.exchange(), LocalMerge.labelOf(state.json(), ids, setup.label()),
                 active.stream().filter(d -> d.id().equals(self) || !ids.contains(d.id()))
-                        .map(d -> new SyncDetails.Device(d.id(), d.label(), d.added(), d.id().equals(self))).toList(), null);
+                        .map(d -> new SyncDetails.Device(d.id(), d.label(), d.added(), d.id().equals(self),
+                                d.id().equals(self) ? null : heardOf(d.id(), setup, epoch, seen), null)).toList(), null, false, List.of());
+    }
+
+    /**
+     * When another device made the latest state that this vault holds of it; null if that is not on record. What this computer
+     * remembers counts only for exactly the snapshot that the vault names: the vault may have been restored from a backup.
+     */
+    private static Instant heardOf(String device, FolderSetup setup, String epoch, Map<String, Long> seen) {
+        FolderSetup.Heard heard = setup.heard().get(device);
+        return heard != null && heard.epoch().equals(epoch) && seen.getOrDefault(device, 0L) == heard.seq() ? heard.at() : null;
+    }
+
+    private Runnable beforeHear = () -> {
+    };
+
+    /** Test hook: runs before {@link #hear} writes, and may fail. */
+    synchronized void beforeHearForTest(Runnable hook) {
+        beforeHear = hook;
+    }
+
+    /** After a commit, so it never fails: remembers when the devices made what was merged just now. */
+    private void hear(java.util.Collection<Arrived> merged, SnapshotsOutcome.File[] files) {
+        try {
+            beforeHear.run();
+            LiveState live = liveState();
+            Instant now = Instant.now();
+            java.util.TreeMap<String, FolderSetup.Heard> heard = new java.util.TreeMap<>(identity.record().folder().heard());
+            heard.keySet().retainAll(live.devices());
+            merged.stream().filter(one -> files[one.index].verdict() != SnapshotsOutcome.Verdict.MERGED_IMPLAUSIBLE)
+                    .filter(one -> live.devices().contains(one.header().devHex()))
+                    .sorted(java.util.Comparator.comparingLong(one -> one.header().seq())).forEach(one -> {
+                        String at = LocalMerge.publishedAt(one.rows.state().json());
+                        if (at == null) {
+                            heard.remove(one.header().devHex());
+                            return;
+                        }
+                        Instant made = Instant.parse(at);
+                        heard.put(one.header().devHex(), new FolderSetup.Heard(live.epoch(), one.header().seq(),
+                                made.isAfter(now) ? now : made));
+                    });
+            identity.hear(heard);
+        } catch (RuntimeException e) {
+            // it is not on record then, which the vault's own record shows
+        }
     }
 
     /** The name of this computer's file in the sync folder. */
@@ -6971,10 +7017,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 }
             }
             copyWaitingMaster(held);
+            if (!sources.isEmpty()) {
+                hear(sources.keySet(), files);
+            }
             List<String> joined = result.notices().stream().filter(n -> n.startsWith("new-device "))
                     .map(n -> n.substring("new-device ".length())).toList();
             return new SnapshotsOutcome(List.of(files), done.changed(), merge.news(), done.added(), done.updated(),
                     done.removed(), done.copies(), done.settings(), slotOutcome(held, result.state()), joined,
+                    sources.keySet().stream().map(one -> one.header().devHex()).distinct().sorted().toList(),
                     false, newIdUnreported);
         } finally {
             plaintexts.forEach(SqliteVault::wipe);

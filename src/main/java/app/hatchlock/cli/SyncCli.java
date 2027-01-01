@@ -196,14 +196,34 @@ public final class SyncCli {
         if (details.folder() == null) {
             throw new IllegalStateException("This computer does not sync the vault.");
         }
+        Instant now = Instant.now();
         List<String> unseen = sync.newDevices().stream().map(SyncDetails.NewDevice::id).toList();
         for (SyncDetails.Device device : details.devices()) {
             terminal.info(device.id() + "  " + name(device.label())
                     + (device.added() == null ? "" : ", since " + time(device.added()))
                     + (device.self() ? " (this computer)" : unseen.contains(device.id()) ? " (new: not confirmed here)" : ""));
+            if (!device.self()) {
+                heard(device, now);
+            }
         }
         waiting(sync);
         return VaultCli.OK;
+    }
+
+    /** After this long without a new state of a computer, which makes one daily while it is in use. */
+    private static final java.time.Duration SILENT = java.time.Duration.ofDays(14);
+
+    /** How old the latest state is that this vault holds of another computer. */
+    private void heard(SyncDetails.Device device, Instant now) {
+        Instant since = device.heard() != null ? device.heard() : device.added();
+        boolean silent = since != null && since.isBefore(now.minus(SILENT));
+        String text = device.heard() == null ? "no state of it is on record here"
+                : "latest state from " + time(device.heard().isAfter(now) ? now : device.heard()) + " by its clock";
+        if (silent) {
+            terminal.warning("  " + text + ". If it is in use, its changes may not get here: hatch sync now" + hint.option());
+        } else {
+            terminal.info("  " + text);
+        }
     }
 
     /** Conflict copies, also those of a vault that does not sync: a manual merge makes them too. */

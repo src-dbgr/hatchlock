@@ -544,3 +544,142 @@ describe("removing another computer", () => {
     expect(within(main).queryByText("iMac")).toBeNull();
   });
 });
+
+describe("the other computers", () => {
+  const DAY = 86_400_000;
+  const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+  const IMAC = { id: "77aa01ab", label: "iMac", added: ago(100), heard: ago(1), file: "TAKEN_IN" };
+
+  it("are listed with the time of their latest state, and nothing more while all is well", async () => {
+    synced();
+    const { dialog } = await openSync();
+    expect(await within(dialog).findByText(/^latest state from .*, by its clock$/)).toBeTruthy();
+    expect(within(dialog).queryByText(/under its name|14 days|Taken in from other computers/)).toBeNull();
+  });
+
+  it("have what is wrong with their file, also with what a newer version says", async () => {
+    synced().server.syncDevices = [
+      { ...IMAC, file: "MISSING" },
+      { ...IMAC, id: "00000002", label: "NAS", file: "SOMETHING_NEW" },
+    ];
+    const { dialog } = await openSync();
+    expect(await within(dialog).findByText(/No file under its name/)).toBeTruthy();
+    expect(within(dialog).getByText(/could not be taken in/)).toBeTruthy();
+    expect({ violations: await axeViolations() }).toEqual({ violations: [] });
+  });
+
+  it("have a warning after 14 days of silence, with its own words if no state is on record", async () => {
+    synced().server.syncDevices = [
+      { ...IMAC, heard: ago(15) },
+      { ...IMAC, id: "00000002", label: "NAS", heard: null },
+      { ...IMAC, id: "00000003", label: "New", heard: null, added: ago(1) },
+    ];
+    const { dialog } = await openSync();
+    expect(await within(dialog).findAllByText(/more than 14 days/)).toHaveLength(1);
+    expect(within(dialog).getAllByText("no state of it on record here")).toHaveLength(2);
+    expect(within(dialog).getAllByText(/^If this computer is in use/)).toHaveLength(1);
+  });
+
+  it("have no such warning before a sync looked", async () => {
+    const mock = synced();
+    mock.server.sync = { ...SYNCED, state: "SYNCING", complete: null };
+    mock.server.syncDevices = [{ ...IMAC, heard: ago(15), file: null }];
+    const { dialog } = await openSync();
+    await within(dialog).findByText("iMac");
+    expect(within(dialog).queryByText(/14 days/)).toBeNull();
+    await another(mock, "2026-12-31T10:01:00Z");
+    expect(await within(dialog).findByText("Up to date")).toBeTruthy();
+    expect(within(dialog).queryByText(/14 days/), "the time shown is from before that sync").toBeNull();
+  });
+
+  it("never have a time that has not come yet", async () => {
+    synced().server.syncDevices = [{ ...IMAC, heard: "2999-01-01T00:00:00Z" }];
+    const { dialog } = await openSync();
+    await within(dialog).findByText(/^latest state from/);
+    expect(within(dialog).queryByText(/2999/)).toBeNull();
+  });
+
+  it("are named with what was taken in, without saying who changed it", async () => {
+    const mock = synced();
+    mock.server.syncOtherKey = true;
+    mock.server.syncBrought = [
+      { at: ago(0), from: [{ id: "77aa01ab", label: "iMac" }, { id: "00000009", label: null }], added: 2, updated: 0, removed: 1, copies: 1, settings: ["browserAccess"] },
+      { at: ago(0), from: [], added: 0, updated: 3, removed: 0, copies: 0, settings: [] },
+    ];
+    const { dialog } = await openSync();
+    expect(await within(dialog).findByText("Taken in from other computers")).toBeTruthy();
+    const items = within(dialog).getAllByRole("listitem").map((li) => li.textContent);
+    expect(items).toContainEqual(expect.stringMatching(/^2 new, 1 deleted, 1 changed on two computers, both versions kept, settings .*with the files of iMac and Computer without a name \(00000009\)$/));
+    expect(items).toContainEqual(expect.stringMatching(/^3 changed /));
+    expect(within(dialog).getByText(/seem to be made with another key/)).toBeTruthy();
+    expect({ violations: await axeViolations() }).toEqual({ violations: [] });
+  });
+
+  /** What a poll of the state does. */
+  async function another(mock: Mock, complete: string, state: "SYNCED" | "SYNCING" = "SYNCED") {
+    mock.server.sync = { ...SYNCED, complete, state };
+    const before = mock.callsTo("GET", "/api/state").length;
+    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+    await waitFor(() => expect(mock.callsTo("GET", "/api/state").length).toBeGreaterThan(before));
+  }
+
+  it("are asked for again once after the sync that the user asked for, not after others", async () => {
+    const mock = synced();
+    const { user, dialog } = await openSync();
+    await within(dialog).findByText("iMac");
+    await another(mock, "2026-12-31T10:00:30Z");
+    expect(mock.callsTo("GET", "/api/sync"), "a sync in the background").toHaveLength(1);
+    await user.click(within(dialog).getByRole("button", { name: "Sync now" }));
+    await another(mock, "2026-12-31T10:00:45Z", "SYNCING"); // the end of an earlier one; the one asked for follows
+    expect(mock.callsTo("GET", "/api/sync")).toHaveLength(1);
+    mock.server.syncDevices = [{ ...IMAC, file: "MISSING" }];
+    await another(mock, "2026-12-31T10:01:00Z");
+    expect(await within(dialog).findByText(/No file under its name/)).toBeTruthy();
+    await another(mock, "2026-12-31T10:01:30Z");
+    expect(mock.callsTo("GET", "/api/sync")).toHaveLength(2);
+  });
+
+  it("are shown although the next sync has begun before the answer came", async () => {
+    const mock = synced();
+    const { user, dialog } = await openSync();
+    await user.click(await within(dialog).findByRole("button", { name: "Sync now" }));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/sync/now")).toHaveLength(1));
+    const fresh = { folder: "/home/me/Dropbox", exchange: "family", label: "MacBook", devices: [{ ...IMAC, self: false, file: "MISSING" }], vaultCopiedBy: null, otherKey: false, brought: [] };
+    let answer: () => void = () => undefined;
+    mock.overrides.push((method, url) => (method === "GET" && url === "/api/sync" ? new Promise((resolve) => (answer = () => resolve(new Response(JSON.stringify(fresh), { status: 200, headers: { "Content-Type": "application/json" } })))) : null));
+    await another(mock, "2026-12-31T10:01:00Z");
+    await waitFor(() => expect(mock.callsTo("GET", "/api/sync")).toHaveLength(2));
+    await another(mock, "2026-12-31T10:01:00Z", "SYNCING");
+    await act(async () => answer());
+    expect(await within(dialog).findByText(/No file under its name/)).toBeTruthy();
+  });
+
+  it("stay as they were if that fails, and the view too", async () => {
+    const mock = synced();
+    const { user, dialog } = await openSync();
+    await user.click(await within(dialog).findByRole("button", { name: "Sync now" }));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/sync/now")).toHaveLength(1));
+    await user.click(within(dialog).getByRole("button", { name: /^Remove from the sync/ }));
+    const remove = await screen.findByRole("dialog", { name: "Remove a computer from the sync?" });
+    await user.type(within(remove).getByLabelText("Master passphrase on this computer"), "half");
+    mock.overrides.push((method, url) => (method === "GET" && url === "/api/sync" ? new Response("{}", { status: 500 }) : null));
+    await another(mock, "2026-12-31T10:01:00Z");
+    await waitFor(() => expect(mock.callsTo("GET", "/api/sync")).toHaveLength(2));
+    expect(within(remove).getByLabelText<HTMLInputElement>("Master passphrase on this computer").value).toBe("half");
+  });
+
+  it("are not asked for by a sync long after the request", async () => {
+    const mock = synced();
+    const { user, dialog } = await openSync();
+    await user.click(await within(dialog).findByRole("button", { name: "Sync now" }));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/sync/now")).toHaveLength(1));
+    const later = Date.now() + 61_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
+    try {
+      await another(mock, "2026-12-31T10:05:00Z");
+      expect(mock.callsTo("GET", "/api/sync")).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});

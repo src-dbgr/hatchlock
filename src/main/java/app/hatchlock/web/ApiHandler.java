@@ -443,14 +443,26 @@ final class ApiHandler implements HttpHandler {
     }
 
     /** GET /api/sync: how this computer syncs the open vault; {@code folder} null if it does not. */
-    record SyncDetailsDto(String folder, String exchange, String label, List<SyncDeviceDto> devices, String vaultCopiedBy) {
+    record SyncDetailsDto(String folder, String exchange, String label, List<SyncDeviceDto> devices, String vaultCopiedBy,
+                          boolean otherKey, List<BroughtDto> brought) {
         static SyncDetailsDto of(app.hatchlock.vault.SyncDetails d) {
             return new SyncDetailsDto(d.folder(), d.exchange(), d.label(), d.devices().stream()
-                    .map(e -> new SyncDeviceDto(e.id(), e.label(), e.added().toString(), e.self())).toList(), d.vaultCopiedBy());
+                    .map(e -> new SyncDeviceDto(e.id(), e.label(), e.added().toString(), e.self(),
+                            e.heard() == null ? null : e.heard().toString(), e.file() == null ? null : e.file().name())).toList(),
+                    d.vaultCopiedBy(), d.otherKey(), d.brought().stream().map(b -> new BroughtDto(b.at().toString(),
+                            b.from().stream().map(s -> new SyncSourceDto(s.id(), s.label())).toList(), b.added(), b.updated(),
+                            b.removed(), b.copies(), b.settings())).toList());
         }
     }
 
-    record SyncDeviceDto(String id, String label, String added, boolean self) {
+    record SyncDeviceDto(String id, String label, String added, boolean self, String heard, String file) {
+    }
+
+    /** What one sync took in from other computers. */
+    record BroughtDto(String at, List<SyncSourceDto> from, int added, int updated, int removed, int copies, List<String> settings) {
+    }
+
+    record SyncSourceDto(String id, String label) {
     }
 
     /** GET /api/sync/new-devices: a computer that the user has not seen yet; the label comes from that computer. */

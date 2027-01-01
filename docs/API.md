@@ -1173,14 +1173,26 @@ be a dead network share, so no request waits longer than about 10 seconds for it
 
 #### `GET /api/sync` – how this computer syncs the open vault
 → `200 { "folder": "/home/me/Dropbox", "exchange": "family", "label": "MacBook",
-"devices": [{ "id": "3f9c01ab", "label": "MacBook", "added": "<ISO-8601>", "self": true }], "vaultCopiedBy": null }`
+"devices": [{ "id": "3f9c01ab", "label": "MacBook", "added": "<ISO-8601>", "self": true, "heard": null, "file": null }], "vaultCopiedBy": null,
+"otherKey": false, "brought": [{ "at": "<ISO-8601>", "from": [{ "id": "a07e55d2", "label": "iMac" }], "added": 2, "updated": 1, "removed": 0, "copies": 0, "settings": [] }] }`
 - `folder` (the sync folder), `exchange` (the vault's folder in it) and `label` (this computer's name) are `null` and
   `devices` is empty if this computer does not sync the vault.
 - `devices`: the computers that sync the vault, without removed ones; `self` is this one. A label comes from the other computer.
+  - `heard`: when it made the latest state that this vault holds of it, by its clock, but never later than it was merged here; `null` if that is not on
+    record (never merged, a restored vault, a re-key) and for `self`. A computer in use makes one every day.
+  - `file`: what the last sync of this unlock found under its name in the folder; `null` if none got so far, and for `self`. `TAKEN_IN` (its latest state, and the vault
+    holds it), `WAITING` (not downloaded, being written, or not looked at yet), `MISSING` (not found), `OLDER`, `UNREADABLE` (damaged, no file of this app, or it
+    cannot be read), `NOT_ITS_OWN` (the state of another computer), `OTHER_KEY` (seems to be made with another key), `NEWER_VERSION`, `IMPLAUSIBLE` (taken
+    in, but its number cannot be right) or `REFUSED` (the vault cannot take it in). Anyone who can write the folder can put a file there: say "the file under its name".
+- `otherKey`: files under other names seem to be made with another key, by their headers, which anyone can write.
+- `brought`: the last 20 syncs since the unlock that took something in, the latest first, kept in memory only; one that was interrupted or ended with an unexpected error
+  may be missing. `from`: the computers whose files were merged, not
+  necessarily those that changed something; `label` is `null` if it is not known any more, and the list may be empty.
 - `vaultCopiedBy`: `ICLOUD`, `DROPBOX`, `ONEDRIVE`, `SYNCTHING`, `CLOUD_STORAGE` or `NETWORK` if the folder of the vault file
   **itself** seems to be copied to other computers, else `null`. A reason to warn, also without sync: only the sync folder may be.
 
-Each call costs memory that is not freed: ask when a dialog opens or after a change, never regularly.
+Each call costs memory that is not freed: ask when a dialog opens, after a change, or once after a sync that the user asked for, never regularly. It counts as
+activity, so a page that asked by itself would put the automatic lock off.
 · `500 VAULT_STORAGE` this computer's sync files cannot be read.
 
 #### `POST /api/sync` – sync the open vault through a folder

@@ -578,6 +578,10 @@ class SyncCycleTest {
             Report report = ok(macs.run());
             assertEquals(List.of(Verdict.CONTRADICTS), why(report));
             assertEquals(device(pc), report.refused().getFirst().device());
+            assertEquals(List.of(), report.merged().from());
+            assertEquals(SyncDetails.DeviceFile.REFUSED, macs.found().files().get(device(pc)));
+            ok(macs.run());
+            assertEquals(SyncDetails.DeviceFile.REFUSED, macs.found().files().get(device(pc)), "also while it waits");
             for (int i = 0; i < 3; i++) {
                 Files.move(i == 0 ? own(pc) : devices.exchange().resolve("n" + (i - 1) + ".hlsync"),
                         devices.exchange().resolve("n" + i + ".hlsync"));
