@@ -46,14 +46,16 @@ public final class SyncCli {
     /** What to do about a problem of a cycle or a set-up; the same advice as in the web app. */
     private static final Map<String, String> PROBLEMS = Map.ofEntries(
             Map.entry("NO_FOLDER", "The sync folder cannot be opened. Check that the drive is connected and your sync service is running."),
-            Map.entry("REMOVED", "This computer was removed from the sync on another computer. Run hatch sync leave --at-once here;"
-                    + " then you can set it up again."),
-            Map.entry("LEAVING", "Stopping the sync is not finished. Run hatch sync leave again, or hatch sync leave --at-once."),
+            Map.entry("REMOVED", "This computer was removed from the sync on another computer. Run hatch sync leave --at-once{vault}"
+                    + " here; then you can set it up again through the same folder: hatch sync enable <folder> <name>{vault}"),
+            Map.entry("LEAVING", "Stopping the sync is not finished. Run hatch sync leave{vault} again, or hatch sync leave"
+                    + " --at-once{vault}"),
             Map.entry("SPLIT", "Another computer syncs as if it were this one, probably from a copy of this computer's files."
-                    + " Run hatch sync leave --at-once here, then set it up again with hatch sync enable."),
+                    + " Run hatch sync leave --at-once{vault} here, then set it up again through the same folder: hatch sync enable"
+                    + " <folder> <name>{vault}"),
             Map.entry("OWN_FILE_UNREAD", "This computer's own file in the folder cannot be read yet. Wait until your sync"
                     + " service has finished, then try again."),
-            Map.entry("NO_MEMORY", "Hatchlock has too little memory for this sync. What was merged is saved; run hatch sync now again."),
+            Map.entry("NO_MEMORY", "Hatchlock has too little memory for this sync. What was merged is saved; run hatch sync now{vault} again."),
             Map.entry("VAULT_REFUSED", "The vault cannot be synced as it is: it breaks a limit or is damaged."),
             Map.entry("REGISTRY", "The vault has no room for another computer, or its sync settings are damaged."),
             Map.entry("TOO_LARGE", "The vault is too large to sync. Remove large attachments."),
@@ -74,12 +76,12 @@ public final class SyncCli {
             Map.entry("OLDER", "an older state than the one merged before"),
             Map.entry("OWN_OLDER", "an older state of this computer"),
             Map.entry("OWN_SPLIT", "made by another computer under this one's id"),
+            Map.entry("REUSED_NUMBER", "has the number of another state that was merged before"),
+            Map.entry("OWN_IMPLAUSIBLE", "under this computer's id, but not made by it"),
+            Map.entry("MERGED_IMPLAUSIBLE", "was merged, but its number cannot be right"),
             Map.entry("CONTRADICTS", "contradicts this vault"),
             Map.entry("NO_ROOM", "the vault has no room for what it holds"),
             Map.entry("NO_MEMORY", "too little memory for it this time"));
-
-    /** Files that hold nothing this vault lacks: they do not make a sync incomplete. */
-    private static final Set<String> HARMLESS = Set.of("OLDER", "OWN_OLDER", "NOT_A_SNAPSHOT", "NOT_REGULAR");
 
     private final Terminal terminal;
     private final boolean interactive;
@@ -161,7 +163,7 @@ public final class SyncCli {
     private int status(FolderSync sync) {
         SyncDetails details = details(sync);
         if (details.folder() == null) {
-            terminal.info("This computer does not sync the vault. Set it up with: hatch sync enable <folder>" + hint.option());
+            terminal.info("This computer does not sync the vault. Set it up with: hatch sync enable <folder> [<name>]" + hint.option());
             return VaultCli.OK;
         }
         terminal.info("Folder:        " + Printable.of(Path.of(details.folder()).resolve(details.exchange()).toString()));
@@ -250,18 +252,17 @@ public final class SyncCli {
     private int now(FolderSync sync) {
         if (sync.details().folder() == null) {
             throw new IllegalStateException("This computer does not sync the vault. Set it up with: hatch sync enable <folder>"
-                    + hint.option());
+                    + " [<name>]" + hint.option());
         }
         terminal.info("Syncing ... (Ctrl+C ends it if the folder does not answer)");
-        FolderSync.Outcome outcome = sync.now(this::waitsForOwnFile);
-        tell(outcome);
+        FolderSync.Outcome outcome = sync.now(this::waitsForFile);
+        tell(outcome, true);
         if (outcome.problem() != null) {
             terminal.error(problem(outcome.problem(), outcome.detail()));
             return VaultCli.FAILED;
         }
         waiting(sync);
-        if (outcome.more() || !outcome.notDownloaded().isEmpty()
-                || outcome.refused().stream().anyMatch(file -> !HARMLESS.contains(file.why()))) {
+        if (!outcome.isComplete()) {
             terminal.error("The changes of this computer are in the folder, but not everything there could be taken in.");
             return VaultCli.FAILED;
         }
@@ -269,12 +270,13 @@ public final class SyncCli {
         return VaultCli.OK;
     }
 
-    private void waitsForOwnFile() {
-        terminal.info("This computer's own file in the folder cannot be read: maybe your sync service is still working on it."
-                + " Waiting for up to two minutes before it is replaced ...");
+    private void waitsForFile() {
+        terminal.info("A file in the folder cannot be read yet: maybe your sync service is still working on it."
+                + " Waiting for it for up to two minutes ...");
     }
 
-    private void tell(FolderSync.Outcome outcome) {
+    /** @param again whether a later sync can take in what is missing now: not after a leave */
+    private void tell(FolderSync.Outcome outcome, boolean again) {
         int changed = outcome.added() + outcome.updated() + outcome.removed();
         if (changed > 0) {
             terminal.info("From other computers: " + outcome.added() + " new, " + outcome.updated() + " changed, "
@@ -290,18 +292,26 @@ public final class SyncCli {
                     + ". Check them in the app.");
         }
         if (!outcome.refused().isEmpty()) {
-            terminal.warning("Not taken in:");
+            terminal.warning("Files that need a look:");
             outcome.refused().stream().limit(SHOWN).forEach(file -> terminal.warning("  " + Printable.of(file.file()) + ": "
                     + REFUSED.getOrDefault(file.why(), "ignored (" + file.why() + ")")));
             rest(outcome.refused().size());
         }
         if (!outcome.notDownloaded().isEmpty()) {
-            terminal.warning("Your sync service has not downloaded these files yet. Sync again when it has:");
+            terminal.warning("Your sync service has not downloaded these files yet" + (again ? ". Sync again when it has:" : ", so"
+                    + " what they hold is missing here:"));
             outcome.notDownloaded().stream().limit(SHOWN).forEach(file -> terminal.warning("  " + Printable.of(file)));
             rest(outcome.notDownloaded().size());
         }
+        if (!outcome.unread().isEmpty()) {
+            terminal.warning("These files could not be read: they are still being written, or are no ordinary files"
+                    + (again ? ". Sync again later:" : ", so what they hold is missing here:"));
+            outcome.unread().stream().limit(SHOWN).forEach(file -> terminal.warning("  " + Printable.of(file)));
+            rest(outcome.unread().size());
+        }
         if (outcome.more()) {
-            terminal.warning("The folder holds more files than were looked at. Run hatch sync now" + hint.option() + " again.");
+            terminal.warning("The folder holds more files than were looked at"
+                    + (again ? ". Run hatch sync now" + hint.option() + " again." : "."));
         }
     }
 
@@ -313,8 +323,13 @@ public final class SyncCli {
 
     private int enable(Arguments args, FolderSync sync) {
         Path folder = Path.of(args.positional().get(1)).toAbsolutePath();
-        String exchange = args.positional().size() == 3 ? args.positional().get(2) : hint.name();
+        boolean named = args.positional().size() == 3;
+        SyncDetails present = sync.details();
+        String exchange = named ? args.positional().get(2) : present.folder() != null ? present.exchange() : hint.name();
         VaultDirectory.requireValidName(exchange);
+        terminal.info("Looking at the folder ... (Ctrl+C ends it if it does not answer)");
+        FolderSync.Look look = sync.look(folder, exchange);
+        requireRightFolder(look, named, folder, exchange);
         details(sync); // warns if the vault itself is copied
         terminal.info("The folder will hold complete encrypted copies of this vault, and your sync service may keep old ones."
                 + " They open with the master passphrase of their time, so whoever can read the folder can try to guess it."
@@ -325,7 +340,6 @@ public final class SyncCli {
             terminal.info("Nothing changed.");
             return VaultCli.OK;
         }
-        terminal.info("Looking at the folder ... (Ctrl+C ends it if it does not answer)");
         if (sync.enable(folder, exchange, label)) {
             terminal.info("This computer now syncs the vault through "
                     + Printable.of(folder.normalize().resolve(exchange).toString()) + ".");
@@ -336,6 +350,38 @@ public final class SyncCli {
         terminal.info("The app syncs by itself while the vault is open; on the command line: hatch sync now" + hint.option()
                 + ". On another computer: hatch sync join <folder>, with the path of \"" + exchange + "\" there.");
         return code;
+    }
+
+    /** Two folders for one vault would be two groups of computers that never hear of each other, each of them "up to date". */
+    private void requireRightFolder(FolderSync.Look look, boolean named, Path folder, String exchange) {
+        String chosen = Printable.of(folder.normalize().resolve(exchange).toString());
+        if (look.present() != null && !isSame(look.present(), folder.resolve(exchange))) {
+            throw new IllegalArgumentException("This vault already syncs through " + Printable.of(look.present().toString()) + "."
+                    + " To use " + chosen + " instead, first run hatch sync leave" + hint.option() + ", on every computer.");
+        }
+        if (look.isOwn()) {
+            throw new IllegalArgumentException(Printable.of(folder.normalize().toString()) + " is itself the folder of a synced vault."
+                    + " Give the folder above it and then its name: hatch sync enable <folder> <name>" + hint.option());
+        }
+        if (look.present() == null && !look.others().isEmpty() && !look.hasFiles()) {
+            String others = look.others().stream().limit(SHOWN).map(SyncCli::name).collect(java.util.stream.Collectors.joining(", "));
+            String warning = "Other computers sync this vault already: " + others + ". " + chosen + " holds nothing of them, so it is"
+                    + " not the folder they use, or it has not arrived here yet. Through another folder no change reaches them.";
+            if (!named) {
+                throw new IllegalArgumentException(warning + " Give the vault's folder by its name: hatch sync enable <folder> <name>"
+                        + hint.option());
+            }
+            terminal.warning(warning);
+        }
+    }
+
+    /** As the set-up compares them: the sync folder by its real path. */
+    private static boolean isSame(Path present, Path chosen) {
+        try {
+            return present.equals(chosen.getParent().toRealPath().resolve(chosen.getFileName()));
+        } catch (java.io.IOException e) {
+            return false;
+        }
     }
 
     private String label(Arguments args) {
@@ -357,7 +403,7 @@ public final class SyncCli {
         if (atOnce) {
             terminal.warning("With --at-once the other computers may miss the last changes made here, and keep showing this computer.");
         }
-        if (!args.flag("--yes") && !terminal.readLine("Stop syncing on this computer? [y/N]:").equalsIgnoreCase("y")) {
+        if (!args.flag("--yes") && !terminal.readLine("Stop syncing the vault \"" + hint.name() + "\" on this computer? [y/N]:").equalsIgnoreCase("y")) {
             terminal.info("Nothing changed.");
             return VaultCli.OK;
         }
@@ -365,8 +411,8 @@ public final class SyncCli {
             sync.leaveAtOnce();
         } else {
             terminal.info("Bringing the last changes into the folder ... (Ctrl+C ends it if the folder does not answer)");
-            FolderSync.Outcome outcome = sync.leave(this::waitsForOwnFile);
-            tell(outcome);
+            FolderSync.Outcome outcome = sync.leave(this::waitsForFile);
+            tell(outcome, false);
             if (outcome.problem() != null) {
                 terminal.error("This computer still syncs the vault. " + problem(outcome.problem(), outcome.detail())
                         + " To stop without telling the others: hatch sync leave --at-once" + hint.option());
@@ -404,9 +450,9 @@ public final class SyncCli {
             terminal.error("The vault \"" + hint.name() + "\" is open in another instance. Quit it first, or choose another name"
                     + " with --vault <name>.");
         } catch (VaultStorageException e) {
-            terminal.error("The vault could not be read or written: " + e.getMessage());
+            terminal.error("The vault could not be read or written: " + Printable.of(e.getMessage()));
         } catch (IllegalArgumentException | IllegalStateException | HeapCheck.Refused e) {
-            terminal.error(e.getMessage());
+            terminal.error(Printable.of(e.getMessage()));
         } catch (Terminal.EndOfInputException e) {
             terminal.error("Input ended unexpectedly. Nothing was added.");
         }
@@ -509,21 +555,22 @@ public final class SyncCli {
 
     // ---- texts
 
-    private static String problem(String name, String detail) {
+    private String problem(String name, String detail) {
         String told = PROBLEMS.get(name);
-        return told != null ? told : "An unexpected error stopped the sync" + (detail == null ? "." : ": " + Printable.of(detail));
+        return told != null ? told.replace("{vault}", hint.option()) : "An unexpected error stopped the sync" + (detail == null ? "." : ": " + Printable.of(detail));
     }
 
     private String setUpProblem(SyncSetupException e) {
         return switch (e.problem()) {
             case LABEL -> "Give this computer a name of 1 to 48 bytes (--label <name>).";
             case EXCHANGE_TAKEN -> "That folder already holds a synced vault, this one or another. To add it to this computer: hatch"
-                    + " sync join <folder>. To sync this vault beside it, choose another name: hatch sync enable <folder> <name>.";
+                    + " sync join <folder>. To sync this vault beside it, choose another name: hatch sync enable <folder> <name>"
+                    + hint.option();
             case REMOVED, LEAVING -> problem(e.problem().name(), null);
             case NO_SNAPSHOT -> "There is no synced vault in that folder. Give the vault's own folder inside the sync folder.";
-            case NAME_A_FILE, NOT_ALL_TRIED -> e.getMessage() + ". Wait until your sync service has finished, or name the file to open"
+            case NAME_A_FILE, NOT_ALL_TRIED -> Printable.of(e.getMessage()) + ". Wait until your sync service has finished, or name the file to open"
                     + " with --file <name>.hlsync.";
-            default -> e.getMessage() + ".";
+            default -> Printable.of(e.getMessage()) + ".";
         };
     }
 

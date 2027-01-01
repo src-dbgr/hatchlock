@@ -79,9 +79,9 @@ An option a command does not use is an error, not ignored.
 - **Folder sync** (`hatch sync`, see [Sync a vault between your computers](user-guide.md#sync-a-vault-between-your-computers)):
   on the command line a vault syncs only while `hatch sync enable`, `join`, `now` or `leave` runs; the app syncs by itself while
   the vault is open. These four need a terminal, so a script never syncs. `enable` takes the sync folder, `join` the vault's own
-  folder inside it. `now` ends with 0 only if this computer's changes are in the folder and everything there was taken in; else
+  folder inside it. `enable` never starts a second folder for a vault that syncs already. `now` ends with 0 only if this computer's changes are in the folder and everything there was taken in; else
   with 1 and the reason. `status`, `devices` and `conflicts` do not look into the folder. If this computer's own file there
-  cannot be read, a sync waits up to two minutes before it replaces it. New computers and changed unlock methods are confirmed in the app.
+  cannot be read, or another one's is being written, a sync waits up to two minutes. New computers and changed unlock methods are confirmed in the app.
 - **Order of `hatch list`:** `--sort name` (A–Z) or `-name` (Z–A) sorts as people do in the
   language of the system: umlauts with their letter ("Ärzte" with the A), case ignored, numbers by
   their value ("Bank 2" before "Bank 10"). `created`/`-created` sorts by when an entry was created,

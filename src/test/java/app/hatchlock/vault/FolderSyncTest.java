@@ -86,6 +86,64 @@ class FolderSyncTest {
     }
 
     @Test
+    void aSnapshotThatMayNotHaveArrivedGoesOutThoughTheOwnFileIsNotDownloaded() throws Exception {
+        try (SqliteVault mac = devices.first("mac", "a.example")) {
+            command(mac).now(told::incrementAndGet);
+            edit(mac, "a.example", "by mac");
+            mac.makeSnapshot(); // killed before it was copied
+            evictOwnFile(mac);
+            FolderSync.Outcome outcome = command(mac).now(told::incrementAndGet);
+            assertNull(outcome.problem());
+            assertTrue(outcome.published());
+            assertTrue(waited.compareTo(SyncCycle.OWN_UNREAD) >= 0, waited.toString());
+        }
+    }
+
+    @Test
+    void aFolderUnderAnotherComputersNameIsTold() throws Exception {
+        try (SqliteVault mac = devices.first("mac", "a.example"); SqliteVault pc = devices.join("pc", "mac")) {
+            command(pc).now(told::incrementAndGet);
+            assertTrue(command(mac).now(told::incrementAndGet).isComplete());
+            Path file = devices.exchange().resolve(device(pc) + ".hlsync");
+            Files.delete(file);
+            Files.createDirectory(file);
+            FolderSync.Outcome outcome = command(mac).now(told::incrementAndGet);
+            assertFalse(outcome.isComplete());
+            assertEquals(java.util.List.of(file.getFileName().toString()), outcome.unread());
+        }
+    }
+
+    @Test
+    void aFileThatIsStillBeingWrittenIsWaitedForAndThenTold() throws Exception {
+        try (SqliteVault mac = devices.first("mac", "a.example"); SqliteVault pc = devices.join("pc", "mac")) {
+            command(pc).now(told::incrementAndGet);
+            command(mac).now(told::incrementAndGet);
+            edit(pc, "a.example", "by pc");
+            command(pc).now(told::incrementAndGet);
+            Path file = devices.exchange().resolve(device(pc) + ".hlsync");
+            java.util.concurrent.atomic.AtomicBoolean writing = new java.util.concurrent.atomic.AtomicBoolean(true);
+            java.util.concurrent.atomic.AtomicInteger times = new java.util.concurrent.atomic.AtomicInteger();
+            Thread service = Thread.ofPlatform().daemon().start(() -> {
+                while (writing.get()) {
+                    try {
+                        Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(1_000_000_000_000L
+                                + times.incrementAndGet()));
+                    } catch (java.io.IOException e) {
+                        // Windows: read just now
+                    }
+                }
+            });
+            FolderSync.Outcome outcome = command(mac).now(told::incrementAndGet);
+            writing.set(false);
+            service.join();
+            // whether a cycle met the change is a matter of luck; it must never be silent
+            assertEquals(outcome.isComplete(), SyncedDevices.notes(mac, "a.example").equals("[by pc]"));
+            assertTrue(command(mac).now(told::incrementAndGet).isComplete());
+            assertEquals("[by pc]", SyncedDevices.notes(mac, "a.example"));
+        }
+    }
+
+    @Test
     void aVaultWithoutBackgroundSyncNeverSyncsByItself() throws Exception {
         devices.first("mac", "a.example").close();
         try (SwitchableVault app = SwitchableVault.withoutBackgroundSync(new VaultDirectory(dir.resolve("mac")), "vault",
