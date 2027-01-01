@@ -705,6 +705,36 @@ describe("an answer to a request of an earlier session", () => {
     expect(mock.callsTo("GET", "/api/entries")).toHaveLength(2);
   });
 
+  it("does not leave the trash empty: it is asked for again", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    const vault = mock.server.dir.current;
+    vault.moveToTrash(vault.list().find((e) => e.site === "github.com")!.id);
+    renderApp();
+    await waitForVault();
+    await startedUp(mock);
+    const late = await secondStart(mock, "GET", "/api/trash", () => user.click(screen.getByRole("button", { name: /Trash/ })));
+    await late.answers(answer(423, { error: "Locked", state: "LOCKED" }));
+    await screen.findByText("github.com");
+    expect(mock.callsTo("GET", "/api/trash")).toHaveLength(2);
+  });
+
+  it("does not leave the list of the vaults empty: it is asked for again", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await startedUp(mock);
+    await user.click(screen.getByRole("button", { name: /Switch vault/ }));
+    const entry = await screen.findByRole("menuitem", { name: /Manage vaults/ });
+    await waitFor(() => expect(mock.callsTo("GET", "/api/vaults")).toHaveLength(1)); // the menu's own
+    const late = await secondStart(mock, "GET", "/api/vaults", () => user.click(entry));
+    await late.answers(answer(423, { error: "Locked", state: "LOCKED" }));
+    const dialog = await screen.findByRole("dialog", { name: "Manage vaults" });
+    await waitFor(() => expect(mock.callsTo("GET", "/api/vaults").length).toBe(3));
+    await within(dialog).findByRole("button", { name: "Rename vault" });
+  });
+
   it("does not say that the passphrase typed now is wrong", async () => {
     const mock = installMock({ initial: "locked" });
     const user = userEvent.setup();

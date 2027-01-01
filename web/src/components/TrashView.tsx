@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, isReadOnlyRefusal } from "../api/client";
+import { api, ApiError, isReadOnlyRefusal } from "../api/client";
 import type { Entry } from "../api/types";
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
@@ -45,7 +45,8 @@ export function TrashView({ onBack, onRestored }: { onBack: () => void; onRestor
       (err: unknown) => {
         if (cancelled) return;
         loading.current = false;
-        handleError(err);
+        if (err instanceof ApiError && err.superseded) setLoadCount((n) => n + 1); // the app that runs now was not asked yet
+        else handleError(err);
       },
     );
     return () => {
