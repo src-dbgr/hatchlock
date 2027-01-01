@@ -718,6 +718,11 @@ export const api = {
     await sendSecret("POST", `/api/sync/slots/${decision}`, buildSecretFrame([...reEntryFields(reEntry), token]));
   },
 
+  /** Removes another computer from the sync for good; `anyway`: also if changes of it may be missing here. */
+  removeSyncDevice: async (reEntry: ReEntry, id: string, anyway: boolean): Promise<void> => {
+    await sendSecret("POST", "/api/sync/devices/remove", buildSecretFrame([...reEntryFields(reEntry), id, anyway ? "anyway" : ""]));
+  },
+
   /** The open rotation list of the last re-key; 409 NO_ROTATION without one. */
   rotation: async (): Promise<RotationList> => json<RotationList>(await request("GET", "/api/rotation")),
 

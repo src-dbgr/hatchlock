@@ -343,7 +343,19 @@ class SyncCliTest {
         sync("mac", "devices", "remove", pc, "--yes", "--at-once").says("Removed \"pc\"");
         assertFalse(sync("mac", "devices").ok().text().contains("\"pc\""));
         assertEquals(VaultCli.USAGE, sync("mac", "devices", "rm", "pc").code());
+        sync("mac", "devices", "remove", pc, "--yes").failed("No other computer");
         sync("mac", false, List.of(), "devices", "remove", pc).failed("needs a terminal");
+    }
+
+    @Test
+    void anAbsentFileMayStillBeOnItsWay() throws Exception {
+        twoComputers();
+        sync("mac", "now").ok();
+        String pc = deviceOf("pc");
+        Files.delete(cloud.resolve("family").resolve(pc + ".hlsync"));
+        sync("mac", "now").ok();
+        sync("mac", "devices", "remove", pc, "--yes").failed("Nothing was removed");
+        sync("mac", "devices").ok().says("\"pc\"");
     }
 
     // ---- join

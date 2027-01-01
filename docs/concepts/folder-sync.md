@@ -496,8 +496,7 @@ snapshot is `D.hlsync`; any other name is only a hint:
 | Anything else | `notes.txt`, a `.db` file, a file that does not start like a snapshot (one that does, with an invalid header, is "damaged", 6.3) | skipped, listed once under "Other files in the sync folder" by its name only (a name is never taken as a device) |
 
 A device deletes in the exchange folder only its own transient files, conflict copies of its
-own snapshot that it published (above), and the snapshots of removed devices (7.4, 8.3) once it
-has merged the removal. It never deletes a file it could not authenticate.
+own snapshot that it published (above). The snapshots of removed devices stay (7.4, decided 2027-01-01). It never deletes a file it could not authenticate.
 
 ### 3.8 SQLite and the sync folder: the rules
 
@@ -1229,8 +1228,8 @@ else use this device?" and offers the re-key (UR 13.6); after a re-key the devic
 former epoch and ignored (7.2).
 
 *Decided (2027-01-01):* the removed device's snapshot stays in the folder: it is ignored all the same, and may hold the only copy of
-edits that did not get merged. Whoever removes a device syncs first, so that what its file holds by then is taken in; if that
-fails, the user is told and decides. Device slots are not linked to a device id, so they are removed on their own (Security, or
+edits that did not get merged. Whoever removes a device syncs first, so that what its file holds by then is taken in; if its file
+is absent, unread or refused, its last changes may be missing, so the user is told and decides. Device slots are not linked to a device id, so they are removed on their own (Security, or
 `hatch slots remove`).
 
 ## 8. Setting up, joining, leaving
@@ -1305,8 +1304,8 @@ from the old state and catches up as soon as another device publishes.
 ### 8.3 Leaving
 
 *Stop syncing on this computer* publishes a last snapshot in which this device is a removed
-stub (4.2), and leaves that file in the folder: the other devices merge the mark from it and then
-delete the file, as for a removed device (7.4). Deleting it at once would delete the mark with it.
+stub (4.2), and leaves that file in the folder: the other devices merge the mark from it.
+It stays there, as for a removed device (7.4); deleting it at once would delete the mark with it.
 The device then forgets its sync configuration: it is written anew, with a new device id and without a folder, and the high-water file
 and the sync index are deleted. The live vault stays as it is. Its registry stays too, so it can be set up again through the
 same folder and merges what happened meanwhile; a re-key is possible at once. Changes of unlock methods that still wait for

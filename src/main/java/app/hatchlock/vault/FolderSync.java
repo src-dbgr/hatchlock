@@ -236,6 +236,11 @@ public final class FolderSync {
         return reports;
     }
 
+    /** Whether the last {@link #now} found this computer's file and the vault holds what is in it. */
+    public boolean hasTakenIn(String id) {
+        return cycle.takenIn().contains(id);
+    }
+
     /**
      * Marks another computer as removed ({@link SqliteVault#removeDevice}); {@link #now} before it takes that computer's last
      * changes in, and after it tells the others.

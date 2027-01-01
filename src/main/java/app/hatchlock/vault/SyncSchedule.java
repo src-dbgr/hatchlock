@@ -13,6 +13,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntSupplier;
@@ -39,6 +40,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
 
         /** {@link SqliteVault#syncToken}; refused if the vault is locked. */
         long token();
+
+        /** {@link SyncCycle#takenIn}. */
+        default Set<String> takenIn() {
+            return Set.of();
+        }
 
         /** {@link SyncCycle#leave}. */
         Report leave(long token);
@@ -154,6 +160,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     /** The same for the unlock methods of other devices that wait for the user. */
     private volatile long slotNews = MERGES.incrementAndGet();
     private Report last;
+    private Set<String> takenIn = Set.of();
     private final Deque<Refused> refused = new ArrayDeque<>();
 
     SyncSchedule(SqliteVault vault) {
@@ -218,6 +225,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             @Override
             public boolean unpublished() {
                 return vault.syncView().unpublished();
+            }
+
+            @Override
+            public Set<String> takenIn() {
+                return cycle.takenIn();
             }
 
             @Override
@@ -318,6 +330,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         detail = null;
         complete = null;
         last = null;
+        takenIn = Set.of();
         refused.clear();
     }
 
@@ -384,6 +397,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             }
         }
         return mode != SqliteVault.SyncMode.OFF;
+    }
+
+    /** Whether the last cycle of this unlock found this device's file and the vault holds what is in it ({@link SyncCycle#takenIn}). */
+    synchronized boolean hasTakenIn(String device) {
+        return mode == SqliteVault.SyncMode.ON && takenIn.contains(device);
     }
 
     /** Stays the same while {@link SqliteVault#heldSlotChanges} answers the same. */
@@ -756,6 +774,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             return;
         }
         last = report;
+        takenIn = report == null ? Set.of() : work.takenIn();
         problem = failed;
         detail = failed == null ? null : why;
         if (failed == Problem.READ_ONLY) {

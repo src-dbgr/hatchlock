@@ -76,6 +76,33 @@ class SyncRemoveDeviceTest {
     }
 
     @Test
+    void onlyAPresentFileThatIsInTheVaultCountsAsTakenIn() throws Exception {
+        String id = device(pc);
+        java.nio.file.Path file = devices.exchange().resolve(id + ".hlsync");
+        SyncCycle cycle = new SyncCycle(mac, InstantSource.system());
+        assertEquals(java.util.Set.of(), cycle.takenIn(), "nobody looked yet");
+        cycle.run();
+        assertEquals(java.util.Set.of(id), cycle.takenIn());
+        cycle.run(); // nothing new
+        assertEquals(java.util.Set.of(id), cycle.takenIn());
+
+        byte[] content = java.nio.file.Files.readAllBytes(file);
+        java.nio.file.Files.delete(file);
+        cycle.run();
+        assertEquals(java.util.Set.of(), cycle.takenIn(), "absent");
+        java.nio.file.Files.createDirectory(file);
+        cycle.run();
+        assertEquals(java.util.Set.of(), cycle.takenIn(), "something else");
+        java.nio.file.Files.delete(file);
+        content[content.length - 1] ^= 1;
+        java.nio.file.Files.write(file, content);
+        SyncCycle anew = new SyncCycle(mac, InstantSource.system());
+        anew.run();
+        anew.run(); // not reported a second time
+        assertEquals(java.util.Set.of(), anew.takenIn(), "damaged");
+    }
+
+    @Test
     void whatItBroughtBeforeStays() throws Exception {
         edit(pc, "a.example", "by pc");
         sync(pc);

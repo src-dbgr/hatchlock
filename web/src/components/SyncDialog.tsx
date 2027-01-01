@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isFatal, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { HeldSlot, NewDevice, SyncDetails, SyncInfo } from "../api/types";
+import type { HeldSlot, NewDevice, SyncDetails, SyncDevice, SyncInfo } from "../api/types";
 import { useApp } from "../context";
 import { formatDateTime, t as translate, useI18n, type MessageKey } from "../i18n";
 import { formatDate } from "../lib/format";
@@ -201,7 +201,7 @@ function sameName(a: string | null, b: string | null): boolean {
   return shown(a) !== "" && shown(a) === shown(b);
 }
 
-type View = "main" | "leave" | "decide";
+type View = "main" | "leave" | "decide" | "remove";
 
 /** Sets the folder sync up, says how it goes, ends it, and asks about unlock methods of other computers. */
 export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => void }) {
@@ -212,6 +212,8 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [chosen, setChosen] = useState<HeldSlot | null>(null);
+  const [removing, setRemoving] = useState<SyncDevice | null>(null);
+  const [changes, setChanges] = useState(0);
   const syncs = info.sync != null;
 
   // Only when the dialog opens and after a change: each answer costs the app memory that it never frees.
@@ -231,13 +233,14 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
     return () => {
       current = false;
     };
-  }, [syncs, handleError]);
+  }, [syncs, changes, handleError]);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   const back = useCallback(() => {
     setView("main");
     setChosen(null);
+    setRemoving(null);
     setDirty(false);
   }, []);
 
@@ -247,7 +250,7 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
     await refreshInfo(); // whether it syncs is another answer now, so the details are asked for
   };
 
-  const title = view === "leave" ? t("sync.leave.title") : view === "decide" ? t("sync.held.title") : t("sync.title");
+  const title = view === "leave" ? t("sync.leave.title") : view === "decide" ? t("sync.held.title") : view === "remove" ? t("sync.remove.title") : t("sync.title");
   return (
     <Dialog title={title} onClose={onClose} busy={busy} dirty={dirty} viewKey={`${view}${details === null ? "" : syncs ? "-on" : "-off"}`}>
       {view === "leave" ? (
@@ -260,6 +263,13 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
           notify(text, "success");
           await refreshInfo();
           back();
+        }} />
+      ) : view === "remove" && removing !== null ? (
+        <RemoveView device={removing} onBack={back} onBusyChange={setBusy} onDirtyChange={setDirty} onDone={async () => {
+          notify(t("sync.remove.done"), "success");
+          setChanges((n) => n + 1); // the list of computers is another one
+          back();
+          await refreshInfo();
         }} />
       ) : details === null ? (
         <p className="small muted" role="status">
@@ -276,6 +286,10 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
           onDecide={(change) => {
             setChosen(change);
             setView("decide");
+          }}
+          onRemove={(device) => {
+            setRemoving(device);
+            setView("remove");
           }}
         />
       )}
@@ -385,12 +399,13 @@ function SetUpForm({ details, onBusyChange, onDirtyChange, onDone }: {
   );
 }
 
-function Status({ sync, details, held: { list: held, devices: newDevices, failed, reload }, onLeave, onDecide }: {
+function Status({ sync, details, held: { list: held, devices: newDevices, failed, reload }, onLeave, onDecide, onRemove }: {
   sync: SyncInfo;
   details: SyncDetails;
   held: HeldSlots;
   onLeave: () => void;
   onDecide: (change: HeldSlot) => void;
+  onRemove: (device: SyncDevice) => void;
 }) {
   const { info, notify, handleError, refreshInfo } = useApp();
   const { t } = useI18n();
@@ -549,8 +564,22 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
                   <div className="small muted">
                     {device.self ? `${t("sync.status.self")} · ` : ""}
                     {t("sync.status.added", { date: formatDate(device.added) })}
+                    {" · "}<span className="mono">{printable(device.id, 8)}</span>
                   </div>
                 </div>
+                {device.self || stopped ? null : (
+                  <button
+                    type="button"
+                    className="button button-sm"
+                    onClick={() => onRemove(device)}
+                    disabled={info.readOnly !== null}
+                    title={writeTitle(info)}
+                    {...ro.a11y}
+                    aria-label={t("sync.remove.openLabel", { name: deviceName(device.label, device.id), id: printable(device.id, 8) })}
+                  >
+                    {t("sync.remove.open")}
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -629,6 +658,116 @@ function LeaveView({ held, unread, onBack, onBusyChange, onLeft }: {
         </button>
       </div>
     </>
+  );
+}
+
+/** Removes another computer for good, with the master passphrase; "anyway" only after the app said what may be missing. */
+function RemoveView({ device, onBack, onBusyChange, onDirtyChange, onDone }: {
+  device: SyncDevice;
+  onBack: () => void;
+  onBusyChange: (busy: boolean) => void;
+  onDirtyChange: (dirty: boolean) => void;
+  onDone: () => Promise<void>;
+}) {
+  const { handleError, refreshInfo } = useApp();
+  const { t } = useI18n();
+  const passphrase = useRef<HTMLInputElement>(null);
+  const keyFile = useReEntryKeyFile();
+  const [busy, setBusyState] = useState(false);
+  const [incomplete, setIncomplete] = useState(false);
+  const [error, setError] = useState<{ field: "passphrase" | "keyFile" | null; message: string } | null>(null);
+  const setBusy = (value: boolean) => {
+    setBusyState(value);
+    onBusyChange(value);
+  };
+  const fail = (field: "passphrase" | "keyFile" | null, message: string) => {
+    setError({ field, message });
+    const input = field === "keyFile" ? keyFile.inputRef : passphrase;
+    window.setTimeout(() => input.current?.focus(), 0);
+  };
+  const clear = () => {
+    if (passphrase.current) passphrase.current.value = "";
+    onDirtyChange(false);
+  };
+  const remove = async (anyway: boolean) => {
+    if (busy) return;
+    const typed = passphrase.current?.value ?? "";
+    if (typed === "") return fail("passphrase", t("security.error.enterCurrentMaster"));
+    setBusy(true);
+    setError(null);
+    let bytes: Uint8Array | null = null;
+    try {
+      const read = await keyFile.read();
+      if (!read.ok) {
+        setBusy(false);
+        return fail("keyFile", read.message);
+      }
+      bytes = read.bytes;
+      await api.removeSyncDevice({ master: typed, keyFile: bytes }, device.id, anyway);
+      clear();
+      setBusy(false);
+      await onDone();
+    } catch (err) {
+      setBusy(false);
+      const failure = unlockFailure(err);
+      clear();
+      if (failure === "wrongMaster") fail("passphrase", t("security.error.wrongMaster"));
+      else if (failure !== null) {
+        keyFile.force();
+        fail("keyFile", UNLOCK_FAILURE_MESSAGES[failure]);
+      } else if (err instanceof ApiError && err.kind === "invalid") {
+        setIncomplete(hasReason(err, "SYNC_DEVICE_REFUSED") && err.data.problem === "NOT_SYNCED");
+        fail(null, err.message);
+        void refreshInfo();
+      } else handleError(err);
+    } finally {
+      bytes?.fill(0);
+    }
+  };
+  return (
+    <form
+      noValidate
+      className="form sync-view"
+      aria-busy={busy}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void remove(false);
+      }}
+    >
+      <p className="small dialog-lead"><bdi>{t("sync.remove.text", { name: deviceName(device.label, device.id) })}</bdi></p>
+      <p className="warning small">
+        <AlertIcon /> <span>{t("sync.remove.lost")}</span>
+      </p>
+      <PassphraseInput
+        label={t("sync.held.currentMaster")}
+        inputRef={passphrase}
+        disabled={busy}
+        autoFocus
+        invalid={error?.field === "passphrase"}
+        onInput={() => {
+          onDirtyChange((passphrase.current?.value ?? "") !== "");
+          if (error?.field === "passphrase") setError(null);
+        }}
+      />
+      {keyFile.needed ? (
+        <KeyFilePicker inputRef={keyFile.inputRef} disabled={busy} invalid={error?.field === "keyFile"} onChange={() => setError(null)} />
+      ) : null}
+      <FormError message={error?.message ?? null} />
+      <div className="dialog-actions">
+        <button type="button" className="button" onClick={onBack} disabled={busy}>
+          {t("common.back")}
+        </button>
+        {incomplete ? (
+          <button type="button" className="button button-danger" onClick={() => void remove(true)} disabled={busy}>
+            {t("sync.remove.anyway")}
+          </button>
+        ) : null}
+        <button type="submit" className="button button-primary" disabled={busy}>
+          {busy ? <span className="spinner" aria-hidden="true" /> : null}
+          {t("sync.remove.confirm")}
+        </button>
+      </div>
+    </form>
   );
 }
 

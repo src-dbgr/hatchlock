@@ -83,6 +83,17 @@ export const sync: Translation<typeof en> = {
     "Die letzten Änderungen konnten nicht in den Ordner gebracht werden, darum synchronisiert dieser Computer weiterhin. Versuchen Sie es später nochmals, oder beenden Sie sofort: Dann fehlen den anderen Computern vielleicht die letzten Änderungen von hier, und sie zeigen diesen Computer weiterhin an.",
   "sync.leave.anyway": "Sofort beenden",
 
+  "sync.remove.open": "Entfernen…",
+  "sync.remove.openLabel": "Aus der Synchronisation entfernen: {name}, {id}",
+  "sync.remove.title": "Computer aus der Synchronisation entfernen?",
+  "sync.remove.text":
+    "{name} synchronisiert dann endgültig nicht mehr und lässt sich nur als neuer Computer wieder einrichten. Der Tresor bleibt auf jenem Computer, und Änderungen, die noch nicht hier angekommen sind, gibt es nur dort: Ist jener Computer weg, sind sie verloren.",
+  "sync.remove.lost":
+    "Könnte jemand anderes jenen Computer benutzen? Dann lässt sich weiterhin versuchen, die Kopien des Tresors darauf zu öffnen. Entfernen Sie dann auch dessen Touch ID oder Face ID unter «Sicherheit», beenden Sie die Synchronisation auf allen Computern, und wählen Sie dann dort «Ist etwas bekannt geworden?».",
+  "sync.remove.confirm": "Entfernen",
+  "sync.remove.anyway": "Trotzdem entfernen",
+  "sync.remove.done": "Der Computer wurde aus der Synchronisation entfernt.",
+
   "sync.new.one": "Ein weiterer Computer synchronisiert diesen Tresor: {name}.",
   "sync.new.oneRemoved": "Ein weiterer Computer hat diesen Tresor synchronisiert und wurde danach aus der Synchronisation entfernt: {name}.",
   "sync.new.several": "{number} weitere Computer synchronisieren diesen Tresor oder haben es getan.",

@@ -437,18 +437,19 @@ public final class SyncCli {
      * in first; if that fails, only {@code --at-once} goes on.
      */
     private int remove(Arguments args, FolderSync sync, ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
-        boolean complete = now(sync) == VaultCli.OK; // also tells which computers there are
+        now(sync); // also tells which computers there are
         SyncDetails.Device device = find(sync, args.positional().get(2));
         String shown = name(device.label()) + " (" + device.id() + ")";
-        if (!complete && !args.flag("--at-once")) {
-            terminal.error("Nothing was removed, since changes of that computer may be missing here. To remove it all the same: hatch"
+        if (!sync.hasTakenIn(device.id()) && !args.flag("--at-once")) {
+            terminal.error("Nothing was removed, since the file of that computer is not in the folder or could not be taken in: its last"
+                    + " changes may be missing here. To remove it all the same: hatch"
                     + " sync devices remove " + device.id() + " --at-once" + hint.option());
             return VaultCli.FAILED;
         }
         terminal.warning("The computer " + shown + " then stops syncing, for good under this id. Its vault stays on it, and changes"
-                + " made there that are not in the folder yet stay there.");
-        terminal.warning("It can still open every copy of the vault that it has. Could someone else use it? Then also re-key the"
-                + " vault: stop syncing on all computers, then hatch rekey" + hint.option() + ".");
+                + " made there that are not in the folder yet are only there: if it is gone, they are lost.");
+        terminal.warning("It can still open every copy of the vault that it has. Could someone else use it? Then also remove its"
+                + " Touch ID or Face ID (hatch slots" + hint.option() + ") and re-key the vault: stop syncing on all computers, then hatch rekey" + hint.option() + ".");
         if (!args.flag("--yes") && !terminal.readLine("Remove " + shown + " from the sync? [y/N]:").equalsIgnoreCase("y")) {
             terminal.info("Nothing changed.");
             return VaultCli.OK;

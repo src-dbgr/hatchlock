@@ -80,6 +80,18 @@ export const sync = {
     "The last changes could not be brought into the folder, so this computer still syncs. Try again later, or stop at once: the other computers may then miss the last changes made here and keep showing this computer.",
   "sync.leave.anyway": "Stop at once",
 
+  // Remove another computer
+  "sync.remove.open": "Remove…",
+  "sync.remove.openLabel": "Remove from the sync: {name}, {id}",
+  "sync.remove.title": "Remove a computer from the sync?",
+  "sync.remove.text":
+    "{name} then stops syncing for good; it can only be set up again as a new computer. Its vault stays on it, and changes made there that have not arrived here yet are only there: if that computer is gone, they are lost.",
+  "sync.remove.lost":
+    "Could someone else use that computer? They can still try to open the copies of the vault on it. Then also remove its Touch ID or Face ID under Security, stop syncing on all computers and choose “Something leaked?” under Security.",
+  "sync.remove.confirm": "Remove",
+  "sync.remove.anyway": "Remove anyway",
+  "sync.remove.done": "The computer was removed from the sync.",
+
   // Computers that the user has not seen yet
   "sync.new.one": "Another computer syncs this vault: {name}.",
   "sync.new.oneRemoved": "Another computer synced this vault and was then removed from the sync: {name}.",
