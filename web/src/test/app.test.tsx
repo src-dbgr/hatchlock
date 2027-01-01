@@ -369,6 +369,61 @@ describe("a program that took the app's address", () => {
     expect(screen.getByText(/Something else now answers at this tab's address/)).toBeTruthy();
     expect(mock.callsTo("POST", "/api/lock")).toEqual([]);
   });
+
+  /** The answer was under way when the app stopped. */
+  it.each([
+    ["the state of another vault", 200],
+    ["the answer that the vault is locked", 423],
+  ])("is still told when %s arrives late", async (_, status) => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await startedUp(mock);
+    const before = mock.callsTo("GET", "/api/state").length;
+    let answer: (response: Response) => void = () => undefined;
+    mock.overrides.push((method, url) => (method === "GET" && url === "/api/state" ? new Promise((resolve) => (answer = resolve)) : null));
+    if (status === 200) {
+      await user.click(screen.getByRole("button", { name: /Switch vault/ }));
+      await user.click(await screen.findByRole("menuitemradio", { name: /work/ }));
+      await user.click(await screen.findByRole("button", { name: "Switch" }));
+    } else {
+      act(() => void window.dispatchEvent(new Event("focus")));
+    }
+    await waitFor(() => expect(mock.callsTo("GET", "/api/state").length).toBe(before + 1));
+    const late = answer;
+    mock.proof.answer = squatter;
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await screen.findByText(/Something else now answers at this tab's address/);
+    const body = status === 200 ? { ...mock.server.dir.info(), sync: null } : { error: "Locked", state: "LOCKED" };
+    await act(async () => {
+      late(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.getByText(/Something else now answers at this tab's address/)).toBeTruthy();
+  });
+
+  it("is still told when the recovery was just cancelled", async () => {
+    const mock = installMock({ initial: "locked" });
+    const user = userEvent.setup();
+    renderApp();
+    await user.click(await screen.findByRole("button", { name: /Forgot/ }));
+    await user.type(await screen.findByLabelText("Recovery code"), mock.server.dir.current.currentRecoveryCode()!);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Choose a new master passphrase" });
+    let late: (response: Response) => void = () => undefined;
+    mock.overrides.push((method, url) => (method === "POST" && url === "/api/lock" ? new Promise((resolve) => (late = resolve)) : null));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/lock")).toHaveLength(1));
+    mock.proof.answer = squatter;
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await screen.findByText(/Something else now answers at this tab's address/);
+    await act(async () => {
+      late(new Response(null, { status: 204 }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.getByText(/Something else now answers at this tab's address/)).toBeTruthy();
+  });
 });
 
 describe("a lock the server does not confirm at once", () => {
