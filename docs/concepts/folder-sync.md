@@ -1247,8 +1247,9 @@ points:
   now, but the preview and the outcome name them.
 * A mark `rotationDone` of a former version is dropped, since it would keep the entry off the rotation list (sync-1 13.4).
 * If the other computer has closed its rotation list already, there is none that the carried entries could be on. The outcome says so.
-* An entry that does not fit (sync-1 13.4: a key or a record id that stands for something else there) is named, and the catch-up waits until the
-  user has deleted it for good.
+* An entry that does not fit (a key that stands for something else there, no room for its key, or no room for what sync adds to it) is
+  named, and the catch-up waits until the user has deleted it for good.
+* A secret or attachment id that stands for something else there costs a copy, never this computer's value (sync-1 13.4).
 * A computer that is marked as removed in the new epoch may catch up, which saves its edits. It stays removed (7.4).
 * If this computer re-keyed the vault too (7.3), the catch-up is refused.
 

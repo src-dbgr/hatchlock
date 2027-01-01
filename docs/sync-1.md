@@ -620,12 +620,20 @@ everything but the former's entries:
   key must not keep the entry off the rotation list. `H(x)` above, for the base of a carried entry and the id of a copy, is that of `x`
   without it; what `x` is compared with is not.
 
+  The input check of 5.2 for ids with two contents does not apply here: an entry that no rule excludes may be lost by it. Instead:
+  * if the authority holds another secret value or attachment header under an id that `x` names, `x` is not equal to or dominated by
+    anything (`H` covers only the ids): a copy;
+  * if neither an entry nor a tombstone has the id of `x`, but the authority holds a secret or an attachment that `x` names, `x` is not
+    carried but copied, so that its ids are its own;
+  * a copy is made from the former's values, and of the authority's attachment ids only those with an equal header are shared.
+
+  If the id of a copy is an entry or a tombstone of the authority already, no copy is made (6.5), and `x` is **listed** as not added.
+
   No former version ever wins: a former vector is self-asserted (FS 7.2, R2). Copies are made by 6.5
   against the ids of the authority's entries and tombstones.
 * **Tombstones:** the authority's. A former tombstone whose id is an entry of the authority is **listed**
   for review, never applied.
-* **Secrets and attachments:** as 7.5 over the result. A carried entry keeps the ids of its own. If the authority holds one of them
-  (under another entry, which no honest writer brings about), there is no catch-up; the refusal names the entry.
+* **Secrets and attachments:** as 7.5 over the result: the authority's entries with the authority's values, the others with the former's.
 * **Slots and `removedSlots`:** the authority's. Former slot ids that are not the authority's are
   **listed** as discarded.
 * **Keyring:** the authority's, then (in the order of the former's keyring, if not present) the former's

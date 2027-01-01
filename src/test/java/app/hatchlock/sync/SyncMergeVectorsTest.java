@@ -113,7 +113,8 @@ class SyncMergeVectorsTest {
             CatchUp.Outlook outlook = CatchUp.outlook(in.get("localDevice").asText(), SyncVectorsJson.readSnapshot(in.get("former")),
                     SyncVectorsJson.readSnapshot(in.get("authority")));
             assertEquals(r.carried(), outlook.carried());
-            assertEquals(r.copies().stream().map(SyncModel.Copy::of).sorted().toList(), outlook.copied());
+            assertEquals(java.util.stream.Stream.concat(r.copies().stream().map(SyncModel.Copy::of), r.notAdded().stream()).sorted().toList(),
+                    outlook.copied());
             assertEquals(r.listedTombstones(), outlook.listedTombstones());
             checked++;
         }
@@ -1018,6 +1019,62 @@ class SyncMergeVectorsTest {
         assertTrue(r.formerKeyNeeded() == false);
         assertEquals(Sequences.PeerVerdict.MERGE, Sequences.classifyPeer(0, null, 1, hex("a", 32)));
         checkMarks(a, authority);
+        sharedIds(a);
+    }
+
+    /** Ids of secrets and attachments that stand for something else in the new epoch, and a copy whose id is taken. */
+    private void sharedIds(ArrayNode a) {
+        String same = uuid("same-json");
+        String carriedId = uuid("carried");
+        String file = uuid("file");
+        String files = uuid("files");
+        String deleted = uuid("copy-deleted-there");
+        String s2 = uuid("secret-2");
+        String s3 = uuid("secret-3");
+        Snap former = with(B, 0, login("Mail").rev(3).sync(vv(A, 2), List.of(X), 3));
+        Snap authority = with(A, 1, login("Mail").rev(3).sync(vv(A, 2), List.of(X), 3));
+        Ent equal = new Ent("Same", s2).sync(vv(A, 1), List.of(X), 1);
+        former.entry(same, equal).secret(s2, "of this device");
+        authority.entry(same, equal).secret(s2, "another one");
+        former.entry(carriedId, new Ent("New here", s3)).secret(s3, "of this device too");
+        authority.entry(uuid("holds-it"), new Ent("Holds it", s3)).secret(s3, "of this device too");
+        String list = "[{\"id\":" + q(file) + "}]";
+        former.entry(files, new Ent("Files (B)", null).set("attachments", list).rev(2).sync(vv(B, 1), List.of(X), 2));
+        former.attachments.put(file, header("a.pdf", 40_000, "1"));
+        authority.entry(files, new Ent("Files", null).set("attachments", list).sync(vv(A, 1), List.of(X), 1));
+        authority.attachments.put(file, header("a.pdf", 40_000, "2"));
+        Ent mine = new Ent("Mine", null).rev(2).sync(vv(B, 1), List.of(X), 2);
+        former.entry(deleted, mine);
+        authority.entry(deleted, new Ent("Theirs", null).rev(2).sync(vv(A, 1), List.of(X), 2));
+        authority.tombstones.put(copyId(deleted, mine.obj()), tombstone("2026-12-17T08:00:00Z", 2, "{}"));
+        String e2 = SyncHashes.epoch(bytes("sync/token-salt-2", 32));
+        authority.epoch = e2;
+        authority.state.chain = List.of(EPOCH, e2);
+        authority.state.pubEpoch = e2;
+        CatchUp.Result r = CatchUp.catchUp(K_SYNC, B, NOW, former.build(true), VAULT, authority.build(false));
+        ObjectNode v = a.addObject();
+        v.put("name", "E11 a catch-up: an id that stands for another secret or attachment there costs a copy with this device's value; "
+                + "a carried entry with an id of the new epoch becomes a copy; a copy that was deleted there is listed");
+        ObjectNode in = v.putObject("input");
+        in.put("kSync", HEX.formatHex(K_SYNC));
+        in.put("localDevice", B);
+        in.put("now", NOW);
+        in.set("former", SyncVectorsJson.snapshot(former.build(true)));
+        in.set("formerVault", SyncVectorsJson.vault(VAULT));
+        in.set("authority", SyncVectorsJson.snapshot(authority.build(false)));
+        v.set("result", SyncVectorsJson.catchUpResult(r));
+        assertEquals(java.util.Set.of(same, carriedId, files), r.copies().stream().map(SyncModel.Copy::of).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(List.of(), r.carried());
+        assertEquals(List.of(deleted), r.notAdded());
+        for (SyncModel.Copy copy : r.copies()) {
+            Obj entry = r.entries().get(copy.id());
+            EntryRefs.secrets(entry).forEach(id -> assertTrue(new String(r.secrets().get(id).value(), UTF_8).startsWith("of this device")));
+            EntryRefs.attachments(entry).forEach(id -> assertEquals(Json.text(former.attachments.get(file)),
+                    Json.text(r.attachments().get(id).header())));
+            assertEquals(copy.of().equals(files) ? 1 : 0, EntryRefs.attachments(entry).size());
+        }
+        assertEquals("another one", new String(r.secrets().get(s2).value(), UTF_8));
+        assertEquals(Json.text(authority.attachments.get(file)), Json.text(r.attachments().get(file).header()));
     }
 
     /** What was checked off under the former key, or by whoever had it, is open again. */

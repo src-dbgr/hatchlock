@@ -1012,12 +1012,21 @@ def without_check_mark(entry):
 def catch_up(inp):
     k, local, now = bytes.fromhex(inp["kSync"]), inp["localDevice"], inp["now"]
     former, auth, fv = read_snapshot(inp["former"]), read_snapshot(inp["authority"]), inp["formerVault"]
-    secrets = dict(former["secrets"])
-    secrets.update(auth["secrets"])
-    headers = dict(former["attachments"])
-    headers.update(auth["attachments"])
+    secrets, headers = dict(former["secrets"]), dict(former["attachments"])
     entries = dict(auth["entries"])
-    copies, carried = [], []
+    copies, carried, not_added = [], [], []
+
+    def another(x):
+        return any(s in auth["secrets"] and auth["secrets"][s] != former["secrets"][s] for s in secret_refs(x)) or any(
+            a in auth["attachments"] and canonical(auth["attachments"][a]) != canonical(former["attachments"][a])
+            for a in attachment_refs(x))
+
+    def copy(i, x, shared):
+        before = len(copies)
+        maker.make(i, x, "rekey", shared, now)
+        if len(copies) == before:
+            not_added.append(i)
+
     maker = Copies(k, set(auth["entries"]) | set(auth["tombstones"]), secrets, headers, entries, copies)
     for i in sorted(former["entries"]):
         mine = former["entries"][i]
@@ -1026,18 +1035,23 @@ def catch_up(inp):
         if i in auth["entries"]:
             theirs = auth["entries"][i]
             tm, th = effective(theirs, auth["device"]), H(theirs)
-            if th != mh and not dominates(tm, th, mm, mh):
-                maker.make(i, mine, "rekey", set(attachment_refs(theirs)), now)
+            if th != mh and not dominates(tm, th, mm, mh) or another(mine):
+                copy(i, mine, {a for a in attachment_refs(theirs) if a in former["attachments"]
+                               and canonical(former["attachments"][a]) == canonical(auth["attachments"][a])})
         elif i in auth["tombstones"]:
             t = auth["tombstones"][i]
             tm = tomb_meta(t)
             dom = dominates(tm, H(t), mm, mh) if tm is not None else fallback(t, mine)
-            if not dom:
-                maker.make(i, mine, "rekey", None, now)
+            if not dom or another(mine):
+                copy(i, mine, None)
+        elif any(s in auth["secrets"] for s in secret_refs(mine)) or any(a in auth["attachments"] for a in attachment_refs(mine)):
+            copy(i, mine, None)
         else:
             entries[i] = with_meta(mine, meta({}, [H(mine)], rev_of(mine), rekey=now))
             carried.append(i)
     listed = [i for i in sorted(former["tombstones"]) if i in auth["entries"]]
+    secrets.update(auth["secrets"])  # the added entries name none of these ids
+    headers.update(auth["attachments"])
     out = records_json(entries, auth["tombstones"], secrets, headers, copies, None)
     keys = [dict(x) for x in auth["keyring"]]
     have = {kparams(x) for x in keys}
@@ -1055,7 +1069,7 @@ def catch_up(inp):
     s.pub = {"dev": local, "epoch": auth["epoch"], "seq": 0, "at": None, "seen": {}}
     state = [(key, s.json() if key == "sync" else v) for key, v in auth["state"].pairs if key not in LOCAL_KEYS]
     state += [(key, v) for key, v in former["state"].pairs if key in LOCAL_KEYS]
-    out.update({"carried": carried, "listedTombstones": listed, "discardedSlots": discarded, "keyring": keys,
+    out.update({"carried": carried, "listedTombstones": listed, "notAdded": not_added, "discardedSlots": discarded, "keyring": keys,
                 "formerKeyNeeded": former_key_needed, "slots": new_slots, "removedSlots": sorted(s.removed),
                 "state": text(Obj(state))})
     return out

@@ -7153,6 +7153,7 @@
       } ],
       "carried" : [ "165c209e-0214-4abc-9453-967934ecadfb" ],
       "listedTombstones" : [ "5a812a70-ef2d-45be-87f3-46edc9c10e69" ],
+      "notAdded" : [ ],
       "discardedSlots" : [ "5727990ca2c8d8e5f6fa547b29d4738b", "f0014a45623d2ad11509a63e6f77f517" ],
       "keyring" : [ ],
       "formerKeyNeeded" : false,
@@ -7264,12 +7265,177 @@
       } ],
       "carried" : [ "165c209e-0214-4abc-9453-967934ecadfb", "7b3a5148-96aa-4a8b-a3a8-746cf65759f6" ],
       "listedTombstones" : [ ],
+      "notAdded" : [ ],
       "discardedSlots" : [ "b8bf1e7136932934c173831eb64d3af4", "f0014a45623d2ad11509a63e6f77f517" ],
       "keyring" : [ ],
       "formerKeyNeeded" : false,
       "slots" : [ "17718516819f4d14e2b9c50ac66954f0", "7f13c3e852e4a8b6c6c96f185f33dd7b" ],
       "removedSlots" : [ ],
       "state" : "{\"rotation\":{\"since\":\"2026-12-17T08:00:00Z\",\"entries\":[]},\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\",\"a2dbd41771f6d0c6\"],\"since\":\"2026-12-17T08:00:00Z\"},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"17718516819f4d14e2b9c50ac66954f0\",\"7f13c3e852e4a8b6c6c96f185f33dd7b\"],\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":null,\"pub\":{\"dev\":\"a07e55d2\",\"epoch\":\"a2dbd41771f6d0c6\",\"seq\":0,\"seen\":{}}}}"
+    }
+  }, {
+    "name" : "E11 a catch-up: an id that stands for another secret or attachment there costs a copy with this device's value; a carried entry with an id of the new epoch becomes a copy; a copy that was deleted there is listed",
+    "input" : {
+      "kSync" : "2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958",
+      "localDevice" : "a07e55d2",
+      "now" : "2026-12-20T12:00:00Z",
+      "former" : {
+        "device" : "a07e55d2",
+        "epoch" : "648644fbaf9bf90f",
+        "seq" : 0,
+        "generation" : 10,
+        "entries" : {
+          "165c209e-0214-4abc-9453-967934ecadfb" : "{\"kind\":\"login\",\"title\":\"New here\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"daa65ac5-334b-4f53-a03e-00f6fe1519d2\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{},\"crit\":[]}",
+          "391cb3bc-ecd1-4120-953d-0694f00898b6" : "{\"kind\":\"login\",\"title\":\"Files (B)\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[{\"id\":\"a8d92c5e-6a6a-4b2e-8c67-37c6cd449ccf\"}],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":2,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"a07e55d2\":1},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":2}},\"crit\":[]}",
+          "b9f1cf64-8b64-4f11-acf9-65bde48184bb" : "{\"kind\":\"login\",\"title\":\"Mail\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"a5d35dc1-243e-4d24-bd80-614505b645dd\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":3,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":2},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":3}},\"crit\":[]}",
+          "bc867e15-75c3-4e4f-906f-e4cfc62a41e5" : "{\"kind\":\"login\",\"title\":\"Same\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"b0497ad3-69dc-490a-85f8-cf31fedaf416\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":1},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":1}},\"crit\":[]}",
+          "d90dfda6-01c1-4bcb-893d-2b26f4ae2a89" : "{\"kind\":\"login\",\"title\":\"Mine\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":2,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"a07e55d2\":1},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":2}},\"crit\":[]}"
+        },
+        "tombstones" : { },
+        "secrets" : {
+          "a5d35dc1-243e-4d24-bd80-614505b645dd" : "68756e74657232",
+          "b0497ad3-69dc-490a-85f8-cf31fedaf416" : "6f66207468697320646576696365",
+          "daa65ac5-334b-4f53-a03e-00f6fe1519d2" : "6f6620746869732064657669636520746f6f"
+        },
+        "attachments" : {
+          "a8d92c5e-6a6a-4b2e-8c67-37c6cd449ccf" : "{\"name\":\"a.pdf\",\"size\":40000,\"chunks\":3,\"digest\":\"e686321bdc473d51292dba710e63c4d5aa70b71a3e5fa28f3652ee6b6260f97dd0dfb51ae79d561ae7e124784a75d779c8a3a1b9b0f97c4c85effd068a27e136\",\"created\":\"2026-12-01T10:00:00Z\",\"ext\":{}}"
+        },
+        "slots" : [ {
+          "id" : "f0014a45623d2ad11509a63e6f77f517",
+          "kind" : 1,
+          "params" : "01e6bf4526d211a8a5a5d0e342e334c47123cbd759e6e0b35cd4ba2ac1d5890a5400100000020400",
+          "created" : "2026-12-01T09:00:00Z"
+        }, {
+          "id" : "b8bf1e7136932934c173831eb64d3af4",
+          "kind" : 3,
+          "params" : "01813116acd673e3cfd3b2d0f0eab0691217245ac62a44051448af3ba4eac27e1700100000020400000001",
+          "created" : "2026-12-01T09:00:00Z"
+        } ],
+        "keyring" : [ ],
+        "state" : "{\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\"]},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"b8bf1e7136932934c173831eb64d3af4\",\"f0014a45623d2ad11509a63e6f77f517\"],\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":null,\"pub\":{\"dev\":\"a07e55d2\",\"epoch\":\"648644fbaf9bf90f\",\"seq\":0,\"seen\":{}}}}"
+      },
+      "formerVault" : {
+        "tokenSalt" : "c8effb3faaf854bc3a29d095490a5f6cb2eb14ebcd7470251520f69edaef71af",
+        "m" : 1048576,
+        "t" : 2,
+        "p" : 4
+      },
+      "authority" : {
+        "device" : "3f9c01ab",
+        "epoch" : "a2dbd41771f6d0c6",
+        "seq" : 1,
+        "ident" : "4027df960d3af38152b1f0985c86bc838419df48a0aba73f6ea3c753c6d5badc",
+        "generation" : 10,
+        "entries" : {
+          "391cb3bc-ecd1-4120-953d-0694f00898b6" : "{\"kind\":\"login\",\"title\":\"Files\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[{\"id\":\"a8d92c5e-6a6a-4b2e-8c67-37c6cd449ccf\"}],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":1},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":1}},\"crit\":[]}",
+          "b9f1cf64-8b64-4f11-acf9-65bde48184bb" : "{\"kind\":\"login\",\"title\":\"Mail\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"a5d35dc1-243e-4d24-bd80-614505b645dd\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":3,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":2},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":3}},\"crit\":[]}",
+          "ba64de55-a7c0-4cdc-9a29-a301594ab914" : "{\"kind\":\"login\",\"title\":\"Holds it\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"daa65ac5-334b-4f53-a03e-00f6fe1519d2\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{},\"crit\":[]}",
+          "bc867e15-75c3-4e4f-906f-e4cfc62a41e5" : "{\"kind\":\"login\",\"title\":\"Same\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"b0497ad3-69dc-490a-85f8-cf31fedaf416\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":1},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":1}},\"crit\":[]}",
+          "d90dfda6-01c1-4bcb-893d-2b26f4ae2a89" : "{\"kind\":\"login\",\"title\":\"Theirs\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":2,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":1},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":2}},\"crit\":[]}"
+        },
+        "tombstones" : {
+          "f450592b-57ec-4e2b-8d74-423596e0dd06" : "{\"deleted\":\"2026-12-17T08:00:00Z\",\"rev\":2,\"ext\":{}}"
+        },
+        "secrets" : {
+          "a5d35dc1-243e-4d24-bd80-614505b645dd" : "68756e74657232",
+          "b0497ad3-69dc-490a-85f8-cf31fedaf416" : "616e6f74686572206f6e65",
+          "daa65ac5-334b-4f53-a03e-00f6fe1519d2" : "6f6620746869732064657669636520746f6f"
+        },
+        "attachments" : {
+          "a8d92c5e-6a6a-4b2e-8c67-37c6cd449ccf" : "{\"name\":\"a.pdf\",\"size\":40000,\"chunks\":3,\"digest\":\"387be21f1ea968ffbfa13dd248d6eb1ebd504de7226fb325aac8a6c78ec9da7ed50449b106e87c6d92825bcb4ef482888e20b91684d1e222f0bddeb6ea1953d7\",\"created\":\"2026-12-01T10:00:00Z\",\"ext\":{}}"
+        },
+        "slots" : [ {
+          "id" : "f0014a45623d2ad11509a63e6f77f517",
+          "kind" : 1,
+          "params" : "01e6bf4526d211a8a5a5d0e342e334c47123cbd759e6e0b35cd4ba2ac1d5890a5400100000020400",
+          "created" : "2026-12-01T09:00:00Z"
+        }, {
+          "id" : "b8bf1e7136932934c173831eb64d3af4",
+          "kind" : 3,
+          "params" : "01813116acd673e3cfd3b2d0f0eab0691217245ac62a44051448af3ba4eac27e1700100000020400000001",
+          "created" : "2026-12-01T09:00:00Z"
+        } ],
+        "keyring" : [ ],
+        "state" : "{\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\",\"a2dbd41771f6d0c6\"]},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"b8bf1e7136932934c173831eb64d3af4\",\"f0014a45623d2ad11509a63e6f77f517\"],\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":null,\"pub\":{\"dev\":\"3f9c01ab\",\"epoch\":\"a2dbd41771f6d0c6\",\"seq\":1,\"seen\":{}}}}"
+      }
+    },
+    "result" : {
+      "entries" : {
+        "161c623e-e5d6-4eed-ae9c-e1ef326f73c8" : "{\"kind\":\"login\",\"title\":\"Files (B)\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[{\"id\":\"04276bc6-ad7b-463d-90cf-44c398be41b0\"}],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":2,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{},\"base\":[\"ee9ab5c1baececc9\"],\"rev\":2,\"copy\":{\"of\":\"391cb3bc-ecd1-4120-953d-0694f00898b6\",\"why\":\"rekey\"},\"rekey\":\"2026-12-20T12:00:00Z\"}},\"crit\":[]}",
+        "209f2fe1-a614-43f7-a23b-e10dbf9ef6f3" : "{\"kind\":\"login\",\"title\":\"New here\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"3de82492-12ae-464f-9fb4-1a3b64be68a1\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{},\"base\":[\"00742d7c27d831bf\"],\"rev\":1,\"copy\":{\"of\":\"165c209e-0214-4abc-9453-967934ecadfb\",\"why\":\"rekey\"},\"rekey\":\"2026-12-20T12:00:00Z\"}},\"crit\":[]}",
+        "391cb3bc-ecd1-4120-953d-0694f00898b6" : "{\"kind\":\"login\",\"title\":\"Files\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[{\"id\":\"a8d92c5e-6a6a-4b2e-8c67-37c6cd449ccf\"}],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":1},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":1}},\"crit\":[]}",
+        "a0a5c7de-4cd7-460e-92be-37b0d63e2e24" : "{\"kind\":\"login\",\"title\":\"Same\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"35cafcb1-9eca-453d-b417-7b2f9a1c1866\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{},\"base\":[\"8bf0812e0e38e33e\"],\"rev\":1,\"copy\":{\"of\":\"bc867e15-75c3-4e4f-906f-e4cfc62a41e5\",\"why\":\"rekey\"},\"rekey\":\"2026-12-20T12:00:00Z\"}},\"crit\":[]}",
+        "b9f1cf64-8b64-4f11-acf9-65bde48184bb" : "{\"kind\":\"login\",\"title\":\"Mail\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"a5d35dc1-243e-4d24-bd80-614505b645dd\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":3,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":2},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":3}},\"crit\":[]}",
+        "ba64de55-a7c0-4cdc-9a29-a301594ab914" : "{\"kind\":\"login\",\"title\":\"Holds it\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"daa65ac5-334b-4f53-a03e-00f6fe1519d2\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{},\"crit\":[]}",
+        "bc867e15-75c3-4e4f-906f-e4cfc62a41e5" : "{\"kind\":\"login\",\"title\":\"Same\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":\"b0497ad3-69dc-490a-85f8-cf31fedaf416\",\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":1,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":1},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":1}},\"crit\":[]}",
+        "d90dfda6-01c1-4bcb-893d-2b26f4ae2a89" : "{\"kind\":\"login\",\"title\":\"Theirs\",\"username\":\"octo\",\"urls\":[],\"token\":null,\"secret\":null,\"history\":[],\"notes\":\"\",\"fields\":[],\"attachments\":[],\"tags\":[],\"favorite\":false,\"expires\":null,\"reprompt\":false,\"trashed\":null,\"rev\":2,\"created\":\"2026-12-01T10:00:00Z\",\"updated\":\"2026-12-01T10:00:00Z\",\"ext\":{\"sync\":{\"vv\":{\"3f9c01ab\":1},\"base\":[\"aaaaaaaaaaaaaaaa\"],\"rev\":2}},\"crit\":[]}"
+      },
+      "tombstones" : {
+        "f450592b-57ec-4e2b-8d74-423596e0dd06" : "{\"deleted\":\"2026-12-17T08:00:00Z\",\"rev\":2,\"ext\":{}}"
+      },
+      "secrets" : {
+        "35cafcb1-9eca-453d-b417-7b2f9a1c1866" : {
+          "entry" : "a0a5c7de-4cd7-460e-92be-37b0d63e2e24",
+          "aad" : "a0a5c7de-4cd7-460e-92be-37b0d63e2e24/secret/35cafcb1-9eca-453d-b417-7b2f9a1c1866",
+          "value" : "6f66207468697320646576696365"
+        },
+        "3de82492-12ae-464f-9fb4-1a3b64be68a1" : {
+          "entry" : "209f2fe1-a614-43f7-a23b-e10dbf9ef6f3",
+          "aad" : "209f2fe1-a614-43f7-a23b-e10dbf9ef6f3/secret/3de82492-12ae-464f-9fb4-1a3b64be68a1",
+          "value" : "6f6620746869732064657669636520746f6f"
+        },
+        "a5d35dc1-243e-4d24-bd80-614505b645dd" : {
+          "entry" : "b9f1cf64-8b64-4f11-acf9-65bde48184bb",
+          "aad" : "b9f1cf64-8b64-4f11-acf9-65bde48184bb/secret/a5d35dc1-243e-4d24-bd80-614505b645dd",
+          "value" : "68756e74657232"
+        },
+        "b0497ad3-69dc-490a-85f8-cf31fedaf416" : {
+          "entry" : "bc867e15-75c3-4e4f-906f-e4cfc62a41e5",
+          "aad" : "bc867e15-75c3-4e4f-906f-e4cfc62a41e5/secret/b0497ad3-69dc-490a-85f8-cf31fedaf416",
+          "value" : "616e6f74686572206f6e65"
+        },
+        "daa65ac5-334b-4f53-a03e-00f6fe1519d2" : {
+          "entry" : "ba64de55-a7c0-4cdc-9a29-a301594ab914",
+          "aad" : "ba64de55-a7c0-4cdc-9a29-a301594ab914/secret/daa65ac5-334b-4f53-a03e-00f6fe1519d2",
+          "value" : "6f6620746869732064657669636520746f6f"
+        }
+      },
+      "attachments" : {
+        "04276bc6-ad7b-463d-90cf-44c398be41b0" : {
+          "entry" : "161c623e-e5d6-4eed-ae9c-e1ef326f73c8",
+          "aad" : "attachment/161c623e-e5d6-4eed-ae9c-e1ef326f73c8/04276bc6-ad7b-463d-90cf-44c398be41b0",
+          "header" : "{\"name\":\"a.pdf\",\"size\":40000,\"chunks\":3,\"digest\":\"e686321bdc473d51292dba710e63c4d5aa70b71a3e5fa28f3652ee6b6260f97dd0dfb51ae79d561ae7e124784a75d779c8a3a1b9b0f97c4c85effd068a27e136\",\"created\":\"2026-12-01T10:00:00Z\",\"ext\":{}}",
+          "chunkAads" : [ "chunk/04276bc6-ad7b-463d-90cf-44c398be41b0/0/3", "chunk/04276bc6-ad7b-463d-90cf-44c398be41b0/1/3", "chunk/04276bc6-ad7b-463d-90cf-44c398be41b0/2/3" ]
+        },
+        "a8d92c5e-6a6a-4b2e-8c67-37c6cd449ccf" : {
+          "entry" : "391cb3bc-ecd1-4120-953d-0694f00898b6",
+          "aad" : "attachment/391cb3bc-ecd1-4120-953d-0694f00898b6/a8d92c5e-6a6a-4b2e-8c67-37c6cd449ccf",
+          "header" : "{\"name\":\"a.pdf\",\"size\":40000,\"chunks\":3,\"digest\":\"387be21f1ea968ffbfa13dd248d6eb1ebd504de7226fb325aac8a6c78ec9da7ed50449b106e87c6d92825bcb4ef482888e20b91684d1e222f0bddeb6ea1953d7\",\"created\":\"2026-12-01T10:00:00Z\",\"ext\":{}}",
+          "chunkAads" : [ "chunk/a8d92c5e-6a6a-4b2e-8c67-37c6cd449ccf/0/3", "chunk/a8d92c5e-6a6a-4b2e-8c67-37c6cd449ccf/1/3", "chunk/a8d92c5e-6a6a-4b2e-8c67-37c6cd449ccf/2/3" ]
+        }
+      },
+      "copies" : [ {
+        "id" : "161c623e-e5d6-4eed-ae9c-e1ef326f73c8",
+        "of" : "391cb3bc-ecd1-4120-953d-0694f00898b6",
+        "why" : "rekey"
+      }, {
+        "id" : "209f2fe1-a614-43f7-a23b-e10dbf9ef6f3",
+        "of" : "165c209e-0214-4abc-9453-967934ecadfb",
+        "why" : "rekey"
+      }, {
+        "id" : "a0a5c7de-4cd7-460e-92be-37b0d63e2e24",
+        "of" : "bc867e15-75c3-4e4f-906f-e4cfc62a41e5",
+        "why" : "rekey"
+      } ],
+      "carried" : [ ],
+      "listedTombstones" : [ ],
+      "notAdded" : [ "d90dfda6-01c1-4bcb-893d-2b26f4ae2a89" ],
+      "discardedSlots" : [ ],
+      "keyring" : [ ],
+      "formerKeyNeeded" : false,
+      "slots" : [ "b8bf1e7136932934c173831eb64d3af4", "f0014a45623d2ad11509a63e6f77f517" ],
+      "removedSlots" : [ ],
+      "state" : "{\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\",\"a2dbd41771f6d0c6\"]},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"b8bf1e7136932934c173831eb64d3af4\",\"f0014a45623d2ad11509a63e6f77f517\"],\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":null,\"pub\":{\"dev\":\"a07e55d2\",\"epoch\":\"a2dbd41771f6d0c6\",\"seq\":0,\"seen\":{}}}}"
     }
   } ],
   "epochs" : [ {

@@ -271,6 +271,7 @@ final class SyncVectorsJson {
         records(n, r.entries(), r.tombstones(), r.secrets(), r.attachments(), r.copies());
         strings(n.putArray("carried"), r.carried());
         strings(n.putArray("listedTombstones"), r.listedTombstones());
+        strings(n.putArray("notAdded"), r.notAdded());
         strings(n.putArray("discardedSlots"), r.discardedSlots());
         n.set("keyring", keyring(r.keyring()));
         n.put("formerKeyNeeded", r.formerKeyNeeded());

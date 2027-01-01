@@ -6837,6 +6837,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      *
      * @param found what {@link SyncCatchUp} found with this start; its keys are this vault's afterwards
      * @param shown what the user confirmed
+     * After a refusal the vault is as it was; this computer may have a new id.
+     *
      * @throws CatchUpRefusedException if it is not that one, or as for {@link #previewCatchUp}; nothing has changed
      * @throws RefusedException        {@link Code#MERGE_REFUSED} if the two do not fit together, {@link Code#VAULT_STATE} if the vault
      *                                 was or is about to be locked; nothing has changed
@@ -6914,6 +6916,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new CatchUpOutcome(result.carried().stream().map(UUID::fromString).toList(),
                 result.copies().stream().map(copy -> UUID.fromString(copy.id())).toList(),
                 result.listedTombstones().stream().map(UUID::fromString).toList(),
+                result.notAdded().stream().map(UUID::fromString).toList(),
                 formerSlots.stream().filter(slot -> dropped.contains(slot.id())).toList(), state.rotation().isPresent(),
                 hints.earlier());
     }
@@ -6962,10 +6965,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             giveWayToLock();
             UUID id = UUID.fromString(text);
             byte[] json = result.entries().get(text).canonical();
+            if (json.length > RecordCipher.MAX_PLAINTEXT_LENGTH) { // writers leave room for what is added here, others may not
+                throw doesNotFit("too-large", ((JsonValue.Str) result.entries().get(text).get("title")).value());
+            }
             StoredEntry entry = LoginView.view(id, EntryV2Codec.decode(id, json));
             if (entry.allSecrets().stream().anyMatch(verified.rows.secrets()::containsKey) || entry.v2().attachments().stream()
                     .anyMatch(attachment -> verified.rows.attachmentHeaders().containsKey(attachment.toString()))) {
-                throw doesNotFit("shared-record", entry); // no honest writer uses an id twice
+                // whoever had the former key can compute the ids of a copy; an edit of the entry changes them
+                throw doesNotFit("shared-record", entry.v2().title());
             }
             added.put(text, entry);
             write.insertedEntries.put(text, RecordCipher.seal(rk, aad(id), json, random));
@@ -6978,13 +6985,19 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         });
         Manifest next = verified.rows.manifest().withRecords(write.insertedEntries, write.insertedSecrets);
         long there = verified.rows.attachmentHeaders().values().stream().mapToLong(AttachmentHeader::size).sum();
+        byte[] kSync = java.util.HexFormat.of().parseHex(verified.syncId());
+        Map<String, String> originals = new HashMap<>();
+        for (app.hatchlock.sync.SyncModel.Copy copy : result.copies()) {
+            for (UUID original : entries.get(UUID.fromString(copy.of())).v2().attachments()) {
+                giveWayToLock();
+                originals.put(LocalMerge.derivedId(kSync, "copy-attachment", copy.id(), original.toString()), original.toString());
+            }
+        }
         Map<String, String> sources = new java.util.TreeMap<>();
         long taken = 0;
-        byte[] kSync = java.util.HexFormat.of().parseHex(verified.syncId());
         for (Map.Entry<String, app.hatchlock.sync.SyncModel.AttachmentOut> a : result.attachments().entrySet()) {
             if (added.containsKey(a.getValue().entry())) {
-                String source = attachmentHeaders.containsKey(a.getKey()) ? a.getKey()
-                        : originalAttachment(a.getKey(), result.copies(), kSync, former, List.of());
+                String source = originals.getOrDefault(a.getKey(), a.getKey());
                 sources.put(a.getKey(), source);
                 taken += attachmentHeaders.get(source).size();
             }
@@ -6996,7 +7009,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         for (Map.Entry<String, String> a : sources.entrySet()) {
             giveWayToLock();
             String id = a.getKey();
-            AttachmentHeader header = attachmentHeaders.get(a.getValue()); // this vault's own, which its content was checked against
+            AttachmentHeader header = attachmentHeaders.get(a.getValue());
             byte[] content = new byte[(int) header.size()];
             try {
                 readAttachment(repository, recordKey, a.getValue(), header, content);
@@ -7046,13 +7059,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                         if (held.contains(id)) {
                             try (Secret theirs = Keyring.key(keys, id)) {
                                 if (!MessageDigest.isEqual(theirs.bytes(), key.bytes())) {
-                                    throw doesNotFit("keyring-conflict", entry); // it would show a wrong password
+                                    throw doesNotFit("keyring-conflict", entry.v2().title()); // it would show a wrong password
                                 }
                             }
                             continue;
                         }
                         if (held.size() >= Keyring.MAX_KEYS) {
-                            throw doesNotFit("keyring-full", entry);
+                            throw doesNotFit("keyring-full", entry.v2().title());
                         }
                         keys = Keyring.append(keys, id, key);
                         plaintexts.add(keys);
@@ -7068,10 +7081,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /** An entry of this vault that cannot be added to the later epoch. Whoever had the former key could bring one, so it is named. */
-    private static RefusedException doesNotFit(String problem, StoredEntry entry) {
-        return new RefusedException(Code.MERGE_REFUSED, "The entry \"" + entry.v2().title() + "\" cannot be added to the vault of the"
+    private static RefusedException doesNotFit(String problem, String title) {
+        return new RefusedException(Code.MERGE_REFUSED, "The entry \"" + title + "\" cannot be added to the vault of the"
                 + " other computer (" + problem + "). Nothing was changed. Delete it for good here, also from the trash; if you need it, export it first.",
-                Map.of("problem", problem, "title", entry.v2().title()));
+                Map.of("problem", problem, "title", title));
     }
 
     /** Byte for byte, in this order. */

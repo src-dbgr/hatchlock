@@ -451,18 +451,84 @@ class SyncTakeOverTest extends HeldSlots {
 
     /** Whoever had the former key gave the pc an entry with the id of a secret that the mac has. */
     @Test
-    void anEntryWithARecordOfAnother() throws Throwable {
+    void anEntryWithARecordOfAnotherBecomesACopy() throws Exception {
         UUID there = mac.addStored(draft("stored.example", ""), "typed by hand".toCharArray()).id();
         UUID secretId = mac.secretIdsForTest(there).getFirst();
-        EntryV2 v2 = mac.entryV2ForTest(there);
-        UUID forged = pc.insertRawEntryForTest(EntryV2Codec.encode(v2), Map.of(secretId, "x".getBytes(UTF_8)));
+        pc.insertRawEntryForTest(EntryV2Codec.encode(mac.entryV2ForTest(there)), Map.of(secretId, "x".getBytes(UTF_8)));
+        rekeyTheMac();
+        CatchUpOutcome outcome = take();
+        assertEquals(List.of(), outcome.added());
+        assertEquals("x", password(pc, outcome.copies().getFirst()));
+        assertEquals("typed by hand", password(pc, there));
+    }
+
+    /** The mac was given other values under the ids of the pc's secrets: the pc's passwords are neither replaced nor lost. */
+    @Test
+    void anotherValueUnderTheSameId() throws Exception {
+        UUID id = pc.addStored(draft("stored.example", ""), "typed by hand".toCharArray()).id();
+        UUID other = pc.addStored(draft("other.example", ""), "before".toCharArray()).id();
+        everywhere();
+        mac.replaceSecretForTest(mac.secretIdsForTest(id).getFirst(), "forged".getBytes(UTF_8)); // the same JSON
+        pc.setStoredPassword(other, "changed here".toCharArray());
+        UUID changed = pc.entryV2ForTest(other).secret();
+        plant(pc.entryV2ForTest(id), changed);
+        rekeyTheMac();
+        CatchUpOutcome outcome = take();
+        assertEquals(Set.of("typed by hand", "changed here"),
+                Set.copyOf(outcome.copies().stream().map(copy -> password(pc, copy)).toList()));
+        assertEquals("forged", password(pc, id));
+    }
+
+    /** The mac gets an entry like this one whose password is another one, under this id. */
+    private void plant(EntryV2 like, UUID secretId) {
+        String json = new String(EntryV2Codec.encode(like), UTF_8).replace(like.secret().toString(), secretId.toString());
+        mac.insertRawEntryForTest(json.getBytes(UTF_8), Map.of(secretId, "forged".getBytes(UTF_8)));
+    }
+
+    /** With the sync id, the ids of a copy can be computed before it is made. */
+    @Test
+    void theIdOfACopysSecretIsTaken() throws Throwable {
+        UUID id = pc.addStored(draft("stored.example", ""), "typed by hand".toCharArray()).id();
+        everywhere();
+        pc.setStoredPassword(id, "changed here".toCharArray());
+        byte[] kSync = java.util.HexFormat.of().parseHex(LocalMerge.syncId(pc.stateForTest().json()));
+        EntryV2 mine = pc.entryV2ForTest(id);
+        String copy = LocalMerge.derivedId(kSync, "copy", id.toString(), LocalMerge.contentHash(SqliteVault.entryJson(mine)));
+        UUID taken = UUID.fromString(LocalMerge.derivedId(kSync, "copy-secret", copy, mine.secret().toString()));
+        plant(mac.entryV2ForTest(id), taken);
         rekeyTheMac();
         unchanged(() -> assertEquals("stored.example", refused("shared-record", this::take).data().get("title")));
-        pc.moveToTrash(forged);
-        refused("shared-record", this::take);
-        pc.delete(forged);
+        edit(pc, "stored.example", "any change gives the copy another id");
+        assertEquals("changed here", password(pc, take().copies().getFirst()));
+    }
+
+    /** Readers take more than writers write, and a catch-up adds to an entry. */
+    @Test
+    void anEntryThatIsFullAlready() throws Throwable {
+        UUID note = add(pc, "full.example");
+        pc.rewriteEntryForTest(note, v2 -> v2.withExt(JsonValue.parse(("{\"later\":\"" + "x".repeat(15_800)
+                + "\"}").getBytes(UTF_8), 8)));
+        rekeyTheMac();
+        unchanged(() -> assertEquals("full.example", refused("too-large", this::take).data().get("title")));
+        pc.moveToTrash(note);
+        refused("too-large", this::take);
+        pc.delete(note);
         take();
-        assertEquals("typed by hand", password(pc, there));
+    }
+
+    @Test
+    void noPlaceForAnotherKey() throws Throwable {
+        for (int i = 0; i < Keyring.MAX_KEYS - 1; i++) {
+            byte[] salt = new byte[Token.SALT_LENGTH];
+            salt[0] = (byte) i;
+            salt[1] = 1;
+            mac.importToken(draft("token " + i, ""), token(salt), new ReEntry.Master(secret(MASTER), null));
+        }
+        UUID one = pc.importToken(draft("one more.example", ""), token(new byte[Token.SALT_LENGTH]), new ReEntry.Master(secret(MASTER), null)).id();
+        rekeyTheMac();
+        unchanged(() -> assertEquals("one more.example", refused("keyring-full", this::take).data().get("title")));
+        pc.delete(one);
+        take();
     }
 
     @Test
@@ -529,6 +595,35 @@ class SyncTakeOverTest extends HeldSlots {
                     pc.announceLock();
                 })).code()));
         assertEquals(1, read.size());
+    }
+
+    /** Later on, when the files are read and everything was checked. */
+    @Test
+    void aLockThatIsAnnouncedRightBeforeTheWrite() throws Exception {
+        rekeyTheMac();
+        Files.write(devices.exchange().resolve("zz.hlsync"), TestVaults.unknown(Files.readAllBytes(fileOf(device(pc))), 1, 0));
+        byte[] before = Files.readAllBytes(devices.file("pc"));
+        List<String> steps = new ArrayList<>();
+        pc.takeOverHooksForTest(n -> steps.add("row"), step -> {
+            steps.add(step);
+            pc.announceLock();
+        });
+        assertEquals(Code.VAULT_STATE, assertThrows(RefusedException.class, this::take).code());
+        assertEquals(List.of("renewed"), steps);
+        assertArrayEquals(before, Files.readAllBytes(devices.file("pc")));
+    }
+
+    @Test
+    void aCycleWhileTheFileIsRead() throws Exception {
+        edit(pc, "a.example", "by pc");
+        rekeyTheMac();
+        CatchUpPreview.Shown shown = preview().shown();
+        SyncCycle cycle = new SyncCycle(pc, InstantSource.system());
+        SyncCatchUp.take(pc, shown, secret(NEW), null, null, name -> assertEquals(SyncCycle.Problem.OTHER_KEY, cycle.run().problem()));
+        assertEquals(null, cycle.run().problem());
+        synced();
+        same();
+        assertEquals("[by pc, one]", notes(mac, "a.example"));
     }
 
     @Test
