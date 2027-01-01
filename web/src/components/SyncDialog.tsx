@@ -265,7 +265,7 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
           back();
         }} />
       ) : view === "remove" && removing !== null ? (
-        <RemoveView device={removing} onBack={back} onBusyChange={setBusy} onDirtyChange={setDirty} onDone={async () => {
+        <RemoveView device={removing} onRefused={() => setChanges((n) => n + 1)} onBack={back} onBusyChange={setBusy} onDirtyChange={setDirty} onDone={async () => {
           notify(t("sync.remove.done"), "success");
           setChanges((n) => n + 1); // the list of computers is another one
           back();
@@ -662,8 +662,10 @@ function LeaveView({ held, unread, onBack, onBusyChange, onLeft }: {
 }
 
 /** Removes another computer for good, with the master passphrase; "anyway" only after the app said what may be missing. */
-function RemoveView({ device, onBack, onBusyChange, onDirtyChange, onDone }: {
+function RemoveView({ device, onRefused, onBack, onBusyChange, onDirtyChange, onDone }: {
   device: SyncDevice;
+  /** The list of computers may be another one by now. */
+  onRefused: () => void;
   onBack: () => void;
   onBusyChange: (busy: boolean) => void;
   onDirtyChange: (dirty: boolean) => void;
@@ -718,6 +720,7 @@ function RemoveView({ device, onBack, onBusyChange, onDirtyChange, onDone }: {
       } else if (err instanceof ApiError && err.kind === "invalid") {
         setIncomplete(hasReason(err, "SYNC_DEVICE_REFUSED") && err.data.problem === "NOT_SYNCED");
         fail(null, err.message);
+        onRefused();
         void refreshInfo();
       } else handleError(err);
     } finally {

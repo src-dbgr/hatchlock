@@ -327,6 +327,8 @@ class SyncCliTest {
         assertFalse(sync("mac", "devices").ok().text().contains("\"pc\""));
         sync("pc", "now").failed("was removed from the sync on another computer");
         sync("pc", "status").ok().says("was removed from the sync on another computer");
+        Run refused = sync("pc", "devices", "remove", "mac", "--yes", "--at-once").failed("was removed from the sync");
+        assertEquals(1, refused.terminal().errors.size());
         sync("pc", "leave", "--at-once", "--yes").ok();
         sync("mac", "devices", "remove", "mac", "--yes").failed("No other computer");
     }
@@ -342,7 +344,9 @@ class SyncCliTest {
         Files.write(file, content);
         sync("mac", "devices", "remove", pc, "--yes").failed("Nothing was removed");
         sync("mac", "devices").ok().says("\"pc\"");
-        sync("mac", "devices", "remove", pc, "--yes", "--at-once").says("Removed \"pc\"");
+        sync("mac", "devices", "remove", pc, "--yes", "--at-once").ok().says("could not be taken in: what it holds is then ignored")
+                .says("Removed \"pc\"");
+        sync("mac", "now").ok().says("up to date"); // its file stays there, and nobody reads it
         assertFalse(sync("mac", "devices").ok().text().contains("\"pc\""));
         assertEquals(VaultCli.USAGE, sync("mac", "devices", "rm", "pc").code());
         sync("mac", "devices", "remove", pc, "--yes").failed("No other computer");

@@ -333,6 +333,8 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
             current.removeDevice(reEntry, id);
         } catch (java.util.NoSuchElementException e) {
             throw deviceRefused("GONE", e.getMessage(), e);
+        } catch (SlotChangeException e) { // no room to bring the vault up to date first
+            throw deviceRefused(e.problem().name(), e.getMessage(), e);
         } catch (SyncSetupException e) {
             throw deviceRefused(e.problem().name(), e.getMessage(), e);
         }

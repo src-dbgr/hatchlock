@@ -1220,8 +1220,8 @@ apply, and the message says so). Rare; the cost is one more master passphrase to
 ### 7.4 Removing a device
 
 *Remove device* (Settings → Sync, with a re-entry) makes it a stub in the registry
-(`{"removed": …}`, 4.2), deletes its snapshot from the folder, and from then on ignores files of
-that publisher. It removes the device's device slot, if it has one. It does **not** take `DK` away
+(`{"removed": …}`, 4.2), leaves its snapshot in the folder (below), and from then on ignores files of
+that publisher. Its device slot, if it has one, is removed on its own (below). It does **not** take `DK` away
 from the removed device: a lost or untrusted device still opens every copy it has and can still
 write files with the current key, also under another device id. The dialog asks "Could someone
 else use this device?" and offers the re-key (UR 13.6); after a re-key the device's files are of a

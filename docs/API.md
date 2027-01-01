@@ -393,7 +393,7 @@ below are all the server sends (a test checks this list against the server and t
 | `SLOT_NOT_REMOVABLE` | 409 | `kind`: `master` · `recovery` · `passkey` · `newer` | `POST /api/slots/remove` for a slot that is not a device slot of this version: the master and the recovery code have their own flows, passkeys are not removed by this version, and a slot of a newer version is kept as it is; nothing changed |
 | `SLOT_POLICY` | 409 | `problem`: `unknownSlot` · `tooMany` · `noRecovery` · `noMaster` | a change would leave a set of key slots the design does not allow |
 | `SYNC_FOLDER_INVALID` | 400 | `problem`: `network` · `relative` · `path` | not the full path of a folder on this computer: one that names another host, a relative one, or none at all |
-| `SYNC_DEVICE_REFUSED` | 409 | `problem`: `NOT_SYNCED` · `GONE` · `REMOVED` · `LEAVING` | `POST /api/sync/devices/remove`; nothing changed |
+| `SYNC_DEVICE_REFUSED` | 409 | `problem`: `NOT_SYNCED` · `GONE` · `REMOVED` · `LEAVING` · `REMOVED_FULL` | `POST /api/sync/devices/remove`; nothing changed |
 | `SYNC_JOINING` | 409 |  | `POST /api/sync/join` while another join runs |
 | `SYNC_JOIN_CHOICE` | 409 | `choices`, `unopened`, `unread`, `tooMany` | see `POST /api/sync/join`; nothing was created |
 | `SYNC_OFF` | 409 |  | `POST /api/sync/now`, `/api/sync/slots…` or `/api/sync/new-devices…` for a vault that this computer does not sync |
@@ -1226,7 +1226,8 @@ that are not taken in yet are only there, and lost if that computer is gone: say
 the vault has to be re-keyed. Its file stays in the folder.
 → `204`; the others hear of it with the next sync, which follows by itself.
 · `409 SYNC_DEVICE_REFUSED` with `problem`: `NOT_SYNCED` (the last sync did not find the file of that computer, or could not take it in, so its last changes
-may be missing here: try again after a sync, or repeat with `anyway`), `GONE` (no other computer has this id, or not any more), `REMOVED` / `LEAVING` (about this computer itself)
+may be missing here: try again after a sync, or repeat with `anyway`), `GONE` (no other computer has this id, or not any more), `REMOVED` / `LEAVING` (about this computer itself), `REMOVED_FULL`
+(the vault has no room to record one more removed unlock method, which has to be done first)
 · `401 WRONG_MASTER` / `WRONG_KEY_FILE` · `400 KEY_FILE_REQUIRED` / `MALFORMED_REQUEST` · `409 SYNC_OFF` / `VAULT_READ_ONLY` / `MERGE_REFUSED` · `423` · `500 VAULT_STORAGE`
 
 #### `POST /api/sync/join` – add a synced vault to this computer

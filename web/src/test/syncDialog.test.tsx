@@ -517,11 +517,30 @@ describe("removing another computer", () => {
     await waitFor(() => expect(mock.server.syncDevices).toHaveLength(0));
   });
 
-  it("is not offered for this computer, nor once this one was removed itself", async () => {
-    const mock = synced();
+  it("is not offered for this computer", async () => {
+    synced();
     const { dialog } = await openSync();
     await within(dialog).findByText("iMac");
     expect(within(dialog).getAllByRole("button", { name: /^Remove from the sync/ })).toHaveLength(1);
+  });
+
+  it("is not offered once this computer was removed itself", async () => {
+    const mock = synced();
     mock.server.sync = { ...SYNCED, state: "PAUSED", problem: "REMOVED" };
+    const { dialog } = await openSync();
+    await within(dialog).findByText("iMac");
+    expect(within(dialog).queryByRole("button", { name: /^Remove from the sync/ })).toBeNull();
+  });
+
+  it("shows the list anew after the app said that the computer is gone", async () => {
+    const mock = synced();
+    const { user, dialog } = await openRemove();
+    mock.server.syncDevices = [];
+    await user.type(within(dialog).getByLabelText("Master passphrase on this computer"), `${SAMPLE_MASTER}{Enter}`);
+    await waitFor(() => expect(formError()).toMatch(/not in the sync any more/));
+    await user.click(within(dialog).getByRole("button", { name: "Back" }));
+    const main = await screen.findByRole("dialog", { name: "Sync" });
+    await within(main).findByText("MacBook");
+    expect(within(main).queryByText("iMac")).toBeNull();
   });
 });

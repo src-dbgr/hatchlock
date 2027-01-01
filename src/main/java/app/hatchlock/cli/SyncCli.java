@@ -437,6 +437,10 @@ public final class SyncCli {
      * in first; if that fails, only {@code --at-once} goes on.
      */
     private int remove(Arguments args, FolderSync sync, ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        String ended = sync.standing().problem();
+        if (ended != null) {
+            throw new IllegalStateException(problem(ended, null));
+        }
         now(sync); // also tells which computers there are
         SyncDetails.Device device = find(sync, args.positional().get(2));
         String shown = name(device.label()) + " (" + device.id() + ")";
@@ -448,6 +452,10 @@ public final class SyncCli {
         }
         terminal.warning("The computer " + shown + " then stops syncing, for good under this id. Its vault stays on it, and changes"
                 + " made there that are not in the folder yet are only there: if it is gone, they are lost.");
+        if (!sync.hasTakenIn(device.id())) {
+            terminal.warning("Its file in the folder is missing, or could not be taken in: what it holds is then ignored by all your"
+                    + " computers, and missing on them.");
+        }
         terminal.warning("It can still open every copy of the vault that it has. Could someone else use it? Then also remove its"
                 + " Touch ID or Face ID (hatch slots" + hint.option() + ") and re-key the vault: stop syncing on all computers, then hatch rekey" + hint.option() + ".");
         if (!args.flag("--yes") && !terminal.readLine("Remove " + shown + " from the sync? [y/N]:").equalsIgnoreCase("y")) {
@@ -477,7 +485,8 @@ public final class SyncCli {
         if (found.size() != 1) {
             throw new IllegalArgumentException((found.isEmpty() ? "No other computer that syncs this vault is called "
                     : "Several computers are called ") + Printable.of(wanted) + ". Use the 8 digits that hatch sync devices"
-                    + hint.option() + " shows. To stop on this computer: hatch sync leave.");
+                    + hint.option() + " shows. To stop on this computer: hatch sync leave"
+                    + hint.option() + ".");
         }
         return found.getFirst();
     }
