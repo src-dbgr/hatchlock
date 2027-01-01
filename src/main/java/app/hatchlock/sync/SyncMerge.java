@@ -90,6 +90,9 @@ public final class SyncMerge {
         Obj rotation = Json.obj(state.get("rotation"));
         if (rotation != null) {
             since = Json.str(rotation.get("since"));
+            if (rekeyed) {
+                forgot = forgotAfterRekey(forgot, since);
+            }
         } else if (since != null && (forgot == null || Json.compareInstants(forgot, since) < 0)) {
             forgot = since; // the forget step ran without sync (section 9.4)
         }
@@ -115,6 +118,14 @@ public final class SyncMerge {
             tombstones.put(id, t);
         });
         return live.withRecords(entries, tombstones, newState);
+    }
+
+    /**
+     * {@code forgot} after a re-key at {@code since} (section 13.1): a time that is not before it, by a clock that ran
+     * ahead or planted under the former key, would end the new rotation list in the next merge (9.4).
+     */
+    static String forgotAfterRekey(String forgot, String since) {
+        return forgot != null && since != null && Json.compareInstants(forgot, since) >= 0 ? null : forgot;
     }
 
     /** Counts to {@code device} every setting that a writer changed without recording it in {@code lww} (section 9.3). */

@@ -127,11 +127,15 @@ class SettingChangeTest {
         }
     }
 
-    /** A re-key is not in the epoch chain until a merge or a change of a setting writes it there. */
-    @Test
-    void aChangeAfterARekeySurvivesOnEitherSide() throws Exception {
+    /** A re-key by an older version is not in the epoch chain until a merge or a change of a setting writes it there. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void aChangeAfterARekeySurvivesOnEitherSide(boolean byAnOlderVersion) throws Exception {
         merged();
         try (SqliteVault vault = open(file)) {
+            if (byAnOlderVersion) {
+                vault.rekeyLikeAnOldVersionForTest();
+            }
             vault.setBrowserAccess(false);
             vault.setBrowserAccess(true);
             RekeyTest.rekey(vault, "a long master passphrase", RekeyTest.NEW, null, null, false);

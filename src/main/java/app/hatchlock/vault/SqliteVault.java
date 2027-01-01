@@ -22,6 +22,7 @@ import app.hatchlock.sync.ExchangeFolder;
 import app.hatchlock.sync.FolderSetup;
 import app.hatchlock.sync.LiveState;
 import app.hatchlock.sync.LocalMerge;
+import app.hatchlock.sync.SlotChanges;
 import app.hatchlock.sync.SyncHashes;
 import app.hatchlock.sync.SyncMeta;
 import app.hatchlock.sync.SyncSetupException;
@@ -1706,7 +1707,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /**
      * The {@code since} of a new rotation list: 1 ms after the latest of now, every entry's {@code created} (the trash
      * included) and every check mark, so that every entry of the vault is on the list whatever the clocks of the
-     * devices that wrote it said (docs/vault-format-7.md 16).
+     * devices that wrote it said (docs/vault-format-7.md 16). Never after the latest instant of the format: a vault with a
+     * later one would not open again. What was checked off at that very instant, as everything is while
+     * a list starts there, is then not on the list.
      */
     private Instant rotationStart() {
         Instant latest = Instant.now();
@@ -1720,7 +1723,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 latest = done;
             }
         }
-        return latest.plusMillis(1);
+        Instant start = latest.plusMillis(1);
+        return start.isAfter(SlotChanges.LAST) ? SlotChanges.LAST : start;
     }
 
     private int countSlots(SlotKind kind) {
@@ -1846,7 +1850,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 wipe(nextKeys);
             }
 
-            VaultState nextState = state.withRotation(since);
+            VaultState nextState = afterRekey(since, tokenSalt, newSlots);
             byte[] sealedState = RecordCipher.seal(newRk, VaultState.AAD, nextState.encode(), random);
 
             Map<String, byte[]> secretAads = new HashMap<>();
@@ -1944,6 +1948,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             masterAtUnlock = null;
             rememberCommit();
             copyWaitingMaster(Map.of());
+            SyncIndexFile index = syncIndex();
+            if (index != null) {
+                index.putBack(null); // sealed under the former key: it says nothing any more
+            }
             tellSlotChanges();
             int open = 0;
             for (StoredEntry stored : entries.values()) {
@@ -2035,7 +2043,22 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** Tests only: called after each re-sealed chunk with their number so far (to abort or stop a re-key half-way). */
     private java.util.function.IntConsumer rekeyChunkHook = n -> { };
 
+    /** The state record of a re-key: its rotation list and, if the vault has a sync state, its epoch. */
+    private VaultState afterRekey(Instant since, byte[] tokenSalt, List<Slot> newSlots) {
+        JsonValue.Obj next = rekeyLikeAnOldVersion ? null : LocalMerge.rekeyed(state.json(),
+                LocalMerge.epoch(metadata.tokenSalt()), slots.stream().map(Slot::idHex).toList(), device(),
+                LocalMerge.epoch(tokenSalt), newSlots.stream().map(Slot::idHex).sorted().toList(), since.toString());
+        return next == null ? state.withRotation(since) : VaultState.parse(next.canonical());
+    }
+
     private boolean rekeyWhileSyncing;
+    private boolean rekeyLikeAnOldVersion;
+
+    /** Test hook: a re-key by a version that knows no folder sync, which leaves the vault's sync state as it is. */
+    synchronized void rekeyLikeAnOldVersionForTest() {
+        rekeyWhileSyncing = true;
+        rekeyLikeAnOldVersion = true;
+    }
 
     /** Test hook: a re-key of a vault that syncs, which its commit and the other parts of the sync must bear. */
     synchronized void allowRekeyWhileSyncingForTest() {
