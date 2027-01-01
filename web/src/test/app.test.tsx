@@ -129,6 +129,27 @@ describe("keep-alive", () => {
     await waitFor(() => expect(mock.server.pings).toBe(3));
   });
 
+  it("pings again soon after one that failed", async () => {
+    const mock = installMock();
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    renderApp();
+    await waitForVault();
+    await screen.findByText("github.com");
+    mock.overrides.push((method, url) =>
+      method === "POST" && url === "/api/ping" && mock.callsTo("POST", "/api/ping").length === 1
+        ? new Response(JSON.stringify({ error: "x" }), { status: 500, headers: { "Content-Type": "application/json" } })
+        : null,
+    );
+    fireEvent.mouseMove(window);
+    await waitFor(() => expect(mock.callsTo("POST", "/api/ping")).toHaveLength(1));
+    await waitFor(() => {
+      now += 5_000;
+      fireEvent.mouseMove(window);
+      expect(mock.server.pings).toBe(1);
+    }, { timeout: 400, interval: 50 });
+  });
+
   it("a ping answered with 423 shows the lock screen", async () => {
     const mock = installMock();
     let now = 1_000_000;

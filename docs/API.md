@@ -108,7 +108,7 @@ It serves the frontend (static files) and this JSON API under `/api`.
   `GET /api/entries/{id}/fields/{field}/code` (a one-time code, which an open code view asks for once per period), and
   `GET /api/entries`, `GET /api/trash`, `GET /api/sync/slots` and `GET /api/sync/new-devices`, which it asks for again when the folder sync took something in.
   What counts includes
-  `POST /api/ping`, which the frontend sends (at most once a minute) while the
+  `POST /api/ping`, which the frontend sends (at most once a minute, sooner after one that failed) while the
   user turns the wheel, types, touches or moves the mouse in the tab. (The frontend asks for the
   state when the tab comes back; that must not restart the idle time.) Idle
   time counts on the wall clock as well, so time asleep counts.
