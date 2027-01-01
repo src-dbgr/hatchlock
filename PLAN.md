@@ -1,3 +1,5 @@
+Approved: 2027-01-01 (reviewer)
+
 # Plan: `hatch sync` on the command line
 
 ## Task
