@@ -31,10 +31,12 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * @param waiting   the master slot that waits for the user at the unlock; null for none
  * @param known     ids of the other devices that the user of this computer has seen; every other one is new to them
  * @param heard     the latest snapshot of each other device that this computer merged
+ * @param ignored   SHA-256 of files with an unknown epoch that the user ignores, 64 hex digits each, the latest last
+ * @param strangers the files of an unknown epoch that pause the sync until the user decides, one per name
  */
 public record FolderSetup(String vault, String folder, String exchange, String label, String epoch,
                           List<Publish> publishes, List<String> retire, WaitingMaster waiting, List<String> known,
-                          SortedMap<String, Heard> heard) {
+                          SortedMap<String, Heard> heard, List<String> ignored, List<Stranger> strangers) {
 
     /**
      * A merged snapshot of another device. Only for the user, and only as long as the vault says the same of that device.
@@ -49,6 +51,8 @@ public record FolderSetup(String vault, String folder, String exchange, String l
     }
 
     static final int MAX_PUBLISHES = 16;
+    static final int MAX_IGNORED = 64;
+    static final int MAX_STRANGERS = 16;
     private static final List<String> KEYS =
             List.of("vault", "folder", "exchange", "label", "epoch", "publishes", "retire");
     private static final Pattern DEVICE = Pattern.compile("[0-9a-f]{8}");
@@ -60,6 +64,8 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         publishes = List.copyOf(publishes);
         retire = List.copyOf(retire);
         known = List.copyOf(known);
+        ignored = List.copyOf(ignored);
+        strangers = List.copyOf(strangers);
         heard = Collections.unmodifiableSortedMap(new TreeMap<>(heard));
     }
 
@@ -79,7 +85,7 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         if (next.size() > MAX_PUBLISHES) {
             next.removeFirst();
         }
-        return new FolderSetup(vault, folder, exchange, label, inEpoch, next, retire, waiting, known, heard);
+        return new FolderSetup(vault, folder, exchange, label, inEpoch, next, retire, waiting, known, heard, ignored, strangers);
     }
 
     /** For a new device id in the place of {@code old}. */
@@ -91,19 +97,55 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         if (ids.size() > SyncMerge.MAX_DEVICES) { // more than a registry holds
             ids.removeFirst();
         }
-        return new FolderSetup(vault, folder, exchange, label, live.epoch(), List.of(), ids, waiting, known, heard);
+        return new FolderSetup(vault, folder, exchange, label, live.epoch(), List.of(), ids, waiting, known, heard, ignored, strangers);
     }
 
     FolderSetup waitingFor(WaitingMaster master) {
-        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, master, known, heard);
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, master, known, heard, ignored, strangers);
     }
 
     FolderSetup knowing(List<String> devices) {
-        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, devices, heard);
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, devices, heard, ignored, strangers);
     }
 
     FolderSetup hearing(SortedMap<String, Heard> devices) {
-        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, known, devices);
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, known, devices, ignored, strangers);
+    }
+
+    /** Without this file, its content ignored if it is known; the one that was ignored first gives way if there are too many. */
+    FolderSetup ignoring(Stranger file, String sha256) {
+        List<String> next = new ArrayList<>(ignored);
+        if (sha256 != null) {
+            next.remove(sha256);
+            next.add(sha256);
+        }
+        if (next.size() > MAX_IGNORED) {
+            next.removeFirst();
+        }
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, known, heard, next,
+                strangers.stream().filter(one -> !one.equals(file)).toList());
+    }
+
+    /**
+     * With this file in the place of an earlier one of its name. The same if there is no room: others pause the sync then, and
+     * it is found once they are ignored. One under the name of a computer takes the place of one that is not.
+     *
+     * @param computers the names that the files of the registered computers have
+     */
+    FolderSetup pausedBy(Stranger file, java.util.Set<String> computers) {
+        if (strangers.contains(file)) {
+            return this;
+        }
+        List<Stranger> next = new ArrayList<>(strangers);
+        next.removeIf(one -> one.file().equals(file.file()));
+        if (next.size() == MAX_STRANGERS && computers.contains(file.file())) {
+            next.stream().filter(one -> !computers.contains(one.file())).reduce((a, b) -> b).ifPresent(next::remove);
+        }
+        if (next.size() == MAX_STRANGERS) {
+            return this;
+        }
+        next.add(file);
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, known, heard, ignored, next);
     }
 
     Obj toJson() {
@@ -119,6 +161,12 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         }
         if (!known.isEmpty()) {
             json = Json.with(json, "known", SyncState.strArray(known));
+        }
+        if (!ignored.isEmpty()) {
+            json = Json.with(json, "ignored", SyncState.strArray(ignored));
+        }
+        if (!strangers.isEmpty()) {
+            json = Json.with(json, "strangers", new JsonValue.Arr(strangers.stream().map(one -> (JsonValue) one.toJson()).toList()));
         }
         if (heard.isEmpty()) {
             return json;
@@ -153,14 +201,28 @@ public record FolderSetup(String vault, String folder, String exchange, String l
             }
             require(!heard.isEmpty() && heard.size() <= SyncMerge.MAX_DEVICES);
         }
+        List<String> ignored = new ArrayList<>();
+        if (json.keys().contains("ignored")) {
+            for (JsonValue item : ((JsonValue.Arr) json.get("ignored")).items()) {
+                ignored.add(text(IDENT, item));
+            }
+            require(!ignored.isEmpty() && ignored.size() <= MAX_IGNORED);
+        }
+        List<Stranger> strangers = new ArrayList<>();
+        if (json.keys().contains("strangers")) {
+            for (JsonValue item : ((JsonValue.Arr) json.get("strangers")).items()) {
+                strangers.add(Stranger.of((Obj) item));
+            }
+            require(!strangers.isEmpty() && strangers.size() <= MAX_STRANGERS);
+        }
         WaitingMaster waiting = json.keys().contains("waiting") ? WaitingMaster.of((Obj) json.get("waiting")) : null;
         require(json.members().size() == KEYS.size() + (waiting == null ? 0 : 1) + (known.isEmpty() ? 0 : 1)
-                + (heard.isEmpty() ? 0 : 1)
+                + (heard.isEmpty() ? 0 : 1) + (ignored.isEmpty() ? 0 : 1) + (strangers.isEmpty() ? 0 : 1)
                 && json.keys().containsAll(KEYS)
                 && publishes.size() <= MAX_PUBLISHES);
         return new FolderSetup(text(MARK, json.get("vault")), ((Str) json.get("folder")).value(),
                 ((Str) json.get("exchange")).value(), ((Str) json.get("label")).value(),
-                text(EPOCH, json.get("epoch")), publishes, retire, waiting, known, heard);
+                text(EPOCH, json.get("epoch")), publishes, retire, waiting, known, heard, ignored, strangers);
     }
 
     private static List<String> devices(JsonValue value) {

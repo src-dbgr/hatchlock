@@ -5407,8 +5407,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /** A computer that another device removed stops syncing, also under a new id, until the user sets it up again. */
     private boolean isRemovedHere(FolderSetup setup) {
-        return LocalMerge.isRemoved(state.json(), deviceId) || !liveState().devices().contains(deviceId)
-                && !setup.retire().isEmpty() && LocalMerge.isRemoved(state.json(), setup.retire().getLast());
+        // every idle cycle asks: what costs memory comes last
+        return LocalMerge.isRemoved(state.json(), deviceId) || !setup.retire().isEmpty()
+                && !liveState().devices().contains(deviceId) && LocalMerge.isRemoved(state.json(), setup.retire().getLast());
     }
 
     private Runnable betweenSetUp = () -> {
@@ -5653,7 +5654,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new SyncDetails(setup.folder(), setup.exchange(), LocalMerge.labelOf(state.json(), ids, setup.label()),
                 active.stream().filter(d -> d.id().equals(self) || !ids.contains(d.id()))
                         .map(d -> new SyncDetails.Device(d.id(), d.label(), d.added(), d.id().equals(self),
-                                d.id().equals(self) ? null : heardOf(d.id(), setup, epoch, seen), null)).toList(), null, false, List.of());
+                                d.id().equals(self) ? null : heardOf(d.id(), setup, epoch, seen), null)).toList(), null, false, List.of(), List.of());
     }
 
     /**
@@ -5783,7 +5784,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @param unpublished  whether the vault may hold anything that the last snapshot lacks and the others want
      */
     record SyncView(long unlocked, String device, String epoch, Set<String> devices, Path exchange,
-                    List<app.hatchlock.sync.Sequences.Publish> publishes, String publishedAt, boolean unpublished) {
+                    List<app.hatchlock.sync.Sequences.Publish> publishes, String publishedAt, boolean unpublished,
+                    List<app.hatchlock.sync.Stranger> strangers) {
 
         /** The latest of them; null if there is none. */
         app.hatchlock.sync.Sequences.Publish last() {
@@ -5808,7 +5810,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new SyncView(unlockSerial, deviceId, live.epoch(), live.devices(),
                 Path.of(setup.folder()).resolve(setup.exchange()),
                 setup.epoch().equals(live.epoch()) ? setup.publishes() : List.of(),
-                deviceId.equals(live.publisher()) ? LocalMerge.publishedAt(state.json()) : null, isUnpublished());
+                deviceId.equals(live.publisher()) ? LocalMerge.publishedAt(state.json()) : null, isUnpublished(),
+                strangers(setup, live));
     }
 
     /**
@@ -6268,6 +6271,53 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireUnlocked();
         requireSyncing();
         return verdict(header);
+    }
+
+    /**
+     * Whether a file names a key epoch that this vault never had, so that another computer may have re-keyed the vault
+     * (concept 7.2). Also if it names a removed computer: the header proves nothing.
+     */
+    synchronized boolean isUnknownEpoch(Envelope.Header header) {
+        requireUnlocked();
+        return !liveState().chain().contains(header.epochHex());
+    }
+
+    /** SHA-256 of the files of an unknown epoch that the user ignores on this computer. */
+    synchronized List<String> ignoredFiles() {
+        return requireSyncing().ignored();
+    }
+
+    /** The files that pause the sync until the user decides. One whose epoch the vault has by now does not count. */
+    synchronized List<app.hatchlock.sync.Stranger> strangers() {
+        return strangers(requireSyncing(), liveState());
+    }
+
+    private static List<app.hatchlock.sync.Stranger> strangers(FolderSetup setup, LiveState live) {
+        List<app.hatchlock.sync.Stranger> files = setup.strangers();
+        if (files.isEmpty()) {
+            return files;
+        }
+        List<String> chain = live.chain();
+        return files.stream().filter(one -> !chain.contains(one.epoch())).toList();
+    }
+
+    /** @throws VaultStorageException if it cannot be recorded; then nothing has changed */
+    synchronized void keepStranger(long token, app.hatchlock.sync.Stranger file, Set<String> computers) {
+        requireSyncToken(token);
+        requireSyncing();
+        identity.keep(record -> record.pausedBy(file, computers));
+    }
+
+    /**
+     * The sync goes on without this file.
+     *
+     * @param sha256 its content, which is ignored from now on; null if that is not known, so that it pauses again when it is found
+     * @throws VaultStorageException if it cannot be recorded; then nothing has changed
+     */
+    synchronized void ignoreStranger(long token, app.hatchlock.sync.Stranger file, String sha256) {
+        requireSyncToken(token);
+        requireSyncing();
+        identity.keep(record -> record.ignoring(file, sha256));
     }
 
     /** What the authenticated header alone says of a file (concept 3.7, 6.2); {@code MERGED}: it is to be merged. */

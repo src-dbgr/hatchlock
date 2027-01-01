@@ -128,6 +128,65 @@ describe("the sync of this computer", () => {
   });
 });
 
+describe("a file with an unknown key", () => {
+  const FILES = [{ id: "a".repeat(32), file: "77aa01ab.hlsync", device: "77aa01ab" }, { id: "b".repeat(32), file: "copy\u202E.hlsync", device: null }];
+  const paused = () => {
+    const mock = synced();
+    mock.server.sync = { ...SYNCED, state: "PAUSED", problem: "OTHER_KEY", complete: null };
+    mock.server.syncPausing = FILES;
+    mock.server.syncOtherKey = true;
+    return mock;
+  };
+
+  it("pauses the sync until each is ignored", async () => {
+    const mock = paused();
+    const { user, dialog } = await openSync();
+    expect(await within(dialog).findByText(/made with a key that this vault does not know/)).toBeTruthy();
+    expect(within(dialog).getByText("under the name of iMac")).toBeTruthy();
+    expect(within(dialog).getByText(/Keep this vault until/)).toBeTruthy();
+    expect(within(dialog).queryByText(/The folder also holds files/)).toBeNull();
+    expect(dialog.textContent).not.toContain("\u202E");
+    expect({ violations: await axeViolations() }).toEqual({ violations: [] });
+    await user.click(within(dialog).getByRole("button", { name: "Ignore the file: 77aa01ab.hlsync" }));
+    const ask = await screen.findByRole("dialog", { name: "Ignore this file?" });
+    expect(within(ask).getByText(/Only do this if nobody re-keyed/)).toBeTruthy();
+    expect({ violations: await axeViolations() }).toEqual({ violations: [] });
+    expect(mock.callsTo("POST", "/api/sync/ignore")).toHaveLength(0);
+    await user.click(within(ask).getByRole("button", { name: "Ignore file" }));
+    await user.click(await screen.findByRole("button", { name: /^Ignore the file: copy/ }));
+    expect(screen.queryByText("under the name of iMac")).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Ignore file" }));
+    expect(await screen.findByText("Up to date")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("Was this vault re-keyed on another computer?")).toBeNull());
+    expect(mock.callsTo("POST", "/api/sync/ignore").map((c) => JSON.parse(text(c.body)).id)).toEqual([FILES[0]!.id, FILES[1]!.id]);
+  });
+
+  it("is shown as well if the pause begins while the dialog is open", async () => {
+    const mock = synced();
+    const { dialog } = await openSync();
+    await within(dialog).findByText("Up to date");
+    mock.server.syncPausing = FILES;
+    mock.server.sync = { ...SYNCED, state: "PAUSED", problem: "OTHER_KEY", complete: null };
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(await within(dialog).findByRole("button", { name: "Ignore the file: 77aa01ab.hlsync" })).toBeTruthy();
+    expect(mock.callsTo("GET", "/api/sync")).toHaveLength(2);
+  });
+
+  it("says so if it is another one by now, or takes long", async () => {
+    const mock = paused();
+    mock.server.ignoreResult = "RUNNING";
+    const { user } = await openSync();
+    await user.click(await screen.findByRole("button", { name: "Ignore the file: 77aa01ab.hlsync" }));
+    await user.click(await screen.findByRole("button", { name: "Ignore file" }));
+    expect(await screen.findByText(/as soon as it can look into the folder/)).toBeTruthy();
+    await user.click(await screen.findByRole("button", { name: "Ignore the file: 77aa01ab.hlsync" }));
+    mock.server.syncPausing = [{ ...FILES[0]!, id: "c".repeat(32) }];
+    await user.click(await screen.findByRole("button", { name: "Ignore file" }));
+    expect(await screen.findByText(/not the one that was found last/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Ignore the file: 77aa01ab.hlsync" })).toBeTruthy();
+  });
+});
+
 describe("a new computer", () => {
   const PC = { id: "0b5e55ed", label: "PC\u202Eevil", added: "2026-12-30T09:00:00Z", removed: null };
   const NAS = { id: "0b5e55ee", label: "", added: "2026-12-31T09:00:00Z", removed: null };
@@ -644,7 +703,7 @@ describe("the other computers", () => {
     const { user, dialog } = await openSync();
     await user.click(await within(dialog).findByRole("button", { name: "Sync now" }));
     await waitFor(() => expect(mock.callsTo("POST", "/api/sync/now")).toHaveLength(1));
-    const fresh = { folder: "/home/me/Dropbox", exchange: "family", label: "MacBook", devices: [{ ...IMAC, self: false, file: "MISSING" }], vaultCopiedBy: null, otherKey: false, brought: [] };
+    const fresh = { folder: "/home/me/Dropbox", exchange: "family", label: "MacBook", devices: [{ ...IMAC, self: false, file: "MISSING" }], vaultCopiedBy: null, otherKey: false, pausing: [], brought: [] };
     let answer: () => void = () => undefined;
     mock.overrides.push((method, url) => (method === "GET" && url === "/api/sync" ? new Promise((resolve) => (answer = () => resolve(new Response(JSON.stringify(fresh), { status: 200, headers: { "Content-Type": "application/json" } })))) : null));
     await another(mock, "2026-12-31T10:01:00Z");

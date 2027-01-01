@@ -125,6 +125,9 @@ export class MockServer {
     { id: "77aa01ab", label: "iMac", added: "2026-12-02T09:00:00Z", heard: new Date(Date.now() - 3_600_000).toISOString(), file: "TAKEN_IN" },
   ];
   syncOtherKey = false;
+  syncPausing: { id: string; file: string; device: string | null }[] = [];
+  /** What the next POST /api/sync/ignore answers for a file that is there. */
+  ignoreResult: "DONE" | "RUNNING" = "DONE";
   syncBrought: { at: string; from: { id: string; label: string | null }[]; added: number; updated: number; removed: number; copies: number; settings: string[] }[] = [];
   syncIncomplete = false;
   leaveResult: "LEFT" | "FAILED" | "RUNNING" = "LEFT";
@@ -243,6 +246,7 @@ export class MockServer {
         ],
         vaultCopiedBy: this.vaultCopiedBy,
         otherKey: syncing && this.syncOtherKey,
+        pausing: syncing ? this.syncPausing : [],
         brought: syncing ? this.syncBrought : [],
       });
     }
@@ -256,6 +260,15 @@ export class MockServer {
     }
     if (!syncing && route !== "POST /api/sync/leave") throw new HttpError(409, "This computer does not sync the vault", "SYNC_OFF");
     if (route === "POST /api/sync/now") return empty();
+    if (route === "POST /api/sync/ignore") {
+      const { id } = parseJson(body) as { id: string };
+      if (!this.syncPausing.some((f) => f.id === id)) return json(200, { result: "GONE" });
+      if (this.ignoreResult === "DONE") {
+        this.syncPausing = this.syncPausing.filter((f) => f.id !== id);
+        if (this.syncPausing.length === 0) this.sync = { state: "SYNCED", problem: null, complete: new Date(this.now()).toISOString(), waiting: false };
+      }
+      return json(200, { result: this.ignoreResult });
+    }
     if (route === "POST /api/sync/leave") {
       const { tellOthers } = parseJson(body) as { tellOthers: boolean };
       const result = tellOthers ? this.leaveResult : "LEFT";

@@ -14,10 +14,21 @@ import java.util.List;
  *                      {@code SyncFolderCheck.CopiedBy}: a reason to warn. Null if nothing was found
  * @param otherKey      whether the folder holds files under other names that seem to be made with another key. Anyone who can
  *                      write the folder can make such a file
+ * @param pausing       the files that pause the sync ({@code OTHER_KEY}), as the last sync found them
  * @param brought       what was taken in from other computers since the unlock, the latest first
  */
 public record SyncDetails(String folder, String exchange, String label, List<Device> devices, String vaultCopiedBy,
-                          boolean otherKey, List<Brought> brought) {
+                          boolean otherKey, List<Pausing> pausing, List<Brought> brought) {
+
+    /**
+     * A file with a key that this vault never had; it may be gone by now. Anyone who can write the folder can make one.
+     *
+     * @param id     what {@link SwitchableVault#ignoreSyncFile} takes: for this file as it was found
+     * @param file   its name in the folder
+     * @param device the computer whose name the file has; null if it has another name
+     */
+    public record Pausing(String id, String file, String device) {
+    }
 
     /**
      * @param label as the device or another one wrote it
@@ -77,7 +88,7 @@ public record SyncDetails(String folder, String exchange, String label, List<Dev
     public record NewDevice(String id, String label, Instant added, Instant removed) {
     }
 
-    static final SyncDetails OFF = new SyncDetails(null, null, null, List.of(), null, false, List.of());
+    static final SyncDetails OFF = new SyncDetails(null, null, null, List.of(), null, false, List.of(), List.of());
 
     /** With what the last sync found in the folder and what was brought, whose computers get the names of {@link #devices}. */
     SyncDetails with(SyncCycle.Look look, List<Brought> merges) {
@@ -85,13 +96,13 @@ public record SyncDetails(String folder, String exchange, String label, List<Dev
         devices.forEach(d -> labels.put(d.id(), d.label()));
         return new SyncDetails(folder, exchange, label, devices.stream().map(d -> d.self() ? d
                         : new Device(d.id(), d.label(), d.added(), false, d.heard(), look.files().get(d.id()))).toList(),
-                vaultCopiedBy, look.otherKey(), merges.stream().map(b -> new Brought(b.at(),
+                vaultCopiedBy, look.otherKey(), look.pausing(), merges.stream().map(b -> new Brought(b.at(),
                         b.from().stream().map(s -> new Source(s.id(), labels.get(s.id()))).toList(), b.added(), b.updated(),
                         b.removed(), b.copies(), b.settings())).toList());
     }
 
     SyncDetails copiedBy(SyncFolderCheck.CopiedBy service) {
         return new SyncDetails(folder, exchange, label, devices, service == null ? null : service.name(),
-                otherKey, brought);
+                otherKey, pausing, brought);
     }
 }

@@ -51,6 +51,10 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             return SyncCycle.Look.NOTHING;
         }
 
+        /** {@link SyncCycle#ignore}. */
+        default void ignore(Set<String> files) {
+        }
+
         /** {@link SyncCycle#leave}. */
         Report leave(long token);
 
@@ -169,6 +173,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     private Set<String> takenIn = Set.of();
     /** What the last cycle that ended found. For the user only: {@link #takenIn} is stricter. */
     private SyncCycle.Look look = SyncCycle.Look.NOTHING;
+    /** Files that the user wants to be ignored, for the next cycle. */
+    private final Set<String> ignoring = new java.util.HashSet<>();
     private final Deque<Refused> refused = new ArrayDeque<>();
     /** The latest first. */
     private final Deque<SyncDetails.Brought> brought = new ArrayDeque<>();
@@ -245,6 +251,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
             @Override
             public SyncCycle.Look look() {
                 return cycle.found();
+            }
+
+            @Override
+            public void ignore(Set<String> files) {
+                cycle.ignore(files);
             }
 
             @Override
@@ -349,6 +360,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         refused.clear();
         look = SyncCycle.Look.NOTHING;
         brought.clear();
+        ignoring.clear();
     }
 
     private void wake() {
@@ -422,6 +434,28 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     }
 
     /**
+     * The user wants a file that pauses the sync to be ignored; the next cycle, which follows at once, does so if it is still
+     * the same one. Waits for that, but the folder may hang. Must not be called under the vault's monitor.
+     */
+    synchronized SyncIgnored ignore(String file, Duration longest) {
+        if (mode != SqliteVault.SyncMode.ON || look != SyncCycle.Look.NOTHING && !isPausedBy(file)
+                || ignoring.size() >= SyncCycle.OTHERS_OPENED) {
+            return SyncIgnored.GONE;
+        }
+        long mine = session;
+        ignoring.add(file);
+        atOnce = true;
+        notifyAll();
+        await(longest, () -> session != mine || !isPausedBy(file));
+        return session == mine && isPausedBy(file) ? SyncIgnored.RUNNING : SyncIgnored.DONE;
+    }
+
+    private boolean isPausedBy(String file) {
+        return look == SyncCycle.Look.NOTHING // nobody could look into the folder
+                || look.pausing().stream().anyMatch(one -> one.id().equals(file));
+    }
+
+    /**
      * Whether the last cycle of this unlock found this device's file and the vault holds what is in it
      * ({@link SyncCycle#takenIn}). Open, so false, from {@link #syncNow} until the cycle that the user asked for has ended.
      */
@@ -432,6 +466,11 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     /** Stays the same while {@link SqliteVault#heldSlotChanges} answers the same. */
     long slotNews() {
         return slotNews;
+    }
+
+    /** A file with an unknown key keeps only the others' changes from coming in. */
+    private static boolean letsEditsOut(Problem problem) {
+        return problem == null || problem == Problem.OTHER_KEY;
     }
 
     private int withinHour(Deque<Long> times) {
@@ -453,7 +492,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
      */
     synchronized void finish(Duration longest) {
         long wanted = edits;
-        if (mode != SqliteVault.SyncMode.ON || out >= wanted || problem != null || suspended > 0 || closing) {
+        if (mode != SqliteVault.SyncMode.ON || out >= wanted || !letsEditsOut(problem) || suspended > 0 || closing) {
             return;
         }
         long mine = session;
@@ -644,6 +683,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
         long mine;
         long taken;
         boolean byUser;
+        Set<String> ignore = Set.of();
         synchronized (this) {
             while (!closing && !isDue()) {
                 try {
@@ -684,6 +724,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
                 asked = false;
                 earlyAt = NEVER;
                 takenUp = taken;
+                ignore = Set.copyOf(ignoring);
+                ignoring.clear();
             }
         }
         if (ask) {
@@ -699,7 +741,7 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
                 notifyAll();
             }
         } else {
-            cycle(mine, taken, leave, byUser);
+            cycle(mine, taken, leave, byUser, ignore);
         }
         return true;
     }
@@ -738,17 +780,18 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     }
 
     /** @param leave the wish that this cycle is to fulfil; null for an ordinary cycle */
-    private void cycle(long mine, long taken, Wish leave, boolean byUser) {
+    private void cycle(long mine, long taken, Wish leave, boolean byUser, Set<String> ignore) {
         Report report = null;
         Problem failed = null;
         String why = null;
         boolean stopped = false;
         boolean allOut = false;
         try {
+            work.ignore(ignore);
             report = leave == null ? work.cycle(byUser) : work.leave(leave.token);
             failed = report.problem();
             why = report.detail();
-            allOut = leave == null && (report.published() || failed == null && !report.more() && !work.unpublished());
+            allOut = leave == null && (report.published() || letsEditsOut(failed) && !report.more() && !work.unpublished());
         } catch (RefusedException e) {
             stopped = true; // the vault is locked, or is about to be
         } catch (VaultReadOnlyException e) {

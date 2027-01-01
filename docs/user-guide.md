@@ -431,6 +431,10 @@ if it has one).
 - **On the command line:** `hatch sync enable`, `join`, `now`, `status`, `devices`, `conflicts` and `leave` do the same; see
   [the command line](cli.md). There a vault syncs only while such a command runs.
 - A vault that syncs cannot be re-keyed: stop syncing on all computers first.
+- **"Was this vault re-keyed on another computer?"** A file in the folder is made with a key that this vault does not know. Until you decide, changes
+  of the other computers are not taken in; those made here still go into the folder. If you re-keyed the vault elsewhere, they do not reach the re-keyed
+  one: stop syncing here, add the synced vault anew with its new master passphrase, and keep this vault until you have carried its changes over by
+  hand. If nobody re-keyed it, someone else put the file there: choose *Ignore…* beside it in the **Sync** dialog of the app (the command line only tells).
 
 ## Share some logins with someone
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isFatal, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { HeldSlot, NewDevice, SyncBrought, SyncDetails, SyncDevice, SyncInfo } from "../api/types";
+import type { HeldSlot, NewDevice, PausingFile, SyncBrought, SyncDetails, SyncDevice, SyncInfo } from "../api/types";
 import { useApp } from "../context";
 import { formatDateTime, formatList, t as translate, useI18n, type MessageKey } from "../i18n";
 import { formatDate } from "../lib/format";
@@ -38,6 +38,7 @@ const PROBLEMS = {
   TOO_LARGE: "sync.problem.TOO_LARGE",
   CANNOT_PUBLISH: "sync.problem.CANNOT_PUBLISH",
   LOCAL_FILES: "sync.problem.LOCAL_FILES",
+  OTHER_KEY: "sync.problem.OTHER_KEY",
   READ_ONLY: "sync.problem.READ_ONLY",
   UNEXPECTED: "sync.problem.UNEXPECTED",
 } as const satisfies Record<string, MessageKey>;
@@ -54,6 +55,8 @@ const FILES = {
   REFUSED: "sync.file.REFUSED",
 } as const satisfies Record<string, MessageKey>;
 
+/** Shown of the name of a file in the folder, which anyone who can write there chose. */
+const MAX_FILE = 80;
 /** A computer in use makes a new state every day. */
 const SILENT_MS = 14 * 86_400_000;
 /** How long the details are loaded again for a sync that the user asked for. */
@@ -218,7 +221,7 @@ function sameName(a: string | null, b: string | null): boolean {
   return shown(a) !== "" && shown(a) === shown(b);
 }
 
-type View = "main" | "leave" | "decide" | "remove";
+type View = "main" | "leave" | "decide" | "remove" | "ignore";
 
 /** Sets the folder sync up, says how it goes, ends it, and asks about unlock methods of other computers. */
 export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => void }) {
@@ -230,6 +233,7 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
   const [dirty, setDirty] = useState(false);
   const [chosen, setChosen] = useState<HeldSlot | null>(null);
   const [removing, setRemoving] = useState<SyncDevice | null>(null);
+  const [ignoring, setIgnoring] = useState<PausingFile | null>(null);
   const [changes, setChanges] = useState(0);
   const syncs = info.sync != null;
 
@@ -258,11 +262,19 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
   // count as activity and put the automatic lock off.
   const asked = useRef<{ complete: string | null; problem: string | null; until: number } | null>(null);
   const { state: syncState, complete = null, problem = null } = info.sync ?? {};
+  const lastProblem = useRef(problem);
+  const toldPause = useRef(false);
   useEffect(() => {
+    // Now there is something to decide. Once while the dialog is open, however often a folder comes and goes.
+    const pauses = problem === "OTHER_KEY" && lastProblem.current !== problem && !toldPause.current;
+    if (pauses) toldPause.current = true;
+    lastProblem.current = problem;
     const before = asked.current;
-    if (before === null || syncState === "SYNCING" || (before.complete === complete && before.problem === problem)) return;
-    asked.current = null;
-    if (Date.now() > before.until) return;
+    if (!pauses) {
+      if (before === null || syncState === "SYNCING" || (before.complete === complete && before.problem === problem)) return;
+      asked.current = null;
+      if (Date.now() > before.until) return;
+    }
     const mine = ++reloads.current; // not ended by the next look at the state, which may come before the answer
     api.syncDetails().then(
       (d) => {
@@ -281,6 +293,7 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
     setView("main");
     setChosen(null);
     setRemoving(null);
+    setIgnoring(null);
     setDirty(false);
   }, []);
 
@@ -290,7 +303,7 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
     await refreshInfo(); // whether it syncs is another answer now, so the details are asked for
   };
 
-  const title = view === "leave" ? t("sync.leave.title") : view === "decide" ? t("sync.held.title") : view === "remove" ? t("sync.remove.title") : t("sync.title");
+  const title = view === "leave" ? t("sync.leave.title") : view === "decide" ? t("sync.held.title") : view === "remove" ? t("sync.remove.title") : view === "ignore" ? t("sync.ignore.title") : t("sync.title");
   return (
     <Dialog title={title} onClose={onClose} busy={busy} dirty={dirty} viewKey={`${view}${details === null ? "" : syncs ? "-on" : "-off"}`}>
       {view === "leave" ? (
@@ -308,6 +321,12 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
         <RemoveView device={removing} onRefused={() => setChanges((n) => n + 1)} onBack={back} onBusyChange={setBusy} onDirtyChange={setDirty} onDone={async () => {
           notify(t("sync.remove.done"), "success");
           setChanges((n) => n + 1); // the list of computers is another one
+          back();
+          await refreshInfo();
+        }} />
+      ) : view === "ignore" && ignoring !== null ? (
+        <IgnoreView file={ignoring} onBack={back} onBusyChange={setBusy} onDone={async () => {
+          setChanges((n) => n + 1); // the list is another one, whatever became of it
           back();
           await refreshInfo();
         }} />
@@ -333,6 +352,10 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
           onRemove={(device) => {
             setRemoving(device);
             setView("remove");
+          }}
+          onIgnore={(file) => {
+            setIgnoring(file);
+            setView("ignore");
           }}
         />
       )}
@@ -442,7 +465,7 @@ function SetUpForm({ details, onBusyChange, onDirtyChange, onDone }: {
   );
 }
 
-function Status({ sync, details, held: { list: held, devices: newDevices, failed, reload }, onAsked, onLeave, onDecide, onRemove }: {
+function Status({ sync, details, held: { list: held, devices: newDevices, failed, reload }, onAsked, onLeave, onDecide, onRemove, onIgnore }: {
   sync: SyncInfo;
   details: SyncDetails;
   held: HeldSlots;
@@ -450,6 +473,7 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
   onLeave: () => void;
   onDecide: (change: HeldSlot) => void;
   onRemove: (device: SyncDevice) => void;
+  onIgnore: (file: PausingFile) => void;
 }) {
   const { info, notify, handleError, refreshInfo } = useApp();
   const { t } = useI18n();
@@ -516,6 +540,34 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
           {t("sync.status.now")}
         </button>
       </div>
+      {details.pausing.length > 0 && !stopped ? (
+        <div className="security-section">
+          <h3>
+            <AlertIcon className="icon-inline" /> {t("sync.ignore.heading")}
+          </h3>
+          <p className="small">{t("sync.ignore.lead")}</p>
+          <p className="warning small">
+            <AlertIcon /> <span>{t("sync.ignore.reKeyed")}</span>
+          </p>
+          <ul className="device-slots">
+            {details.pausing.map((file) => (
+              <li key={file.id}>
+                <div>
+                  <strong className="mono"><bdi>{printable(file.file, MAX_FILE)}</bdi></strong>
+                  {file.device !== null ? (
+                    <div className="small muted">
+                      <bdi>{t("sync.ignore.named", { name: deviceName(details.devices.find((d) => d.id === file.device)?.label ?? null, file.device) })}</bdi>
+                    </div>
+                  ) : null}
+                </div>
+                <button type="button" className="button button-sm" onClick={() => onIgnore(file)} aria-label={t("sync.ignore.openLabel", { file: printable(file.file, MAX_FILE) })}>
+                  {t("sync.ignore.open")}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {failed ? (
         <div className="security-section" role="alert">
           <p className="warning small">
@@ -629,7 +681,7 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
               </li>
             ))}
           </ul>
-          {details.otherKey ? (
+          {details.otherKey && details.pausing.length === 0 ? (
             <p className="warning small">
               <AlertIcon /> <span>{t("sync.status.otherKey")}</span>
             </p>
@@ -684,6 +736,52 @@ function broughtText({ added, updated, removed, copies, settings }: SyncBrought)
 function broughtFrom({ at, from }: SyncBrought): string {
   const time = when(at);
   return from.length === 0 ? translate("sync.brought.fromUnknown", { time }) : translate("sync.brought.from", { time, devices: formatList(from.map((f) => deviceName(f.label, f.id))) });
+}
+
+function IgnoreView({ file, onBack, onBusyChange, onDone }: {
+  file: PausingFile;
+  onBack: () => void;
+  onBusyChange: (busy: boolean) => void;
+  onDone: () => Promise<void>;
+}) {
+  const { notify, handleError } = useApp();
+  const { t } = useI18n();
+  const [busy, setBusyState] = useState(false);
+  const setBusy = (value: boolean) => {
+    setBusyState(value);
+    onBusyChange(value);
+  };
+  const ignore = async () => {
+    setBusy(true);
+    try {
+      const result = await api.ignoreSyncFile(file.id);
+      setBusy(false);
+      if (result === "RUNNING") notify(t("sync.ignore.running"), "info");
+      if (result === "GONE") notify(t("sync.ignore.gone"), "info");
+      await onDone();
+    } catch (err) {
+      setBusy(false);
+      handleError(err);
+    }
+  };
+  return (
+    <>
+      <p className="small mono sync-path"><bdi>{printable(file.file, MAX_FILE)}</bdi></p>
+      <p className="small dialog-lead">{t("sync.ignore.text")}</p>
+      <p className="warning small">
+        <AlertIcon /> <span>{t("sync.ignore.warning")}</span>
+      </p>
+      <div className="dialog-actions">
+        <button type="button" className="button" onClick={onBack} disabled={busy} data-autofocus>
+          {t("common.back")}
+        </button>
+        <button type="button" className="button button-danger" onClick={() => void ignore()} disabled={busy}>
+          {busy ? <span className="spinner" aria-hidden="true" /> : null}
+          {t("sync.ignore.confirm")}
+        </button>
+      </div>
+    </>
+  );
 }
 
 function LeaveView({ held, unread, onBack, onBusyChange, onLeft }: {

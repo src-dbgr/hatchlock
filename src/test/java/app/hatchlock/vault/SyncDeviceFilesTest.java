@@ -224,13 +224,17 @@ class SyncDeviceFilesTest {
     void aFileWithAnotherKeyIsToldUnderAnyName() throws Exception {
         byte[] other = otherEpoch(Files.readAllBytes(fileOf(pc)));
         Path stranger = devices.exchange().resolve("0badc0de.hlsync");
-        Files.write(stranger, other);
         SyncCycle cycle = cycle();
         assertEquals(DeviceFile.TAKEN_IN, look(cycle));
+        Files.write(stranger, other);
+        assertEquals(DeviceFile.TAKEN_IN, look(cycle), "it was taken in before");
         assertTrue(cycle.found().otherKey());
         look(cycle);
         assertTrue(cycle.found().otherKey(), "also while it is not read again");
         Files.delete(stranger);
+        look(cycle);
+        assertTrue(cycle.found().otherKey(), "until the user decides");
+        cycle.ignore(java.util.Set.of(cycle.found().pausing().getFirst().id()));
         look(cycle);
         assertFalse(cycle.found().otherKey());
 

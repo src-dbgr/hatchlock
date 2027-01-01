@@ -115,6 +115,13 @@ export interface SyncBrought {
   settings: string[];
 }
 
+/** A file that pauses the sync until the user decides. Anyone who can write the folder can make one. */
+export interface PausingFile {
+  id: string;
+  file: string;
+  device: string | null;
+}
+
 export interface SyncDetails {
   folder: string | null;
   exchange: string | null;
@@ -124,6 +131,8 @@ export interface SyncDetails {
   vaultCopiedBy: string | null;
   /** Files of no known computer seem to be made with another key. */
   otherKey: boolean;
+  /** Files with an unknown key that pause the sync; `device`: the computer whose name the file has. */
+  pausing: PausingFile[];
   /** Since the unlock, the latest first. */
   brought: SyncBrought[];
 }

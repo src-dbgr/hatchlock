@@ -248,6 +248,23 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     /**
+     * Ignores a file that pauses the sync ({@link SyncDetails#pausing}), as long as its content stays the same (concept 7.2). A
+     * sync cycle in the background does it; if the file is another one by then, that one pauses the sync.
+     *
+     * The caller must not hold this object's monitor: this waits up to 3 s for it.
+     *
+     * @throws RefusedException {@link Code#SYNC_OFF} if this computer does not sync the open vault
+     */
+    public SyncIgnored ignoreSyncFile(String id) {
+        SyncSchedule its;
+        synchronized (this) {
+            current.requireSynced();
+            its = schedule;
+        }
+        return its.ignore(id, LEAVE_ANSWERS);
+    }
+
+    /**
      * Stops the sync on this computer (concept folder-sync 8.3); the vault stays as it is. The caller must not hold this
      * object's monitor: a last cycle runs, for which this waits up to 3 s.
      *

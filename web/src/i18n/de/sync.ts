@@ -58,7 +58,7 @@ export const sync: Translation<typeof en> = {
   "sync.file.OLDER": "Die Datei unter seinem Namen ist älter als das, was dieser Tresor schon enthält. Sie wurde ignoriert; vielleicht hat Ihr Synchronisationsdienst sie wiederhergestellt.",
   "sync.file.UNREADABLE": "Die Datei unter seinem Namen ist beschädigt, nicht lesbar oder nicht von Hatchlock. Sie wurde ignoriert.",
   "sync.file.NOT_ITS_OWN": "Die Datei unter seinem Namen enthält den Stand eines anderen Computers.",
-  "sync.file.OTHER_KEY": "Die Datei unter seinem Namen wurde anscheinend mit einem anderen Schlüssel erstellt. Sie wurde ignoriert.",
+  "sync.file.OTHER_KEY": "Die Datei unter seinem Namen wurde anscheinend mit einem anderen Schlüssel erstellt. Sie wurde nicht übernommen.",
   "sync.file.NEWER_VERSION": "Die Datei unter seinem Namen stammt von einer neueren Version. Aktualisieren Sie Hatchlock auf diesem Computer.",
   "sync.file.IMPLAUSIBLE": "Die Datei unter seinem Namen wurde übernommen, aber ihre Nummer kann nicht stimmen.",
   "sync.file.REFUSED": "Die Datei unter seinem Namen liess sich nicht übernehmen: Sie passt nicht zu diesem Tresor, oder Platz oder Speicher reichen nicht.",
@@ -88,8 +88,23 @@ export const sync: Translation<typeof en> = {
     "Hatchlock kann nicht in den Synchronisationsordner schreiben. Prüfen Sie den freien Platz und Ihre Berechtigungen.",
   "sync.problem.LOCAL_FILES":
     "Hatchlock kann seine eigenen Dateien auf diesem Computer nicht lesen oder schreiben. Prüfen Sie den freien Platz und Ihre Berechtigungen.",
+  "sync.problem.OTHER_KEY":
+    "Eine Datei im Synchronisationsordner wurde mit einem Schlüssel erstellt, den dieser Tresor nicht kennt. Bis Sie entscheiden, werden die Änderungen der anderen Computer nicht übernommen. Die von hier kommen weiterhin in den Ordner.",
   "sync.problem.READ_ONLY": "Der Tresor ist hier schreibgeschützt, darum wird nichts synchronisiert.",
   "sync.problem.UNEXPECTED": "Ein unerwarteter Fehler hat die Synchronisation angehalten. Hatchlock versucht es von selbst wieder.",
+
+  "sync.ignore.heading": "Wurde dieser Tresor auf einem anderen Computer neu verschlüsselt?",
+  "sync.ignore.lead": "Diese Dateien wurden mit einem anderen Schlüssel erstellt, wie nach «Ist etwas bekannt geworden?» auf einem anderen Computer. Eine solche Datei kann aber jeder hineinlegen, der in den Synchronisationsordner schreiben kann.",
+  "sync.ignore.reKeyed": "Wenn ja: Änderungen von hier kommen im neu verschlüsselten Tresor nicht an. Beenden Sie die Synchronisation hier, und fügen Sie den synchronisierten Tresor dann im Tresormenü neu hinzu, mit seinem neuen Master-Passwort. Behalten Sie diesen Tresor, bis Sie seine Änderungen von Hand übertragen haben.",
+  "sync.ignore.named": "unter dem Namen von {name}",
+  "sync.ignore.open": "Ignorieren …",
+  "sync.ignore.openLabel": "Datei ignorieren: {file}",
+  "sync.ignore.title": "Diese Datei ignorieren?",
+  "sync.ignore.text": "Die Synchronisation geht dann ohne sie weiter. Ändert sich die Datei, fragt Hatchlock wieder.",
+  "sync.ignore.warning": "Tun Sie das nur, wenn niemand diesen Tresor auf einem anderen Computer neu verschlüsselt hat. Nach einem Neuverschlüsseln, weil etwas bekannt wurde, könnte sonst jemand mit dem alten Schlüssel Änderungen in diesen Tresor einschleusen.",
+  "sync.ignore.confirm": "Datei ignorieren",
+  "sync.ignore.running": "Hatchlock ignoriert die Datei, sobald es in den Ordner schauen kann.",
+  "sync.ignore.gone": "Diese Datei ist nicht die, die zuletzt gefunden wurde. Die Liste wurde neu geladen.",
 
   "sync.leave.open": "Hier beenden …",
   "sync.leave.title": "Synchronisation auf diesem Computer beenden?",

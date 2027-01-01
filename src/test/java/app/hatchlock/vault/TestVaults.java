@@ -125,4 +125,15 @@ public final class TestVaults {
         }
         throw new IllegalStateException("No locatable typo at position " + position);
     }
+
+    /** A file as another key would make it, which nobody can open here. */
+    public static byte[] unknown(byte[] file, int key, int content) throws Exception {
+        app.hatchlock.sync.Envelope.Header header = app.hatchlock.sync.Envelope.parse(file);
+        byte[] salt = header.unlock().tokenSalt().clone();
+        salt[0] ^= (byte) key;
+        byte[] payload = new byte[4096];
+        payload[7] = (byte) content;
+        return app.hatchlock.sync.Envelope.encode(new byte[32], header.dev(), header.seq(), header.ident(), new app.hatchlock.sync.Envelope.Unlock(salt,
+                header.unlock().m(), header.unlock().t(), header.unlock().p(), header.unlock().slots()), payload);
+    }
 }

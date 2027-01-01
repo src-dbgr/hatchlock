@@ -396,7 +396,7 @@ below are all the server sends (a test checks this list against the server and t
 | `SYNC_DEVICE_REFUSED` | 409 | `problem`: `NOT_SYNCED` · `GONE` · `REMOVED` · `LEAVING` · `REMOVED_FULL` | `POST /api/sync/devices/remove`; nothing changed |
 | `SYNC_JOINING` | 409 |  | `POST /api/sync/join` while another join runs |
 | `SYNC_JOIN_CHOICE` | 409 | `choices`, `unopened`, `unread`, `tooMany` | see `POST /api/sync/join`; nothing was created |
-| `SYNC_OFF` | 409 |  | `POST /api/sync/now`, `/api/sync/slots…` or `/api/sync/new-devices…` for a vault that this computer does not sync |
+| `SYNC_OFF` | 409 |  | `POST /api/sync/now`, `/api/sync/ignore`, `/api/sync/slots…` or `/api/sync/new-devices…` for a vault that this computer does not sync |
 | `SYNC_SETUP_REFUSED` | 409 | `problem`: `LABEL` · `FOLDER` · `NO_ANSWER` · `BUSY` · `VAULT_IN_FOLDER` · `EXCHANGE` · `EXCHANGE_TAKEN` · `REGISTRY_FULL` · `NO_ROOM` · `DAMAGED_STATE` · `NO_SNAPSHOT` · `NOT_DOWNLOADED` · `DAMAGED_SNAPSHOT` · `NAME_A_FILE` · `NOT_ALL_TRIED` | see `POST /api/sync` and, for the last five, `POST /api/sync/join`; nothing was changed |
 | `TAG_EMPTY` | 400 | `what`: `tag` · `newName` | `POST /api/tags/rename` with an empty tag |
 | `TAG_INVALID_CHARACTER` | 400 |  | a tag with a comma, control or format character, or not in NFC |
@@ -740,7 +740,7 @@ Older versions (instance file `proto=1`) listen on `127.0.0.1` only, accept
 - `sync`: while the vault is unlocked and syncs through a folder on this computer, `null` otherwise:
   `{ "state": "SYNCING" | "SYNCED" | "PAUSED", "problem": null, "complete": "<ISO-8601>", "waiting": false }`.
   `problem` says why it is paused: `NO_FOLDER`, `REMOVED`, `LEAVING`, `SPLIT`, `OWN_FILE_UNREAD`, `NO_MEMORY`,
-  `VAULT_REFUSED`, `REGISTRY`, `TOO_LARGE`, `CANNOT_PUBLISH`, `LOCAL_FILES`, `READ_ONLY` or `UNEXPECTED`
+  `VAULT_REFUSED`, `REGISTRY`, `TOO_LARGE`, `CANNOT_PUBLISH`, `LOCAL_FILES`, `OTHER_KEY` (see `pausing` in `GET /api/sync`), `READ_ONLY` or `UNEXPECTED`
   (`SyncCycle.Problem`). `complete`: when everything was last taken in and published, `null` if not yet in this
   unlock. `waiting`: an edit has not reached the folder yet, or may not have.
 - `merges`: a number that only means something compared with an earlier one: another number says that the sync merged a change of
@@ -1174,7 +1174,7 @@ be a dead network share, so no request waits longer than about 10 seconds for it
 #### `GET /api/sync` – how this computer syncs the open vault
 → `200 { "folder": "/home/me/Dropbox", "exchange": "family", "label": "MacBook",
 "devices": [{ "id": "3f9c01ab", "label": "MacBook", "added": "<ISO-8601>", "self": true, "heard": null, "file": null }], "vaultCopiedBy": null,
-"otherKey": false, "brought": [{ "at": "<ISO-8601>", "from": [{ "id": "a07e55d2", "label": "iMac" }], "added": 2, "updated": 1, "removed": 0, "copies": 0, "settings": [] }] }`
+"otherKey": false, "pausing": [], "brought": [{ "at": "<ISO-8601>", "from": [{ "id": "a07e55d2", "label": "iMac" }], "added": 2, "updated": 1, "removed": 0, "copies": 0, "settings": [] }] }`
 - `folder` (the sync folder), `exchange` (the vault's folder in it) and `label` (this computer's name) are `null` and
   `devices` is empty if this computer does not sync the vault.
 - `devices`: the computers that sync the vault, without removed ones; `self` is this one. A label comes from the other computer.
@@ -1185,6 +1185,10 @@ be a dead network share, so no request waits longer than about 10 seconds for it
     cannot be read), `NOT_ITS_OWN` (the state of another computer), `OTHER_KEY` (seems to be made with another key), `NEWER_VERSION`, `IMPLAUSIBLE` (taken
     in, but its number cannot be right) or `REFUSED` (the vault cannot take it in). Anyone who can write the folder can put a file there: say "the file under its name".
 - `otherKey`: files under other names seem to be made with another key, by their headers, which anyone can write.
+- `pausing`: `[{ "id": "<32 hex digits>", "file": "a07e55d2.hlsync", "device": "a07e55d2" }]`, at most 16 files with a key that this vault never had: another
+  computer may have re-keyed the vault, or someone who can write the folder made them. While there is one (`problem` `OTHER_KEY`), nothing of the other
+  computers is merged; changes made here still go into the folder. Only the user ends it, for each file, also if the file is gone by now. `device`: the
+  computer whose name the file has, `null` for any other name; it says nothing about who made it.
 - `brought`: the last 20 syncs since the unlock that took something in, the latest first, kept in memory only; one that was interrupted or ended with an unexpected error
   may be missing. `from`: the computers whose files were merged, not
   necessarily those that changed something; `label` is `null` if it is not known any more, and the list may be empty.
@@ -1217,6 +1221,16 @@ At most 6 times within an hour, since each may cost memory that is not freed; fu
 While an earlier sync still waits for a folder that does not answer, also one that was left since, nothing else syncs until the
 folder answers or the app is started again.
 → `204` · `409 SYNC_OFF` this computer does not sync the vault.
+
+#### `POST /api/sync/ignore` – let the sync go on without a file that pauses it
+Body `{ "id": "<id from pausing>" }`. The file is ignored as long as its content stays the same; any other content with an unknown key pauses the
+sync again. Ask first: after a re-key elsewhere, whoever has the former key could slip changes into this vault.
+→ `200 { "result": "DONE" | "GONE" | "RUNNING" }`; then load `GET /api/sync` again.
+- `DONE`: this file does not pause the sync any more; another one may, also one of the same name.
+- `GONE`: the last sync did not find it under this `id`: nothing changed.
+- `RUNNING`: no result within 3 seconds. The next sync that gets to look into the folder does it, unless the vault is locked before. Also while the folder cannot be opened.
+
+· `409 SYNC_OFF` · `423`.
 
 #### `POST /api/sync/leave` – stop syncing on this computer
 Body `{ "tellOthers": true }`: brings the last changes to the others, marks this computer as removed for them, then forgets the folder. `false`

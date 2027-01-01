@@ -395,6 +395,15 @@ public final class ExchangeFolder implements Closeable {
      */
     public Pulled read(String name, String epoch, Supplier<byte[]> snapshotKey, Path temporaryFolder,
                          Predicate<Envelope.Header> known) throws IOException {
+        return read(name, epoch, snapshotKey, temporaryFolder, known, other -> false);
+    }
+
+    /**
+     * @param hashed asked for a file of another epoch: whether it is to be read to its end for its {@link Pulled#sha256}. Nothing
+     *               of it is kept
+     */
+    public Pulled read(String name, String epoch, Supplier<byte[]> snapshotKey, Path temporaryFolder,
+                         Predicate<Envelope.Header> known, Predicate<Envelope.Header> hashed) throws IOException {
         bytesRead = 0;
         try {
             Stat named = access.stat(name);
@@ -406,7 +415,7 @@ public final class ExchangeFolder implements Closeable {
             }
             long file = access.open(name);
             try {
-                return read(name, file, epoch, snapshotKey, temporaryFolder, known);
+                return read(name, file, epoch, snapshotKey, temporaryFolder, known, hashed);
             } finally {
                 closeQuietly(file);
             }
@@ -426,7 +435,7 @@ public final class ExchangeFolder implements Closeable {
     }
 
     private Pulled read(String name, long file, String epoch, Supplier<byte[]> snapshotKey, Path temporaryFolder,
-                          Predicate<Envelope.Header> known) throws IOException {
+                          Predicate<Envelope.Header> known, Predicate<Envelope.Header> hashed) throws IOException {
         Stat stat = access.stat(file); // of the open file: what the name stood for a moment ago does not count
         if (!stat.regular() || !stat.local()) {
             return refused(name, stat.regular() ? Status.NOT_DOWNLOADED : Status.NOT_REGULAR, stat);
@@ -458,12 +467,32 @@ public final class ExchangeFolder implements Closeable {
             return refused(name, other ? Status.NOT_A_SNAPSHOT : Status.DAMAGED, e.reason(), null, stat);
         }
         if (!header.epochHex().equals(epoch)) {
-            return refused(name, Status.OTHER_EPOCH, null, header, stat);
+            return hashed.test(header) ? hash(name, file, stat, header)
+                    : refused(name, Status.OTHER_EPOCH, null, header, stat);
         }
         if (known.test(header)) {
             return refused(name, Status.KNOWN, null, header, stat);
         }
         return copy(name, file, stat, header, snapshotKey, temporaryFolder);
+    }
+
+    /** Of a file whose header, which lies in the buffer, names another epoch. */
+    private Pulled hash(String name, long file, Stat stat, Envelope.Header header) throws IOException {
+        MessageDigest whole = sha256();
+        whole.update(buffer, 0, header.headerLength());
+        for (long left = stat.stamp().size() - header.headerLength(); left > 0; ) {
+            int count = readOn(file, 0, (int) Math.min(left, buffer.length));
+            if (count <= 0) {
+                return refused(name, Status.CHANGING, stat);
+            }
+            whole.update(buffer, 0, count);
+            left -= count;
+        }
+        if (readOn(file, 0, 1) > 0 || changed(file, stat)) {
+            return refused(name, Status.CHANGING, stat);
+        }
+        return new Pulled(name, Status.OTHER_EPOCH, null, header, stat.stamp().size(), bytesRead,
+                HexFormat.of().formatHex(whole.digest()), null, stat.stamp());
     }
 
     /** Copies the payload, then computes the tag over the copy, whose bytes are those used later; the buffer holds the header. */

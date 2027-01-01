@@ -117,6 +117,16 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
         return new LocalRecord(counters, folder.hearing(devices));
     }
 
+    /** Without this file of an unknown epoch, its content ignored if that is known (SHA-256); only with folder sync. */
+    public LocalRecord ignoring(Stranger file, String sha256) {
+        return new LocalRecord(counters, folder.ignoring(file, sha256));
+    }
+
+    /** With a file of an unknown epoch that pauses the sync; only with folder sync. */
+    public LocalRecord pausedBy(Stranger file, java.util.Set<String> computers) {
+        return new LocalRecord(counters, folder.pausedBy(file, computers));
+    }
+
     /** Whether this device syncs this vault through a folder; not if the setup was made for another sync id. */
     public boolean syncs(LiveState live) {
         return folder != null && belongsTo(live);
@@ -141,7 +151,8 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
                 folder == null || !belongsTo(live) ? List.of() : folder.retire(),
                 folder == null || !belongsTo(live) ? null : folder.waiting(),
                 folder == null || !belongsTo(live) ? List.of() : folder.known(),
-                folder == null || !belongsTo(live) ? java.util.Collections.emptySortedMap() : folder.heard());
+                folder == null || !belongsTo(live) ? java.util.Collections.emptySortedMap() : folder.heard(),
+                folder == null || !belongsTo(live) ? List.of() : folder.ignored(), List.of());
         return new LocalRecord(DeviceCounters.none(device), setup.renewed(device(), live));
     }
 

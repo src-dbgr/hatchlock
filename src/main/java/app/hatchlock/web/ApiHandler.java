@@ -444,18 +444,27 @@ final class ApiHandler implements HttpHandler {
 
     /** GET /api/sync: how this computer syncs the open vault; {@code folder} null if it does not. */
     record SyncDetailsDto(String folder, String exchange, String label, List<SyncDeviceDto> devices, String vaultCopiedBy,
-                          boolean otherKey, List<BroughtDto> brought) {
+                          boolean otherKey, List<PausingDto> pausing, List<BroughtDto> brought) {
         static SyncDetailsDto of(app.hatchlock.vault.SyncDetails d) {
             return new SyncDetailsDto(d.folder(), d.exchange(), d.label(), d.devices().stream()
                     .map(e -> new SyncDeviceDto(e.id(), e.label(), e.added().toString(), e.self(),
                             e.heard() == null ? null : e.heard().toString(), e.file() == null ? null : e.file().name())).toList(),
-                    d.vaultCopiedBy(), d.otherKey(), d.brought().stream().map(b -> new BroughtDto(b.at().toString(),
+                    d.vaultCopiedBy(), d.otherKey(),
+                    d.pausing().stream().map(p -> new PausingDto(p.id(), p.file(), p.device())).toList(), d.brought().stream().map(b -> new BroughtDto(b.at().toString(),
                             b.from().stream().map(s -> new SyncSourceDto(s.id(), s.label())).toList(), b.added(), b.updated(),
                             b.removed(), b.copies(), b.settings())).toList());
         }
     }
 
     record SyncDeviceDto(String id, String label, String added, boolean self, String heard, String file) {
+    }
+
+    /** A file whose unknown key pauses the sync; {@code device} null if it has no computer's name. */
+    record PausingDto(String id, String file, String device) {
+    }
+
+    /** POST /api/sync/ignore. */
+    record SyncIgnoreRequest(String id) {
     }
 
     /** What one sync took in from other computers. */
@@ -1142,6 +1151,15 @@ final class ApiHandler implements HttpHandler {
                 requireUnlocked();
                 vaults.syncNow();
                 Http.sendNoContent(exchange);
+            }
+            case "POST /api/sync/ignore" -> {
+                requireVaults();
+                requireUnlocked();
+                String id = Http.readJson(exchange, SyncIgnoreRequest.class).id();
+                if (id == null) {
+                    throw new IllegalArgumentException("id is missing");
+                }
+                Http.sendJson(exchange, 200, Map.of("result", vaults.ignoreSyncFile(id).name()));
             }
             case "POST /api/sync/leave" -> leaveSync(exchange);
             case "POST /api/sync/join" -> joinSync(exchange, asked);

@@ -88,6 +88,7 @@ class SyncScheduleTest {
         private volatile int heap;
         private volatile int asked;
         private volatile boolean lastByUser;
+        private volatile Set<String> ignored = Set.of();
         private SyncSchedule schedule;
 
         private void start(Times times) {
@@ -120,6 +121,11 @@ class SyncScheduleTest {
                 @Override
                 public SyncCycle.Look look() {
                     return found;
+                }
+
+                @Override
+                public void ignore(Set<String> files) {
+                    ignored = files;
                 }
 
                 @Override
@@ -256,6 +262,51 @@ class SyncScheduleTest {
             return schedule.overview();
         }
 
+        /** Only the others' changes stay out: an edit gets into the folder, and the user's lock waits for it. */
+        @Test
+        void aFileWithAnUnknownKeyHoldsNoEditBack() throws Exception {
+            cycle = () -> report(Problem.OTHER_KEY, false, false);
+            start(only(LONG, LONG, LONG, Duration.ZERO));
+            schedule.unlocked();
+            until("the pause", () -> "OTHER_KEY".equals(schedule.overview().problem()));
+            assertFalse(schedule.overview().waiting(), "nothing was left from before");
+            cycle = () -> report(Problem.OTHER_KEY, true, false);
+            schedule.committed();
+            assertTrue(schedule.overview().waiting());
+            schedule.finish(Duration.ofSeconds(10));
+            assertFalse(schedule.overview().waiting());
+            assertEquals(2, count());
+        }
+
+        @Test
+        void aFileIsIgnoredByTheNextCycle() throws Exception {
+            found = new SyncCycle.Look(java.util.Map.of(), true, List.of(new SyncDetails.Pausing("a", "x.hlsync", null)));
+            cycle = () -> report(Problem.OTHER_KEY, false, false);
+            start(only(LONG, LONG, LONG, LONG));
+            schedule.unlocked();
+            until("the pause", () -> schedule.describe(VAULT).pausing().size() == 1);
+            assertEquals(SyncIgnored.GONE, schedule.ignore("b", Duration.ofSeconds(10)));
+            quiet(1);
+            assertEquals(SyncIgnored.RUNNING, schedule.ignore("a", Duration.ofMillis(50)));
+            until("a cycle with the wish", () -> count() == 2 && ignored.equals(Set.of("a")));
+            SyncCycle.Look before = found;
+            cycle = () -> {
+                found = SyncCycle.Look.NOTHING;
+                return report(Problem.NO_FOLDER, false, false);
+            };
+            assertEquals(SyncIgnored.RUNNING, schedule.ignore("a", Duration.ofMillis(300)), "nobody looked");
+            until("the cycle", () -> count() == 3 && "NO_FOLDER".equals(schedule.overview().problem()));
+            assertEquals(SyncIgnored.RUNNING, schedule.ignore("a", Duration.ofMillis(300)), "nor now");
+            until("the next", () -> count() == 4);
+            cycle = () -> {
+                found = new SyncCycle.Look(java.util.Map.of(), false, before.pausing().subList(0, 0));
+                return report(null, false, false);
+            };
+            assertEquals(SyncIgnored.DONE, schedule.ignore("a", Duration.ofSeconds(10)));
+            schedule.syncNow();
+            until("one without", () -> count() == 6 && ignored.isEmpty());
+        }
+
         /** What an earlier cycle found must not decide while the one that the user asked for looks. */
         @Test
         void whatWasTakenInIsOpenUntilTheCycleTheUserAskedForHasEnded() throws Exception {
@@ -284,7 +335,7 @@ class SyncScheduleTest {
 
         private static final SyncDetails VAULT = new SyncDetails("/cloud", "family", "mac", List.of(
                 new SyncDetails.Device("cccccccc", "mac", java.time.Instant.EPOCH, true, null, null),
-                new SyncDetails.Device("aaaaaaaa", "pc", java.time.Instant.EPOCH, false, null, null)), null, false, List.of());
+                new SyncDetails.Device("aaaaaaaa", "pc", java.time.Instant.EPOCH, false, null, null)), null, false, List.of(), List.of());
 
         private static Report brought(int updated, List<String> from, List<String> settings) {
             return new Report(null, null, List.of(), new SnapshotsOutcome(List.of(), true, false, 0, updated, 0, List.of(), settings,
@@ -295,7 +346,7 @@ class SyncScheduleTest {
         @Test
         void whatWasFoundIsShownUntilTheNextCycleHasEndedOrTheVaultIsLocked() throws Exception {
             takenIn = Set.of("aaaaaaaa");
-            found = new SyncCycle.Look(java.util.Map.of("aaaaaaaa", SyncDetails.DeviceFile.TAKEN_IN), true);
+            found = new SyncCycle.Look(java.util.Map.of("aaaaaaaa", SyncDetails.DeviceFile.TAKEN_IN), true, List.of());
             started();
             CountDownLatch slow = new CountDownLatch(1);
             cycle = () -> {

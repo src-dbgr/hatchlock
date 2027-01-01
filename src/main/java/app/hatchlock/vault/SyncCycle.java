@@ -7,6 +7,7 @@ import app.hatchlock.sync.ExchangeFolder;
 import app.hatchlock.sync.ExchangeFolder.Pulled;
 import app.hatchlock.sync.Sequences;
 import app.hatchlock.sync.Sequences.Publish;
+import app.hatchlock.sync.Stranger;
 import app.hatchlock.sync.SyncSetupException;
 import app.hatchlock.vault.SnapshotsOutcome.Verdict;
 import app.hatchlock.vault.SqliteVault.SyncView;
@@ -89,6 +90,12 @@ final class SyncCycle {
         CANNOT_PUBLISH,
         /** A file on this computer cannot be read or written. */
         LOCAL_FILES,
+        /**
+         * A file in the folder is, or was, made with a key that this vault never had: another computer may have re-keyed the
+         * vault. The others' files are not merged until the user decides, since whoever has the former key could have made
+         * them; this computer's edits still go out (concept 7.2).
+         */
+        OTHER_KEY,
         /** This version, or anyone on this computer, may not write the vault. */
         READ_ONLY,
         /** An error that no rule foresees. */
@@ -162,6 +169,22 @@ final class SyncCycle {
         private boolean refused;
         /** How often this computer could not take the file in. */
         private int localErrors;
+        /** The file as it was listed when its header was last looked at for its epoch, and when that was. */
+        private ExchangeFolder.Entry looked;
+        private Instant lookedAt;
+        /** Its header then, if it is a file that the user ignores. */
+        private Key ignored;
+        /** A file whose header could not be read, and since when that is counted: every run tries again, which costs little. */
+        private ExchangeFolder.Entry unseen;
+        private Instant unseenAt;
+
+        boolean isCounted(ExchangeFolder.Entry now, Instant at) {
+            return now.equals(unseen) && !at.isBefore(unseenAt) && at.isBefore(unseenAt.plus(HOUR));
+        }
+
+        boolean isLookedAt(ExchangeFolder.Entry now, Instant at) {
+            return now.equals(looked) && !at.isBefore(lookedAt) && at.isBefore(lookedAt.plus(HOUR));
+        }
 
         /** The time of a file may come from another computer: after an hour the header is read again all the same. */
         boolean waits(ExchangeFolder.Entry now, Instant at) {
@@ -210,6 +233,10 @@ final class SyncCycle {
     private Instant ownVerifiedAt;
     /** Since files could not be taken in: all of a cycle together may have been too much for the disk. */
     private boolean oneAtATime;
+    /** The files that pause the sync, as they are on record; read anew by every run. */
+    private List<Stranger> strangers = List.of();
+    /** Files that the user wants to be ignored, by {@link Stranger#id}; kept until a cycle looks into the folder. */
+    private final Set<String> wishes = new HashSet<>();
     private long cycleBytes = CYCLE_BYTES;
     private long maxWrongTagBytes = WRONG_TAG_BYTES;
     private java.util.function.Consumer<List<Pulled>> beforeMerge = files -> {
@@ -217,6 +244,8 @@ final class SyncCycle {
     private ReadHook beforeRead = name -> {
     };
     private Runnable beforePublish = () -> {
+    };
+    private Runnable afterPublish = () -> {
     };
 
     SyncCycle(SqliteVault vault, InstantSource clock) {
@@ -249,6 +278,11 @@ final class SyncCycle {
     /** Test hook: runs between making the snapshot and putting it into the folder. */
     void beforePublishForTest(Runnable hook) {
         beforePublish = hook;
+    }
+
+    /** Test hook: runs right after the snapshot got into the folder. */
+    void afterPublishForTest(Runnable hook) {
+        afterPublish = hook;
     }
 
     private static <K, V> Map<K, V> bounded() {
@@ -312,9 +346,18 @@ final class SyncCycle {
      * @param files    by the id of every other device in the registry, also of removed ones and of ids that this
      *                 computer used before
      * @param otherKey whether a file under another name seems to be made with another key, by its header, which anyone can write
+     * @param pausing  the files that keep the others' from being merged ({@link Problem#OTHER_KEY})
      */
-    record Look(Map<String, DeviceFile> files, boolean otherKey) {
-        static final Look NOTHING = new Look(Map.of(), false);
+    record Look(Map<String, DeviceFile> files, boolean otherKey, List<SyncDetails.Pausing> pausing) {
+        static final Look NOTHING = new Look(Map.of(), false, List.of());
+    }
+
+    /**
+     * The user wants these files to be ignored ({@link SyncDetails.Pausing#id}): the next run that gets to look into the folder
+     * does so with each that is still the one that was found.
+     */
+    synchronized void ignore(Set<String> files) {
+        wishes.addAll(files);
     }
 
     /** What the last run found; nothing if it did not get so far. */
@@ -324,20 +367,22 @@ final class SyncCycle {
 
     private void findFiles(SyncView view, ExchangeFolder.Scan scan) {
         Map<String, DeviceFile> files = new HashMap<>();
-        Set<String> canonical = new HashSet<>();
-        for (String id : view.devices()) {
-            String file = ExchangeFolder.nameOf(id);
-            canonical.add(file);
+        Map<String, String> canonical = new HashMap<>();
+        view.devices().forEach(id -> canonical.put(ExchangeFolder.nameOf(id), id));
+        List<SyncDetails.Pausing> pausing = strangers.stream()
+                .map(one -> new SyncDetails.Pausing(one.id(), one.file(), canonical.get(one.file()))).toList();
+        canonical.forEach((file, id) -> {
             if (!id.equals(view.device())) {
-                files.put(id, fileOf(id, file, scan));
+                files.put(id, pausing.stream().anyMatch(one -> one.file().equals(file)) ? DeviceFile.OTHER_KEY
+                        : fileOf(id, file, scan));
             }
-        }
-        boolean otherKey = false;
+        });
+        boolean otherKey = pausing.stream().anyMatch(one -> one.device() == null);
         for (Map.Entry<String, Name> one : names.entrySet()) {
             otherKey |= one.getValue().settled == null && one.getValue().status == ExchangeFolder.Status.OTHER_EPOCH
-                    && !canonical.contains(one.getKey());
+                    && !canonical.containsKey(one.getKey());
         }
-        look = new Look(Map.copyOf(files), otherKey);
+        look = new Look(Map.copyOf(files), otherKey, pausing);
     }
 
     private DeviceFile fileOf(String id, String file, ExchangeFolder.Scan scan) {
@@ -392,6 +437,13 @@ final class SyncCycle {
         changing = names;
     }
 
+    private java.util.function.Predicate<String> unreadable = name -> false;
+
+    /** Test hook: files that cannot be opened when their header is looked at. */
+    void unreadableForTest(java.util.function.Predicate<String> names) {
+        unreadable = names;
+    }
+
     /** What one run has done so far. */
     private static final class Progress {
         private final List<Refused> refused = new ArrayList<>();
@@ -403,6 +455,8 @@ final class SyncCycle {
         /** What kept the others' files out, but not this device's own from being published. */
         private Problem problem;
         private String detail;
+        /** Whether a file of an unknown epoch keeps the others' files out. */
+        private boolean paused;
 
         Report report(Problem problem, String detail) {
             return new Report(problem, detail, List.copyOf(refused), merged, published, more,
@@ -551,7 +605,13 @@ final class SyncCycle {
                     leaveOthers(folder, view, progress, pulled, e, now);
                 }
                 vault.requireSyncToken(token); // the folder may have taken long: nothing is merged into a later unlock
+                if (progress.paused) { // found only after some were read: they are read again once that is over
+                    forget(pulled, own -> own.equals(ExchangeFolder.nameOf(device)));
+                }
                 settleByHeader(pulled, progress, now);
+                if (progress.paused) { // another computer's under this one's name: not merged, but replaced
+                    forget(pulled, name -> false);
+                }
                 Own own = own(view, progress.scan);
                 boolean held = isHeld(own, now);
                 // an unpublished vault is merged alone too: its own vectors, slots and settings must be up to date first
@@ -585,7 +645,29 @@ final class SyncCycle {
             }
             break;
         }
+        if (progress.paused && progress.problem == null) {
+            progress.problem = Problem.OTHER_KEY;
+            progress.detail = "A file in the sync folder is made with a key that this vault never had";
+        }
         return publish(folder, view, progress, mayPublish, now);
+    }
+
+    private void forget(List<Pulled> pulled, java.util.function.Predicate<String> but) {
+        pulled.removeIf(file -> {
+            if (but.test(file.name())) {
+                return false;
+            }
+            delete(file.payload());
+            Name name = names.get(file.name());
+            if (file.name().equals(ExchangeFolder.nameOf(device))) {
+                name.status = ExchangeFolder.Status.KNOWN;
+                name.claimed = Key.of(file.header());
+            } else {
+                name.file = null;
+                name.status = null;
+            }
+            return true;
+        });
     }
 
     /** This computer cannot take the others' files in right now: its own edits must get out all the same. */
@@ -625,6 +707,7 @@ final class SyncCycle {
             names.clear();
             verdicts.clear();
             waiting.clear();
+            wishes.clear();
             split = false;
         }
     }
@@ -678,17 +761,24 @@ final class SyncCycle {
             wrongTagBytes = 0;
             othersOpened = 0;
         }
+        strangers = view.strangers(); // asking the vault again would cost every idle run
+        progress.paused = !strangers.isEmpty();
         if (pulling.waits(now)) {
             progress.problem = Problem.LOCAL_FILES;
             progress.detail = pullDetail;
             claimOwn(folder, view, scan, now);
             return;
         }
+        Set<String> opened = findStrangers(folder, view, canonical, scan, now);
+        boolean paused = !strangers.isEmpty();
         Path local = null;
         Set<Key> taken = new HashSet<>();
         for (ExchangeFolder.Entry file : byLocalErrors(scan.files())) {
             Name name = names.computeIfAbsent(file.name(), n -> new Name());
             boolean isOwn = file.name().equals(own);
+            if (paused && (!isOwn || file.equals(name.file) && name.claimed != null && name.status == ExchangeFolder.Status.KNOWN)) {
+                continue; // or another computer's under this one's name, which waits to be replaced
+            }
             boolean mayVerify = ownVerifiedAt == null || now.isBefore(ownVerifiedAt)
                     || !now.isBefore(ownVerifiedAt.plus(OWN_VERIFIED));
             boolean replaced = isOwn && (!file.equals(name.file) || ownUnverified && mayVerify && name.settled != null); // judged as it is now, or nothing is published
@@ -699,7 +789,7 @@ final class SyncCycle {
             if (isOwn && !mayVerify && name.status == ExchangeFolder.Status.DAMAGED && file.equals(name.file)) {
                 continue; // its header would not tell
             }
-            if (!canonical.contains(file.name()) && othersOpened >= OTHERS_OPENED) {
+            if (!canonical.contains(file.name()) && othersOpened >= OTHERS_OPENED && !opened.contains(file.name())) {
                 continue; // until the hour is over
             }
             if (wrongTagBytes >= maxWrongTagBytes && name.settled == null
@@ -739,7 +829,12 @@ final class SyncCycle {
                 one = new Pulled(one.name(), ExchangeFolder.Status.CHANGING, null, null, one.size(), one.bytesRead(), null, null, null);
             }
             progress.bytesRead += one.bytesRead();
-            othersOpened += canonical.contains(file.name()) ? 0 : 1;
+            othersOpened += canonical.contains(file.name()) || opened.contains(file.name()) ? 0 : 1;
+            if (one.status() == ExchangeFolder.Status.OTHER_EPOCH && vault.isUnknownEpoch(one.header())
+                    && !Key.of(one.header()).equals(name.ignored)) {
+                lookAt(folder, view, canonical, file.name(), null); // replaced since, or it could not be read
+                paused = !strangers.isEmpty();
+            }
             name.file = file;
             name.readAt = now;
             name.status = one.status();
@@ -774,9 +869,94 @@ final class SyncCycle {
                 }
             }
         }
+        progress.paused = !strangers.isEmpty();
         if (oneAtATime && scan.first() == ExchangeFolder.Presence.FILE && !scan.files().getFirst().equals(names.get(own).file)) {
             claimOwn(folder, view, scan, now); // passed over since an error here; for a budget, the 2 minutes of an unread file count
         }
+    }
+
+    /**
+     * Looks at the header of every file that changed, before any is taken in: one of an epoch that the vault never had is put on
+     * record, unless the user ignores exactly its content. From then on the others' files are not merged until the user
+     * decides, whatever becomes of that file: whoever has the former key could take it away or replace it (concept 7.2).
+     * What is out of reach here (beyond {@link ExchangeFolder#MAX_FILES} or {@link #OTHERS_OPENED}) is not looked at.
+     *
+     * @return the names that were opened
+     */
+    private Set<String> findStrangers(ExchangeFolder folder, SyncView view, Set<String> canonical, ExchangeFolder.Scan scan,
+                                      Instant now) throws IOException {
+        Set<String> opened = new HashSet<>();
+        boolean all = !wishes.isEmpty(); // not every file found room on the record
+        if (all) {
+            for (Stranger one : strangers) {
+                if (wishes.contains(one.id())) {
+                    lookAt(folder, view, canonical, one.file(), one);
+                    opened.add(one.file());
+                }
+            }
+            wishes.clear();
+            names.values().stream().filter(name -> name.ignored == null).forEach(name -> name.looked = null);
+        }
+        for (ExchangeFolder.Entry file : scan.files()) {
+            Name name = names.computeIfAbsent(file.name(), n -> new Name());
+            boolean other = !canonical.contains(file.name()) && !name.isCounted(file, now);
+            if (name.isLookedAt(file, now) || opened.contains(file.name()) || other && !all && othersOpened >= OTHERS_OPENED
+                    || file.equals(name.looked) && wrongTagBytes >= maxWrongTagBytes) { // an ignored one would not be recognised
+                continue;
+            }
+            othersOpened += other ? 1 : 0;
+            opened.add(file.name());
+            if (lookAt(folder, view, canonical, file.name(), null)) {
+                name.looked = file;
+                name.lookedAt = now;
+                name.unseen = null;
+            } else if (!name.isCounted(file, now)) {
+                name.unseen = file;
+                name.unseenAt = now;
+            }
+        }
+        return opened;
+    }
+
+    /**
+     * @param ignore the file that the user wants to be ignored: if it is still that one, by its content, else its record goes
+     * @return whether it could be read
+     */
+    private boolean lookAt(ExchangeFolder folder, SyncView view, Set<String> canonical, String file, Stranger ignore)
+            throws IOException {
+        List<String> ignored = vault.ignoredFiles();
+        boolean none = ignored.isEmpty();
+        boolean[] hashed = {false};
+        Stranger[] seen = {null}; // what its header said counts, also if the rest of it cannot be read
+        Pulled one = unreadable.test(file) ? new Pulled(file, ExchangeFolder.Status.UNREADABLE, null, null, 0, 0, null, null, null)
+                : folder.read(file, view.epoch(), null, null, header -> true, header -> {
+            seen[0] = vault.isUnknownEpoch(header) ? strangerOf(file, header) : null;
+            hashed[0] = seen[0] != null && (seen[0].equals(ignore) || !none && wrongTagBytes < maxWrongTagBytes);
+            return hashed[0];
+        });
+        if (changing.test(file)) {
+            one = new Pulled(file, ExchangeFolder.Status.CHANGING, null, null, one.size(), one.bytesRead(), null, null, null);
+        }
+        wrongTagBytes += hashed[0] ? one.bytesRead() : 0;
+        Stranger found = seen[0];
+        if (ignore != null && (found == null || found.equals(ignore))) {
+            vault.ignoreStranger(token, ignore, found == null ? null : one.sha256()); // one that cannot be read may be found again
+            ignored = vault.ignoredFiles();
+            strangers = vault.strangers();
+        } else if (found != null && (one.sha256() == null || !ignored.contains(one.sha256()))) {
+            vault.keepStranger(token, found, canonical);
+            strangers = vault.strangers();
+        }
+        names.computeIfAbsent(file, n -> new Name()).ignored =
+                found != null && one.sha256() != null && ignored.contains(one.sha256()) ? Key.of(one.header()) : null;
+        return switch (one.status()) {
+            case CHANGING, UNREADABLE, GONE, NOT_DOWNLOADED, NOT_REGULAR -> false;
+            default -> true;
+        };
+    }
+
+    private static Stranger strangerOf(String file, Envelope.Header header) {
+        return new Stranger(file, header.epochHex(), header.devHex(), header.seq(), HexFormat.of().formatHex(header.ident()));
     }
 
     /** The files in their order, but last those that this computer could not take in: they must not keep the others out. */
@@ -933,7 +1113,8 @@ final class SyncCycle {
             return progress.report(progress.problem, progress.detail);
         }
         if (held) {
-            return progress.report(progress.problem == null ? Problem.OWN_FILE_UNREAD : progress.problem,
+            return progress.report(progress.problem == null || progress.problem == Problem.OTHER_KEY // that one lets edits out
+                            ? Problem.OWN_FILE_UNREAD : progress.problem,
                     "This device's file in the sync folder has not been read yet");
         }
         if (!mayPublish) {
@@ -974,6 +1155,7 @@ final class SyncCycle {
             vault.requireSyncToken(token);
             return failed(progress, Problem.CANNOT_PUBLISH, e, now);
         }
+        afterPublish.run();
         progress.published = true;
         wasPublished = true;
         unconfirmed = false;
@@ -982,7 +1164,12 @@ final class SyncCycle {
         if (leaving != null) {
             return progress.report(progress.problem, progress.detail);
         }
-        Publish last = view().last();
+        SyncView after = view();
+        Publish last = after.last();
+        if (last == null || !after.epoch().equals(epoch) || !after.device().equals(device)) {
+            progress.more = true; // re-keyed since: what went out is of the former epoch
+            return progress.report(progress.problem, progress.detail);
+        }
         verdicts.put(new Key(device, epoch, last.seq(), last.ident()), Verdict.OWN);
         return progress.report(progress.problem, progress.detail);
     }

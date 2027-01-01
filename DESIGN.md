@@ -2708,6 +2708,11 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
 * **Removing a computer** (`/api/sync/devices/remove`). `SqliteVault.removeDevice` marks another device in the registry after a re-entry;
   every device ignores its files from then on. Unless the user insists, that needs its file to be in the folder and taken in by the last
   cycle (`SyncCycle.takenIn`): an absent file may still be on its way. Its file stays in the folder (concept 7.4).
+* **A file with an unknown key** (`Problem.OTHER_KEY`, `/api/sync/ignore`). Before it reads any payload, a cycle looks at the header of every
+  file that changed. One of an epoch that is not in the vault's chain goes on record in the local configuration (`FolderSetup.strangers`), and
+  from then on nothing of the others is merged until the user decides, whatever becomes of the file: another computer may have re-keyed the vault
+  because the former key leaked, and whoever has that key can forge the others' files. This device's edits still go out. An ignored file is known by the
+  SHA-256 of its content (`FolderSetup.ignored`). Anyone who can write the folder can cause the pause, which the page says (concept 7.2, "As built").
 * **The command line** (`hatch sync`, `SyncCli`). `FolderSync` runs the cycles of a command on its own thread before it returns; the file
   lock keeps the app out meanwhile. Since a cycle remembers in memory only since when this device's own file cannot be read,
   a command waits for the two minutes itself, and does not take for granted that its last snapshot arrived. `join` uses a `SwitchableVault.withoutBackgroundSync`, whose schedule never runs a cycle.
