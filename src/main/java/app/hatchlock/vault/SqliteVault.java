@@ -5783,7 +5783,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @param unpublished  whether the vault may hold anything that the last snapshot lacks and the others want
      */
     record SyncView(long unlocked, String device, String epoch, Set<String> devices, Path exchange,
-                    List<app.hatchlock.sync.Sequences.Publish> publishes, String publishedAt, boolean unpublished) {
+                    List<app.hatchlock.sync.Sequences.Publish> publishes, String publishedAt, boolean unpublished,
+                    List<app.hatchlock.sync.Stranger> strangers) {
 
         /** The latest of them; null if there is none. */
         app.hatchlock.sync.Sequences.Publish last() {
@@ -5808,7 +5809,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new SyncView(unlockSerial, deviceId, live.epoch(), live.devices(),
                 Path.of(setup.folder()).resolve(setup.exchange()),
                 setup.epoch().equals(live.epoch()) ? setup.publishes() : List.of(),
-                deviceId.equals(live.publisher()) ? LocalMerge.publishedAt(state.json()) : null, isUnpublished());
+                deviceId.equals(live.publisher()) ? LocalMerge.publishedAt(state.json()) : null, isUnpublished(),
+                strangers(setup, live));
     }
 
     /**
@@ -6286,11 +6288,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /** The files that pause the sync until the user decides. One whose epoch the vault has by now does not count. */
     synchronized List<app.hatchlock.sync.Stranger> strangers() {
-        List<app.hatchlock.sync.Stranger> files = requireSyncing().strangers();
+        return strangers(requireSyncing(), liveState());
+    }
+
+    private static List<app.hatchlock.sync.Stranger> strangers(FolderSetup setup, LiveState live) {
+        List<app.hatchlock.sync.Stranger> files = setup.strangers();
         if (files.isEmpty()) {
             return files;
         }
-        List<String> chain = liveState().chain();
+        List<String> chain = live.chain();
         return files.stream().filter(one -> !chain.contains(one.epoch())).toList();
     }
 

@@ -761,7 +761,7 @@ final class SyncCycle {
             wrongTagBytes = 0;
             othersOpened = 0;
         }
-        strangers = vault.strangers();
+        strangers = view.strangers(); // asking the vault again would cost every idle run
         progress.paused = !strangers.isEmpty();
         if (pulling.waits(now)) {
             progress.problem = Problem.LOCAL_FILES;
