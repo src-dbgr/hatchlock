@@ -1,3 +1,4 @@
+Approved: 2027-01-01 (reviewer)
 # Plan: pause the sync while another computer seems to have re-keyed the vault
 
 ## Task
