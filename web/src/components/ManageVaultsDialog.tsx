@@ -28,17 +28,19 @@ export function ManageVaultsDialog({ unlocked, onClose, onMerged }: { unlocked: 
   const [list, setList] = useState<VaultList | null>(null);
   const [view, setView] = useState<View>({ kind: "list" });
   const [busy, setBusy] = useState<string | null>(null);
+  const [loadCount, setLoadCount] = useState(0);
   const load = useCallback(async () => {
     try {
       setList(await api.listVaults());
     } catch (err) {
-      handleError(err);
+      if (err instanceof ApiError && err.superseded) setLoadCount((n) => n + 1); // the app that runs now was not asked yet
+      else handleError(err);
     }
   }, [handleError]);
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, loadCount]);
 
   /**
    * Vault errors as a toast. The server may have changed something before it failed
