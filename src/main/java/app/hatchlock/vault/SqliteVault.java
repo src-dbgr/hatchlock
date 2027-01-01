@@ -5407,8 +5407,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /** A computer that another device removed stops syncing, also under a new id, until the user sets it up again. */
     private boolean isRemovedHere(FolderSetup setup) {
-        return LocalMerge.isRemoved(state.json(), deviceId) || !liveState().devices().contains(deviceId)
-                && !setup.retire().isEmpty() && LocalMerge.isRemoved(state.json(), setup.retire().getLast());
+        // every idle cycle asks: what costs memory comes last
+        return LocalMerge.isRemoved(state.json(), deviceId) || !setup.retire().isEmpty()
+                && !liveState().devices().contains(deviceId) && LocalMerge.isRemoved(state.json(), setup.retire().getLast());
     }
 
     private Runnable betweenSetUp = () -> {
