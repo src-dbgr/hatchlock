@@ -1,7 +1,6 @@
 package app.hatchlock.vault;
 
 import java.time.Instant;
-import java.time.format.DateTimeParseException;
 import java.util.List;
 
 /**
@@ -9,7 +8,8 @@ import java.util.List;
  * (docs/vault-format-7.md, 12.2), {@code {"at": instant}}: when the user confirmed that the entry's secrets were
  * changed at their source ("Changed at the site"). An entry is on the open list of a re-key made at {@code since}
  * unless it was created after {@code since} or carries a mark at or after {@code since} (section 16); a mark from
- * before a later re-key counts for nothing, so a second re-key puts every entry back on the list. The mark records
+ * before a later re-key counts for nothing, so a second re-key puts every entry back on the list (but
+ * for a mark at the latest instant of the format, which no re-key is after). The mark records
  * only its time, which is all its meaning depends on (section 12, rule 2); a writer that does not understand it keeps
  * it unchanged.
  */
@@ -22,14 +22,11 @@ final class RotationDone {
 
     /** When the entry was checked off; null if it was not, or the value is malformed. */
     static Instant at(EntryV2 entry) {
-        if (!(entry.ext().get(KEY) instanceof JsonValue.Obj value) || !(value.get("at") instanceof JsonValue.Str at)) {
+        if (!(entry.ext().get(KEY) instanceof JsonValue.Obj value) || !(value.get("at") instanceof JsonValue.Str at)
+                || !EntryV2Codec.validInstant(at.value())) {
             return null;
         }
-        try {
-            return Instant.parse(at.value());
-        } catch (DateTimeParseException e) {
-            return null;
-        }
+        return Instant.parse(at.value());
     }
 
     /** Whether the entry is open on the rotation list of a re-key made at {@code since}. */

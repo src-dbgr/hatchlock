@@ -637,6 +637,70 @@ class RekeyTest {
         }
     }
 
+    private static final java.time.Instant LAST = java.time.Instant.parse("9999-12-31T23:59:59.999999999Z");
+
+    private static EntryV2 created(EntryV2 v2, java.time.Instant at) {
+        return new EntryV2(v2.kind(), v2.title(), v2.username(), v2.urls(), v2.token(), v2.secret(), v2.history(), v2.notes(),
+                v2.fields(), v2.attachments(), v2.tags(), v2.favorite(), v2.expires(), v2.reprompt(), v2.trashed(), v2.rev(),
+                at, v2.updated(), v2.ext(), v2.crit());
+    }
+
+    /** Locked and opened from the file with this master. */
+    private SqliteVault reopened(SqliteVault vault, String passphrase) throws Exception {
+        vault.lockVault();
+        SqliteVault again = vault();
+        try (Secret master = master(passphrase)) {
+            again.unlockVault(master);
+        }
+        return again;
+    }
+
+    /** The latest time that the format can hold, which a file of another computer may carry: no list begins after it. */
+    @Test
+    void anEntryFromTheEndOfTimeLeavesAVaultThatOpens() throws Exception {
+        SqliteVault vault = created();
+        Entry odd = vault.add(new EntryDraft("odd.example", "", "", ""), PasswordPolicy.DEFAULT);
+        Entry normal = vault.add(new EntryDraft("normal.example", "", "", ""), PasswordPolicy.DEFAULT);
+        vault.rewriteEntryForTest(odd.id(), v2 -> created(v2, LAST));
+        rekey(vault, OLD, NEW, null, null, false);
+        vault = reopened(vault, NEW);
+        assertEquals(LAST, vault.rotation().orElseThrow().since());
+        assertEquals(2, vault.rotation().orElseThrow().items().size());
+        vault.rotationDone(odd.id());
+        assertEquals(List.of(normal.id()), vault.rotation().orElseThrow().items().stream().map(RotationList.Item::id).toList());
+
+        // the limit of docs/vault-format-7.md 16: what was checked off at that time stays so in the next re-key
+        rekey(vault, NEW, "a third master passphrase", null, null, false);
+        vault = reopened(vault, "a third master passphrase");
+        assertEquals(List.of(normal.id()), vault.rotation().orElseThrow().items().stream().map(RotationList.Item::id).toList());
+        vault.rotationDone(normal.id());
+        forget(vault, "a third master passphrase");
+        assertTrue(reopened(vault, "a third master passphrase").rotation().isEmpty());
+    }
+
+    @Test
+    void aCheckMarkFromBeyondTheEndOfTimeCountsForNothing() throws Exception {
+        SqliteVault vault = created();
+        for (java.time.Instant at : List.of(LAST.plusNanos(1), java.time.Instant.MAX)) {
+            Entry entry = vault.add(new EntryDraft("site.example", "", "", ""), PasswordPolicy.DEFAULT);
+            vault.rewriteEntryForTest(entry.id(), v2 -> RotationDone.marked(v2, at));
+        }
+        rekey(vault, OLD, NEW, null, null, false);
+        assertEquals(2, reopened(vault, NEW).rotation().orElseThrow().items().size());
+    }
+
+    /** The limit of docs/vault-format-7.md 16: no re-key can be later than this mark. */
+    @Test
+    void aCheckMarkAtTheEndOfTimeLeavesAVaultThatOpens() throws Exception {
+        SqliteVault vault = created();
+        Entry entry = vault.add(new EntryDraft("site.example", "", "", ""), PasswordPolicy.DEFAULT);
+        vault.rewriteEntryForTest(entry.id(), v2 -> RotationDone.marked(v2, LAST));
+        rekey(vault, OLD, NEW, null, null, false);
+        RotationList list = reopened(vault, NEW).rotation().orElseThrow();
+        assertEquals(LAST, list.since());
+        assertEquals(List.of(), list.items());
+    }
+
     /** The other devices would not have the new key. Without the sync, the same vault can be re-keyed. */
     @Test
     void aVaultThatSyncsIsNotRekeyed() throws Exception {
