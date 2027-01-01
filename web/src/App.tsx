@@ -66,7 +66,7 @@ function screenFor(info: StateInfo, notice: string | null = null): Screen {
 export function App() {
   const { t } = useI18n();
   const [token] = useState(adoptToken);
-  const [screen, setScreen] = useState<Screen>(token === null ? { kind: "noToken" } : { kind: "loading" });
+  const [screen, replaceScreen] = useState<Screen>(token === null ? { kind: "noToken" } : { kind: "loading" });
   const [info, setInfo] = useState<StateInfo | null>(null);
   const { toasts, notify, dismiss, pause, resume } = useToasts();
   const clipboard = useMemo(() => createSecretClipboard(browserClipboardEnv()), []);
@@ -82,6 +82,10 @@ export function App() {
   const lockingRef = useRef<{ readonly notice: string | null } | null>(null);
   /** Set once the app is gone (or unmounted): nothing here asks it again. */
   const stoppedRef = useRef(false);
+  /** Once the app is gone, the tab says so until a new session begins: an answer that was under way changes nothing. */
+  const setScreen = useCallback<typeof replaceScreen>((next) => {
+    if (!stoppedRef.current) replaceScreen(next);
+  }, []);
 
   // An unmounted app asks nothing again either: its late retry must not end a later session.
   useEffect(() => {
@@ -101,7 +105,7 @@ export function App() {
       void clipboard.flush();
       forgetToken(TOKEN_KEY);
       setSessionToken(null);
-      setScreen({ kind: "fatal", reason });
+      replaceScreen({ kind: "fatal", reason });
     },
     [clipboard],
   );
@@ -109,12 +113,12 @@ export function App() {
   const handleError = useCallback(
     (err: unknown) => {
       if (err instanceof RepromptCancelled) return; // the user closed the re-entry: nothing happened
+      if (stoppedRef.current) return; // the tab already shows why it stopped
       if (!(err instanceof ApiError)) {
         notify(t("common.somethingWentWrong"), "error");
         return;
       }
       if (err.superseded) return; // a second start handed over a new token: the tab reads the state again by itself
-      if (stoppedRef.current && (isFatal(err) || err.kind === "locked")) return; // the tab already shows why it stopped
       switch (err.kind) {
         case "locked":
           if (err.reason === "RECOVERING") {
@@ -140,7 +144,7 @@ export function App() {
           return;
         case "network": {
           // no answer at all: one retry after a few seconds before the tab gives up (lib/stopped)
-          if (stoppedRef.current || checkingRef.current) return;
+          if (checkingRef.current) return;
           checkingRef.current = true;
           const session = sessionRef.current;
           // unmounted, stopped or replaced by a second start meanwhile: nothing is asked for it any more
@@ -240,7 +244,7 @@ export function App() {
       }
       api.state().then(
         (next) => {
-          if (screenRef.current.kind !== "vault") return;
+          if (stoppedRef.current || screenRef.current.kind !== "vault") return;
           if (next.state === "UNLOCKED") {
             setInfo(next); // what browsers asked for meanwhile (a pairing, notices; docs/API.md "Browsers")
             return;
@@ -327,7 +331,7 @@ export function App() {
     stoppedRef.current = true;
     forgetToken(TOKEN_KEY);
     setSessionToken(null);
-    setScreen({ kind: "closed" });
+    replaceScreen({ kind: "closed" });
   }, [clipboard, handleError]);
 
   // After Quit, a shutdown or a failed proof: the message for a few seconds, then about:blank, so a
