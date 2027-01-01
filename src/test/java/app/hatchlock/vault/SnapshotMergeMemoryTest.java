@@ -12,6 +12,7 @@ import java.util.List;
 
 import static app.hatchlock.vault.SyncedDevices.device;
 import static app.hatchlock.vault.SyncedDevices.draft;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** What a merge of several snapshots allocates (Epsilon never frees it), against what it asks {@link HeapCheck} for. */
@@ -39,6 +40,45 @@ class SnapshotMergeMemoryTest {
         measure(1, 2_000, 40, 0, 0, false);
         longVectors = true;
         measure(1, 200, 40, 0, 0, false);
+    }
+
+    /** A preview, and a second one in the place of the write that follows: each within what the two checks ask for. */
+    @Test
+    void norDoesThePreviewOfACatchUp() throws Exception {
+        for (int[] size : new int[][] {{50, 40}, {1_000, 40}, {300, 3_900}}) {
+            SyncedDevices devices = new SyncedDevices(Files.createDirectories(dir.resolve("rekey-" + size[0] + "-" + size[1])));
+            try (SqliteVault mac = devices.first("mac")) {
+                List<ImportItem> items = new ArrayList<>();
+                for (int i = 0; i < size[0]; i++) {
+                    items.add(new ImportItem(draft("site-" + i + ".example", "x".repeat(size[1])), ("stored " + i).toCharArray()));
+                }
+                mac.importAll(items);
+                try (SqliteVault pc = devices.join("pc", "mac")) {
+                    for (Entry entry : pc.entries()) {
+                        pc.update(entry.id(), draft(entry.draft().site(), "y".repeat(size[1])));
+                    }
+                    mac.allowRekeyWhileSyncingForTest();
+                    RekeyTest.rekey(mac, "a long master passphrase", RekeyTest.NEW, null, null, false);
+                    devices.publish(mac);
+                    VaultRepository.Records here = new VaultRepository(devices.file("pc"), true).records();
+                    VaultRepository.Records there = new VaultRepository(devices.file("mac"), true).records();
+                    long asked = SqliteVault.mergeRecordCost(there.count(), there.bytes())
+                            + SqliteVault.mergeRecordCost(here.count() + there.count(), here.bytes() + there.bytes());
+                    for (int i = 0; i < 2; i++) {
+                        long start = HostIndexMemoryTest.allocated();
+                        CatchUpPreview preview;
+                        try (app.hatchlock.crypto.Secret fresh = app.hatchlock.crypto.Secret.fromPassphrase(RekeyTest.NEW.toCharArray())) {
+                            preview = SyncCatchUp.preview(pc, null, fresh, null, null);
+                        }
+                        long used = HostIndexMemoryTest.allocated() - start;
+                        assertEquals(size[0], preview.copies());
+                        System.out.printf("preview of a catch-up with %d entries (%d bytes of notes): %d KiB allocated, %d KiB asked for%n",
+                                size[0], size[1], used >> 10, asked >> 10);
+                        assertTrue(used <= asked, used + " of " + asked);
+                    }
+                }
+            }
+        }
     }
 
     private boolean longVectors;

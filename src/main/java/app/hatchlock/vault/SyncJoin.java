@@ -34,7 +34,8 @@ import java.util.function.Consumer;
  * {@link UnlockCandidates#MAX_RUNS} runs of Argon2id are spent on them, and SQLite sees a file only after its tag was
  * right under the key that the passphrase led to.
  * <p>
- * Works without any vault and without a monitor, since the folder may be slow.
+ * Works without any vault and without a monitor, since the folder may be slow. {@link SyncCatchUp} searches the same way, with
+ * {@link Rules} of its own, for the vault of a computer that missed a re-key.
  */
 final class SyncJoin {
 
@@ -55,6 +56,47 @@ final class SyncJoin {
         }
     }
 
+    /** What is looked for. These are the ones of a join. */
+    interface Rules {
+        /** The devices whose files are listed and tried first; null: every name that a device's file may have. */
+        default Set<String> registered() {
+            return null;
+        }
+
+        /** Whether a file is looked at, by its header, which nothing vouches for. */
+        default boolean counts(Envelope.Header header) {
+            return true;
+        }
+
+        /** The passphrase opened a slot of a header; nothing else of any file of that epoch was read. An exception ends the search. */
+        default void opened() {
+        }
+
+        /**
+         * Whether a snapshot whose tag was right is looked for, by its state record alone. One that is not costs no more than that.
+         *
+         * @param state not checked yet
+         */
+        default boolean isLookedFor(String file, JsonValue.Obj state) {
+            return true;
+        }
+
+        /** Before every step that is slow or takes memory; an exception ends the search. */
+        default void step() {
+        }
+
+        /** Whether the first good snapshot ends the search; else one of each epoch is looked for. */
+        default boolean firstEnds() {
+            return false;
+        }
+
+        /** Why snapshots that the passphrase opened were not looked for; null if there were none. */
+        default RuntimeException refusal() {
+            return null;
+        }
+    }
+
+    private final Rules rules;
     private final ExchangeFolder folder;
     private final Path temporary;
     private final long maxBytes;
@@ -72,7 +114,8 @@ final class SyncJoin {
     private boolean keyFileWrong;
     private RuntimeException failure;
 
-    private SyncJoin(ExchangeFolder folder, Path temporary, long maxBytes, Consumer<String> beforeRead) {
+    private SyncJoin(Rules rules, ExchangeFolder folder, Path temporary, long maxBytes, Consumer<String> beforeRead) {
+        this.rules = rules;
         this.beforeRead = beforeRead;
         this.folder = folder;
         this.temporary = temporary;
@@ -101,6 +144,47 @@ final class SyncJoin {
     static Verified find(Path exchange, String file, String epoch, Secret master, KeyFile keyFile,
                          KeyDerivationFunction kdf, Path temporary, long maxBytes, Consumer<String> beforeRead)
             throws WrongMasterException, WrongKeyFileException {
+        return search(new Rules() {
+        }, exchange, file, temporary, maxBytes, beforeRead, join -> join.choose(file, epoch, master, keyFile, kdf));
+    }
+
+    /**
+     * @param others what else counts: epochs that did not open, or were not tried
+     * @param unread  as in {@link JoinChoiceException#unread}
+     * @param tooMany as in {@link JoinChoiceException#tooMany}
+     */
+    record One(Verified verified, List<JoinChoiceException.Unopened> others, List<String> unread, boolean tooMany)
+            implements AutoCloseable {
+        @Override
+        public void close() {
+            verified.close();
+        }
+    }
+
+    /**
+     * The first snapshot that these rules look for.
+     *
+     * @param file as for {@link #find}
+     * @throws RuntimeException {@link Rules#refusal}, else as {@link #find}, but for the choice
+     */
+    static One findOne(Rules rules, Path exchange, String file, Secret master, KeyFile keyFile, KeyDerivationFunction kdf,
+                            Path temporary, Consumer<String> beforeRead) throws WrongMasterException, WrongKeyFileException {
+        return search(rules, exchange, file, temporary, MAX_BYTES, beforeRead, join -> {
+            Map<String, Verified> opened = new LinkedHashMap<>();
+            join.tryPassphrase(join.named(file, join.files), file, master, keyFile, kdf, opened);
+            if (opened.isEmpty()) {
+                throw rules.refusal() != null ? rules.refusal() : join.nothingOpened();
+            }
+            return new One(opened.values().iterator().next(), join.unopened(opened), List.copyOf(join.unread), join.tooMany);
+        });
+    }
+
+    private interface Step<T> {
+        T run(SyncJoin join) throws IOException, WrongMasterException, WrongKeyFileException;
+    }
+
+    private static <T> T search(Rules rules, Path exchange, String file, Path temporary, long maxBytes,
+                                   Consumer<String> beforeRead, Step<T> step) throws WrongMasterException, WrongKeyFileException {
         ExchangeFolder open;
         try {
             open = ExchangeFolder.open(exchange);
@@ -108,13 +192,13 @@ final class SyncJoin {
             throw unusable(exchange, e);
         }
         try (open) {
-            SyncJoin join = new SyncJoin(open, temporary, maxBytes, beforeRead);
+            SyncJoin join = new SyncJoin(rules, open, temporary, maxBytes, beforeRead);
             try {
                 join.look(file);
             } catch (IOException | SecurityException e) {
                 throw unusable(exchange, e);
             }
-            return join.choose(file, epoch, master, keyFile, kdf);
+            return step.run(join);
         } catch (IOException e) {
             throw new VaultStorageException("Cannot copy a snapshot to this computer: " + e.getMessage(), e);
         }
@@ -127,10 +211,11 @@ final class SyncJoin {
     // ------------------------------------------------------------------ the headers
 
     private void look(String named) throws IOException {
-        ExchangeFolder.Scan scan = folder.scanToJoin();
+        ExchangeFolder.Scan scan = rules.registered() == null ? folder.scanToJoin() : folder.scan(rules.registered());
         tooMany = scan.more() || scan.excess() > 0;
         notDownloaded = !scan.notDownloaded().isEmpty();
         unread.addAll(scan.notDownloaded());
+        unread.addAll(scan.blocked());
         List<String> names = new ArrayList<>(scan.files().stream().map(ExchangeFolder.Entry::name).toList());
         if (named != null && !names.contains(named) && !unread.contains(named)) {
             names.add(named); // beyond the files that were listed
@@ -144,6 +229,9 @@ final class SyncJoin {
             }
             bytesRead += pulled.bytesRead();
             Envelope.Header header = pulled.header();
+            if (header != null && !rules.counts(header)) {
+                continue;
+            }
             if (header != null) {
                 Envelope.UnlockSlot slot = header.unlock().slots().stream()
                         .filter(s -> SqliteVault.masterOf(s) != null).findFirst().orElse(null);
@@ -171,9 +259,7 @@ final class SyncJoin {
         // an epoch that is not there any more is no answer: what is there now is another question
         boolean chosen = epoch != null && files.stream().anyMatch(seen -> seen.epoch().equals(epoch));
         List<Seen> tried = chosen ? files.stream().filter(seen -> seen.epoch().equals(epoch)).toList() : files;
-        if (file != null && tried.stream().anyMatch(seen -> seen.name().equals(file))) {
-            tried = tried.stream().filter(seen -> seen.name().equals(file)).toList();
-        }
+        tried = named(file, tried);
         Map<String, Verified> opened = new LinkedHashMap<>();
         boolean done = false;
         try {
@@ -196,13 +282,19 @@ final class SyncJoin {
         }
     }
 
-    /** One run for each candidate, until none is left whose epoch did not open. */
+    /** Only the file with this name, if it is among them; all if not. */
+    private List<Seen> named(String file, List<Seen> tried) {
+        List<Seen> one = tried.stream().filter(seen -> seen.name().equals(file)).toList();
+        return one.isEmpty() ? tried : one;
+    }
+
+    /** One run for each candidate, until none is left whose epoch did not open, or the rules are content. */
     private void tryPassphrase(List<Seen> tried, String named, Secret master, KeyFile keyFile, KeyDerivationFunction kdf,
                                Map<String, Verified> opened) throws IOException {
         List<Seen> usable = tried.stream().filter(seen -> isUsable(seen, named, keyFile)).toList();
         List<UnlockCandidates.FileSlot> slots = usable.stream().map(seen -> new UnlockCandidates.FileSlot(seen.name(),
                 seen.epoch(), HEX.formatHex(seen.slot().id()), HEX.formatHex(seen.slot().params()))).toList();
-        List<UnlockCandidates.Candidate> candidates = UnlockCandidates.choose(slots, null);
+        List<UnlockCandidates.Candidate> candidates = UnlockCandidates.choose(slots, rules.registered());
         untried |= usable.stream().anyMatch(seen -> candidates.stream().noneMatch(seen::carries));
         for (UnlockCandidates.Candidate candidate : candidates) {
             if (opened.containsKey(candidate.epoch())) {
@@ -216,12 +308,16 @@ final class SyncJoin {
                 failure = failure == null ? e : failure;
                 continue;
             }
+            rules.step();
             ran = true;
             try (Secret kek = kdf.deriveKey(master, params.kekSalt(), params.kdf());
                  Secret slotKey = SlotKeys.master(kek, params.hasKeyFile() ? keyFile : null)) {
                 Verified verified = open(carriers, slotKey);
                 if (verified != null) {
                     opened.put(candidate.epoch(), verified);
+                    if (rules.firstEnds()) {
+                        return;
+                    }
                 }
             }
         }
@@ -264,6 +360,7 @@ final class SyncJoin {
             tried.add(wrapped);
             try (Secret dataKey = SqliteVault.dataKeyOf(slotKey, seen.slot())) {
                 if (dataKey != null) {
+                    rules.opened();
                     Verified verified = firstGood(seen, dataKey, carriers.stream()
                             .filter(other -> Arrays.equals(other.slot().wrapped(), wrapped)).toList());
                     if (verified != null) {
@@ -294,13 +391,13 @@ final class SyncJoin {
             if (pulled == null) {
                 continue;
             }
-            Set<String> marks = SqliteVault.removedBy(pulled, dataKey);
-            if (marks == null) {
+            JsonValue.Obj state = SqliteVault.stateOf(pulled, dataKey);
+            if (state == null) {
                 unread.add(seen.name());
             } else {
-                marked.addAll(marks);
+                marked.addAll(SqliteVault.removedBy(pulled, state));
             }
-            if (!carriers.contains(seen)) {
+            if (!carriers.contains(seen) || state != null && !rules.isLookedFor(seen.name(), state)) {
                 Files.deleteIfExists(pulled.payload());
             } else if (pulled.header().unlock().slots().stream().noneMatch(slot -> isSame(slot, opened.slot()))) {
                 notDownloaded = true; // replaced: a newer one, with a master that this passphrase may not open
@@ -311,6 +408,7 @@ final class SyncJoin {
         }
         good.sort(Comparator.comparing(pulled -> marked.contains(pulled.header().devHex()))); // stable
         for (ExchangeFolder.Pulled pulled : good) {
+            rules.step();
             try {
                 Verified verified = SqliteVault.verifyToJoin(pulled, Secret.wrap(dataKey.bytes().clone()));
                 if (marked.contains(verified.device())) {
@@ -335,6 +433,7 @@ final class SyncJoin {
             return null;
         }
         beforeRead.accept(seen.name());
+        rules.step();
         ExchangeFolder.Pulled pulled = folder.read(seen.name(), seen.epoch(), () -> SqliteVault.snapshotKeyOf(dataKey), temporary, header -> false);
         bytesRead += pulled.bytesRead();
         if (pulled.status() == ExchangeFolder.Status.VERIFIED) {

@@ -330,9 +330,19 @@ public final class LocalMerge {
         return removed;
     }
 
+    /** Whether a state record has a valid {@code sync}. */
+    public static boolean hasSync(Obj state) {
+        return SyncState.valid(state);
+    }
+
     /** The epochs of a state record with a valid {@code sync}, the present one last. */
     public static List<String> epochs(Obj state) {
         return List.copyOf(SyncState.of(state).chain());
+    }
+
+    /** Since when the present epoch of a state record with a valid {@code sync} is; null if it does not say. */
+    public static String epochSince(Obj state) {
+        return SyncState.of(state).since();
     }
 
     /** The name that the registry has for a device; null if it has none. */

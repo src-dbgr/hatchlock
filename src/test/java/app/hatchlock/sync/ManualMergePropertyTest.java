@@ -115,6 +115,40 @@ class ManualMergePropertyTest {
         }
     }
 
+    /** What a preview of a catch-up says is what the catch-up does. */
+    @Test
+    void theOutlookOfACatchUpIsWhatItDoes() {
+        int carried = 0;
+        int copied = 0;
+        int listed = 0;
+        for (int seed = 0; seed < 2_000; seed++) {
+            Run run = new Run(seed);
+            Vault a = new Vault(A);
+            for (int i = 0; i < 1 + seed % 5; i++) {
+                add(run, a);
+            }
+            Vault b = a.copy(B);
+            for (Vault v : List.of(a, b)) {
+                for (int i = run.random.nextInt(7); i > 0; i--) {
+                    edit(run, v);
+                }
+            }
+            Obj state = LocalMerge.mergeCopy(a.snapshot(), b.snapshot(), SyncFixtures.hex("outlook/" + seed, 32), VAULT, A,
+                    SyncFixtures.NOW, NEW_SYNC_ID, null).state();
+            a.state = state;
+            b.state = state;
+            CatchUp.Outlook outlook = CatchUp.outlook(B, b.snapshot(), a.snapshot());
+            CatchUp.Result result = CatchUp.catchUp(SyncFixtures.K_SYNC, B, SyncFixtures.NOW, b.snapshot(), VAULT, a.snapshot());
+            assertEquals(result.carried(), outlook.carried(), "seed " + seed);
+            assertEquals(result.copies().stream().map(SyncModel.Copy::of).sorted().toList(), outlook.copied(), "seed " + seed);
+            assertEquals(result.listedTombstones(), outlook.listedTombstones(), "seed " + seed);
+            carried += outlook.carried().size();
+            copied += outlook.copied().size();
+            listed += outlook.listedTombstones().size();
+        }
+        assertTrue(carried > 100 && copied > 100 && listed > 50, carried + " " + copied + " " + listed);
+    }
+
     private static void oneRun(long seed) {
         Run run = new Run(seed);
         Vault start = new Vault(A);

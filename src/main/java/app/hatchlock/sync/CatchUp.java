@@ -45,6 +45,77 @@ public final class CatchUp {
     }
 
     /**
+     * What a catch-up would do with this device's entries, by their ids.
+     *
+     * @param carried          added under their own id
+     * @param copied           added as a copy, beside an entry of the new epoch or although that deleted it
+     * @param listedTombstones as {@link Result#listedTombstones}
+     */
+    public record Outlook(List<String> carried, List<String> copied, List<String> listedTombstones) {
+    }
+
+    /**
+     * {@link #catchUp} without doing it. Only the entries, tombstones and states are looked at.
+     *
+     * @throws IllegalArgumentException if one of the states is damaged
+     */
+    public static Outlook outlook(String localDevice, Snapshot former, Snapshot authority) {
+        requireValid(former, authority);
+        List<String> carried = new ArrayList<>();
+        List<String> copied = new ArrayList<>();
+        former.entries().forEach((id, mine) -> {
+            switch (fate(id, mine, localDevice, authority)) {
+                case CARRIED -> carried.add(id);
+                case COPY -> copied.add(id);
+                case NOTHING -> {
+                }
+            }
+        });
+        return new Outlook(List.copyOf(carried), List.copyOf(copied), listedTombstones(former, authority));
+    }
+
+    /** What becomes of an entry of the former epoch. */
+    private enum Fate {
+        /** The new epoch has it, or a later version of it. */
+        NOTHING,
+        /** It is added beside what the new epoch has under its id. */
+        COPY,
+        /** The new epoch knows nothing of it: added under its id. */
+        CARRIED
+    }
+
+    private static Fate fate(String id, Obj mine, String localDevice, Snapshot authority) {
+        Obj theirs = authority.entries().get(id);
+        Obj tomb = authority.tombstones().get(id);
+        if (theirs == null && tomb == null) {
+            return Fate.CARRIED;
+        }
+        SyncMeta myMeta = SyncMerge.effective(mine, localDevice);
+        String myHash = SyncHashes.contentHash(mine);
+        boolean known;
+        if (theirs != null) {
+            String theirHash = SyncHashes.contentHash(theirs);
+            known = theirHash.equals(myHash) || SyncMeta.dominates(SyncMerge.effective(theirs, authority.device()),
+                    theirHash, myMeta, myHash);
+        } else {
+            SyncMeta tm = SyncMerge.tombstoneMeta(tomb);
+            known = tm != null ? SyncMeta.dominates(tm, SyncHashes.contentHash(tomb), myMeta, myHash)
+                    : SyncMerge.fallbackDominates(tomb, mine);
+        }
+        return known ? Fate.NOTHING : Fate.COPY;
+    }
+
+    private static List<String> listedTombstones(Snapshot former, Snapshot authority) {
+        return former.tombstones().keySet().stream().filter(authority.entries()::containsKey).toList();
+    }
+
+    private static void requireValid(Snapshot former, Snapshot authority) {
+        if (!SyncState.valid(former.state()) || !SyncState.valid(authority.state())) {
+            throw new IllegalArgumentException("damaged-state");
+        }
+    }
+
+    /**
      * @param former      this device's live vault (former epoch)
      * @param formerVault the former {@code vault} row (token salt and parameters)
      * @param authority   the new epoch's snapshot that the user confirmed
@@ -52,9 +123,7 @@ public final class CatchUp {
      */
     public static Result catchUp(byte[] kSync, String localDevice, String now, Snapshot former, VaultParams formerVault,
                                  Snapshot authority) {
-        if (!SyncState.valid(former.state()) || !SyncState.valid(authority.state())) {
-            throw new IllegalArgumentException("damaged-state");
-        }
+        requireValid(former, authority);
         Map<String, byte[]> secretValues = new HashMap<>(authority.secrets());
         former.secrets().forEach(secretValues::putIfAbsent);
         Map<String, Obj> headerValues = new HashMap<>(authority.attachments());
@@ -68,35 +137,22 @@ public final class CatchUp {
         for (Map.Entry<String, Obj> e : former.entries().entrySet()) {
             String id = e.getKey();
             Obj mine = e.getValue();
-            SyncMeta myMeta = SyncMerge.effective(mine, localDevice);
-            String myHash = SyncHashes.contentHash(mine);
-            Obj theirs = authority.entries().get(id);
-            Obj tomb = authority.tombstones().get(id);
-            if (theirs != null) {
-                SyncMeta their = SyncMerge.effective(theirs, authority.device());
-                String theirHash = SyncHashes.contentHash(theirs);
-                if (!theirHash.equals(myHash) && !SyncMeta.dominates(their, theirHash, myMeta, myHash)) {
-                    maker.make(id, mine, "rekey", new HashSet<>(EntryRefs.attachments(theirs)), now);
+            switch (fate(id, mine, localDevice, authority)) {
+                case NOTHING -> {
                 }
-            } else if (tomb != null) {
-                SyncMeta tm = SyncMerge.tombstoneMeta(tomb);
-                boolean dominated = tm != null ? SyncMeta.dominates(tm, SyncHashes.contentHash(tomb), myMeta, myHash)
-                        : SyncMerge.fallbackDominates(tomb, mine);
-                if (!dominated) {
-                    maker.make(id, mine, "rekey", null, now);
+                case COPY -> {
+                    Obj theirs = authority.entries().get(id);
+                    maker.make(id, mine, "rekey", theirs == null ? null : new HashSet<>(EntryRefs.attachments(theirs)), now);
                 }
-            } else {
-                // a former vector is self-asserted: the carried entry starts a lineage of its own
-                entries.put(id, SyncMerge.withMeta(mine, SyncMeta.fresh(myHash, EntryRefs.rev(mine)).withRekey(now)));
-                carried.add(id);
+                case CARRIED -> {
+                    // a former vector is self-asserted: the carried entry starts a lineage of its own
+                    entries.put(id, SyncMerge.withMeta(mine,
+                            SyncMeta.fresh(SyncHashes.contentHash(mine), EntryRefs.rev(mine)).withRekey(now)));
+                    carried.add(id);
+                }
             }
         }
-        List<String> listed = new ArrayList<>();
-        for (String id : former.tombstones().keySet()) {
-            if (authority.entries().containsKey(id)) {
-                listed.add(id);
-            }
-        }
+        List<String> listed = listedTombstones(former, authority);
         TreeMap<String, SecretOut> secrets = new TreeMap<>();
         TreeMap<String, AttachmentOut> attachments = new TreeMap<>();
         for (Map.Entry<String, Obj> e : entries.entrySet()) {

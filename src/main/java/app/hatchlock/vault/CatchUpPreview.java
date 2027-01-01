@@ -1,0 +1,37 @@
+package app.hatchlock.vault;
+
+import java.util.List;
+
+/**
+ * A later epoch of this vault that the new master passphrase opened, and what taking it over would do here (concept folder-sync
+ * 7.2 step 5). Nothing has changed yet. What it says of its making is what its writer claims.
+ *
+ * @param epoch               16 hex digits
+ * @param file                the snapshot's file name
+ * @param deviceId            the computer that made the snapshot, 8 hex digits
+ * @param seq                 its number
+ * @param ident               with the epoch, the computer and the number: which snapshot this is about, 64 hex digits
+ * @param device              the name of the computer that made the snapshot, which need not be the one that re-keyed; null if it has none
+ * @param publishedAt         when
+ * @param rekeyedAt           when the vault was re-keyed; null if it does not say
+ * @param concurrent          whether this computer re-keyed the vault as well, which would be given up (7.3)
+ * @param fromRemoved         whether another file of the epoch says that the computer that made it was removed from sync
+ * @param thisComputerRemoved whether this computer is marked as removed there
+ * @param needsKeyFile        whether its master passphrase needs a key file
+ * @param recoveryCode        its recovery code; null if there is none
+ * @param slots               all its unlock methods
+ * @param added               how many entries only this computer has: they are added
+ * @param copies              how many entries differ here, or were deleted there: this computer's version is added as a copy
+ * @param deletedHere         how many entries this computer deleted that are still there: they come back
+ * @param waitingUnknown      whether nobody knows if other computers had set a master passphrase that this one has not taken over:
+ *                            then the one typed may be a former one all the same
+ * @param others              other epochs in the folder that this vault never had and that the passphrase did not open, or that
+ *                            were not tried: one of them may be the later one. {@code former} if this epoch replaced it
+ * @param unread              files that could not be read
+ * @param tooMany             whether there are more files than were looked at
+ */
+public record CatchUpPreview(String epoch, String file, String deviceId, long seq, String ident, String device, String publishedAt, String rekeyedAt, boolean concurrent,
+                             boolean fromRemoved, boolean thisComputerRemoved, boolean needsKeyFile,
+                             RecoveryCodeInfo recoveryCode, List<SlotInfo> slots, int added, int copies, int deletedHere,
+                             boolean waitingUnknown, List<JoinChoiceException.Unopened> others, List<String> unread, boolean tooMany) {
+}

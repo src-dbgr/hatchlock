@@ -17,7 +17,9 @@ import app.hatchlock.message.RefusedException;
 import app.hatchlock.password.Password;
 import app.hatchlock.password.PasswordPolicy;
 import app.hatchlock.sync.DeviceCounters;
+import app.hatchlock.sync.CatchUp;
 import app.hatchlock.sync.Envelope;
+import app.hatchlock.sync.Epochs;
 import app.hatchlock.sync.ExchangeFolder;
 import app.hatchlock.sync.FolderSetup;
 import app.hatchlock.sync.LiveState;
@@ -5863,10 +5865,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /** {@link #pullFolder()} of the vault with this local configuration, whose lock the caller holds. */
     static Path pullFolder(Path syncConfig) {
+        return emptyFolder(syncConfig, "pull-");
+    }
+
+    private static Path emptyFolder(Path syncConfig, String purpose) {
         String config = syncConfig.getFileName().toString();
         Path temporary = syncConfig.resolveSibling("tmp");
         createPrivate(temporary);
-        Path folder = temporary.resolve("pull-" + config.substring(0, config.length() - ".json".length()));
+        Path folder = temporary.resolve(purpose + config.substring(0, config.length() - ".json".length()));
         createPrivate(folder);
         try (java.util.stream.Stream<Path> files = Files.list(folder)) {
             files.forEach(SqliteVault::deleteQuietly);
@@ -6552,22 +6558,28 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /**
-     * The devices that another computer's snapshot, whose tag is right, marks as removed. The mark that a device set on itself
-     * when it left does not count: its last snapshot is good.
+     * The state record of a snapshot whose tag is right; nothing else of it was checked.
      *
-     * @return null if the file cannot be read that far (damaged, or of a newer version): then nobody knows
+     * @return null if the file cannot be read that far (damaged, or of a newer version)
      */
-    static Set<String> removedBy(ExchangeFolder.Pulled pulled, Secret dataKey) {
+    static JsonValue.Obj stateOf(ExchangeFolder.Pulled pulled, Secret dataKey) {
         try (Secret key = recordKeyOf(dataKey)) {
             Arrived one = new Arrived(0, pulled);
             openSnapshot(one);
-            byte[] json = openRecord(key, VaultState.AAD, one.file.loadStateRecord(), "The state of a snapshot");
-            Set<String> removed = LocalMerge.removedDevices(VaultState.parse(json).json());
-            removed.remove(pulled.header().devHex());
-            return removed;
+            return VaultState.parse(openRecord(key, VaultState.AAD, one.file.loadStateRecord(), "The state of a snapshot")).json();
         } catch (LeftOut | VaultCorruptedException | IllegalArgumentException e) {
             return null;
         }
+    }
+
+    /**
+     * The devices that another computer's snapshot marks as removed, by its state record. The mark that a device set on itself
+     * when it left does not count: its last snapshot is good.
+     */
+    static Set<String> removedBy(ExchangeFolder.Pulled pulled, JsonValue.Obj state) {
+        Set<String> removed = LocalMerge.removedDevices(state);
+        removed.remove(pulled.header().devHex());
+        return removed;
     }
 
     /**
@@ -6653,6 +6665,143 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /** Lets the cycles begin, for a vault that was opened before anyone listened. */
     synchronized void startSync() {
         tellUnlocked();
+    }
+
+    // ------------------------------------------------------------------ sync: another computer re-keyed the vault (concept folder-sync 7.2)
+
+    /** One at a time: each uses the same folder on this computer. */
+    private final java.util.concurrent.atomic.AtomicBoolean catchingUp = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * What has to be known of this vault to look for the snapshot of a later epoch, without its monitor.
+     *
+     * @param token      which unlock and set-up this is ({@link #requireSyncToken})
+     * @param exchange   the exchange folder
+     * @param temporary  an empty private folder on this computer
+     * @param registered the ids in the registry
+     * @param own        this vault's master slot
+     * @param waiting    the master slots that other computers brought and that are not this vault's
+     * @param known      whether the sync index, which holds those, is there
+     */
+    record CatchUpStart(long token, Path exchange, Path temporary, String syncId, List<String> chain, Set<String> registered,
+                        Envelope.UnlockSlot own, List<Envelope.UnlockSlot> waiting, boolean known, KeyDerivationFunction kdf) {
+    }
+
+    /**
+     * Whoever gets one ends it with {@link #endCatchUp}.
+     *
+     * @throws SyncSetupException    {@code BUSY} while another one is looked for, {@code REMOVED} if this computer was removed
+     * @throws IllegalStateException if the vault does not sync through a folder
+     */
+    synchronized CatchUpStart startCatchUp() {
+        requireUnlocked();
+        requireWritable();
+        FolderSetup setup = requireSyncing();
+        requireNotRemoved(setup);
+        LiveState live = liveState();
+        if (!catchingUp.compareAndSet(false, true)) {
+            throw new SyncSetupException(SyncSetupException.Problem.BUSY, "A file with another key is being looked at");
+        }
+        boolean done = false;
+        try {
+            CatchUpStart start = new CatchUpStart(syncToken, Path.of(setup.folder()).resolve(setup.exchange()),
+                    emptyFolder(fileLock.syncConfig(), "catch-up-"), live.syncId(), live.chain(), live.devices(),
+                    unlockSlotOf(masterSlotOf(slots)), waitingMasters(),
+                    syncIndex().read(recordKey) != null, kdf);
+            done = true;
+            return start;
+        } finally {
+            if (!done) {
+                catchingUp.set(false);
+            }
+        }
+    }
+
+    /** All that are held, also one that somebody recorded as removed: whoever has the key could do that to hide it here. */
+    private List<Envelope.UnlockSlot> waitingMasters() {
+        List<Slot> waiting = new ArrayList<>();
+        held().values().forEach(brought -> brought.added().stream().filter(slot -> slot.kind() == SlotKind.MASTER.code()
+                && !slots.contains(slot) && waiting.stream().noneMatch(one -> isSameLock(one, slot))).forEach(waiting::add));
+        return waiting.stream().map(SqliteVault::unlockSlotOf).toList();
+    }
+
+    private static boolean isSameLock(Slot a, Slot b) {
+        return Arrays.equals(a.id(), b.id()) && Arrays.equals(a.params(), b.params()) && Arrays.equals(a.wrapped(), b.wrapped());
+    }
+
+    /** Never waits for the vault, which may be locked by now. */
+    void endCatchUp(CatchUpStart start) {
+        try (java.util.stream.Stream<Path> files = Files.list(start.temporary())) {
+            files.forEach(SqliteVault::deleteQuietly);
+        } catch (java.io.IOException | java.io.UncheckedIOException | SecurityException e) {
+            // copies of encrypted data: the next one or the next start empties it
+        } finally {
+            catchingUp.set(false);
+        }
+    }
+
+    private static Envelope.UnlockSlot unlockSlotOf(Slot slot) {
+        return new Envelope.UnlockSlot(slot.id(), slot.kind(), slot.params(), slot.wrapped());
+    }
+
+    /**
+     * What taking over a later epoch would mean for this vault as it is now; nothing changes.
+     *
+     * @param found what {@link SyncCatchUp} found with this start
+     * @throws RefusedException          {@link Code#VAULT_STATE} if the vault was locked or its sync set up anew meanwhile
+     * @throws CatchUpRefusedException   if it does not follow this vault's epoch any more, or the master passphrase changed
+     * @throws HeapCheck.Refused         if the app has too little memory
+     */
+    synchronized CatchUpPreview previewCatchUp(CatchUpStart start, SyncJoin.One found) {
+        requireSyncToken(start.token());
+        requireWritable();
+        requireNotRemoved(requireSyncing());
+        Verified verified = found.verified();
+        LiveState live = liveState();
+        Epochs.Verdict verdict = Epochs.classify(live.syncId(), live.chain(), verified.syncId(), verified.epochs(), false);
+        if (!isSame(List.of(start.own()), List.of(unlockSlotOf(masterSlotOf(slots)))) || !isSame(start.waiting(), waitingMasters())
+                || verdict != Epochs.Verdict.CATCH_UP && verdict != Epochs.Verdict.CONCURRENT) {
+            throw new CatchUpRefusedException(CatchUpRefusedException.Reason.CHANGED_MEANWHILE, verified.file());
+        }
+        VaultRepository.Records here = repository.records();
+        VaultRepository.Records there = new VaultRepository(verified.payload(), true).records();
+        requireHeap(mergeRecordCost(here.count() + there.count(), here.bytes() + there.bytes()));
+        JsonValue.Obj theirs = verified.rows.state().json();
+        CatchUp.Outlook outlook = CatchUp.outlook(deviceId,
+                outline(recordKey, deviceId, entries, tombstoneRecords, state.json(), metadata),
+                outline(verified.key, verified.device(), verified.rows.entries(), verified.rows.tombstones(), theirs,
+                        verified.metadata));
+        return new CatchUpPreview(verified.epoch(), verified.file(), verified.device(), verified.header.seq(),
+                java.util.HexFormat.of().formatHex(verified.header.ident()), verified.label(), verified.publishedAt(),
+                LocalMerge.epochSince(theirs), verdict == Epochs.Verdict.CONCURRENT, verified.isFromRemoved(),
+                LocalMerge.isRemoved(theirs, deviceId), verified.needsKeyFile(), verified.recoveryCode().orElse(null),
+                verified.slots(), outlook.carried().size(), outlook.copied().size(), outlook.listedTombstones().size(),
+                !start.known(), found.others(), found.unread(), found.tooMany());
+    }
+
+    /** Byte for byte, in this order. */
+    private static boolean isSame(List<Envelope.UnlockSlot> a, List<Envelope.UnlockSlot> b) {
+        return a.size() == b.size() && java.util.stream.IntStream.range(0, a.size()).allMatch(i ->
+                Arrays.equals(a.get(i).id(), b.get(i).id()) && Arrays.equals(a.get(i).params(), b.get(i).params())
+                        && Arrays.equals(a.get(i).wrapped(), b.get(i).wrapped()));
+    }
+
+    /** {@link #model} without secrets, attachments and slots. */
+    private app.hatchlock.sync.SyncModel.Snapshot outline(Secret rk, String device, Map<UUID, StoredEntry> entryMap,
+            Map<String, byte[]> tombstones, JsonValue.Obj state, Metadata meta) {
+        java.util.TreeMap<String, JsonValue.Obj> entryJson = new java.util.TreeMap<>();
+        entryMap.values().forEach(entry -> {
+            giveWayToLock();
+            entryJson.put(entry.id().toString(), entryJson(entry.v2()));
+        });
+        java.util.TreeMap<String, JsonValue.Obj> tombstoneJson = new java.util.TreeMap<>();
+        tombstones.forEach((id, record) -> {
+            giveWayToLock();
+            tombstoneJson.put(id, JsonValue.parse(openRecord(rk, Tombstone.aad(id), record, "A tombstone"), MODEL_JSON_DEPTH));
+        });
+        return new app.hatchlock.sync.SyncModel.Snapshot(device, LocalMerge.epoch(meta.tokenSalt()), 0, null, 0, entryJson,
+                tombstoneJson, java.util.Collections.emptySortedMap(), java.util.Collections.emptySortedMap(), List.of(),
+                List.of(), state);
     }
 
     // ------------------------------------------------------------------ sync: the index (concept 5.5, 5.8 step 4)
@@ -7408,7 +7557,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     private static final java.util.regex.Pattern TEMPORARY_COPY = java.util.regex.Pattern.compile(
             "\\.(?:snapshot|merge)-([0-9a-f]{64})-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\\.tmp(?:-journal)?|\\.hlsync)");
-    private static final java.util.regex.Pattern PULL_FOLDER = java.util.regex.Pattern.compile("pull-([0-9a-f]{64})");
+    private static final java.util.regex.Pattern PULL_FOLDER = java.util.regex.Pattern.compile("(?:pull|catch-up)-([0-9a-f]{64})");
 
     /** @param old only if it was last changed before; null for whenever */
     private static void deleteTemporary(Path file, Instant old) {
