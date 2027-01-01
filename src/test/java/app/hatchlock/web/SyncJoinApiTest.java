@@ -279,19 +279,24 @@ class SyncJoinApiTest {
         assertFalse(ApiHandler.passive("GET", "/api/entries/0/attachments"));
     }
 
+    /** After a lock: until then the join may still have files open. */
+    private void untilItHasEnded() throws Exception {
+        long end = System.nanoTime() + 60_000_000_000L;
+        while (send("GET", "/api/sync/join", null).statusCode() == 200) {
+            assertTrue(System.nanoTime() < end);
+            Thread.sleep(20);
+        }
+    }
+
     @Test
     void aLockEndsIt() throws Exception {
         meanwhile(() -> {
             assertEquals(204, send("POST", "/api/lock", null).statusCode());
             assertEquals("NONE", json(send("GET", "/api/sync/join", null)).get("result").asText(),
                     "at once, also while its folder does not answer: it opens nothing any more");
-            refused(409, "SYNC_JOINING", null, null, join("second", "/nowhere/family", "", "", "PC", MASTER));
+            refused(409, "SYNC_JOINING", null, null, join("second", dir.resolve("nowhere").resolve("family").toString(), "", "", "PC", MASTER));
         });
-        long end = System.nanoTime() + 60_000_000_000L;
-        while (send("GET", "/api/sync/join", null).statusCode() == 200) {
-            assertTrue(System.nanoTime() < end);
-            Thread.sleep(20);
-        }
+        untilItHasEnded();
         refused(409, "VAULT_STATE", null, null, send("GET", "/api/sync/join", null));
         assertEquals("vault", app.currentName());
         assertFalse(Files.exists(vaults.resolve("family.db")));
@@ -339,6 +344,7 @@ class SyncJoinApiTest {
         } finally {
             goOn.countDown();
         }
+        untilItHasEnded();
     }
 
     /** The request waits for the vault behind an unlock, and the lock comes after it. */
