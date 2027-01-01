@@ -537,7 +537,8 @@ public final class WebServer implements AutoCloseable {
         lockIfIdle();
         // Asking for the state is no activity: the tab asks when it becomes visible again, and
         // that must not restart the idle time. Nor is asking for a one-time code: an open code view
-        // asks once per period and must not keep the vault unlocked (concept 4.1).
+        // asks once per period and must not keep the vault unlocked (concept 4.1). Nor are the lists that a
+        // page loads again when the folder sync took something in.
         if (!ApiHandler.passive(exchange.getRequestMethod(), path)) {
             recordActivity();
         }

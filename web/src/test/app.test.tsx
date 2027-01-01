@@ -84,7 +84,7 @@ describe("lock on wake, tab visible all along", () => {
     const mock = installMock({ now: () => now, idleLockSeconds: 60 });
     renderApp();
     await waitForVault();
-    await screen.findByText("github.com"); // the list request is activity: done before the clock moves
+    await screen.findByText("github.com"); // loaded before the clock moves
     for (let i = 0; i < 3; i++) {
       now += 25_000;
       // Wait for this focus's own request, not just any: the start-up may ask for the state more than once.
@@ -107,23 +107,26 @@ describe("keep-alive", () => {
     await waitForVault();
     await screen.findByText("github.com"); // settled: the list was loaded before the clock moves
 
+    expect(mock.server.pings).toBe(0); // nobody was active yet
     fireEvent.mouseMove(window);
-    expect(mock.server.pings).toBe(0); // the unlock/list requests count as activity already
+    await waitFor(() => expect(mock.server.pings).toBe(1)); // loading the page did not count, so at once
+    fireEvent.mouseMove(window);
+    expect(mock.callsTo("POST", "/api/ping")).toHaveLength(1);
 
     now += 61_000;
     fireEvent.keyDown(window, { key: "a" });
     fireEvent.scroll(window);
-    await waitFor(() => expect(mock.server.pings).toBe(1));
+    await waitFor(() => expect(mock.server.pings).toBe(2));
     fireEvent.click(document.body);
-    expect(mock.callsTo("POST", "/api/ping")).toHaveLength(1);
+    expect(mock.callsTo("POST", "/api/ping")).toHaveLength(2);
 
     now += 61_000;
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     fireEvent.mouseMove(window);
-    expect(mock.callsTo("POST", "/api/ping")).toHaveLength(1);
+    expect(mock.callsTo("POST", "/api/ping")).toHaveLength(2);
     visibility.mockReturnValue("visible");
     fireEvent.input(document.body);
-    await waitFor(() => expect(mock.server.pings).toBe(2));
+    await waitFor(() => expect(mock.server.pings).toBe(3));
   });
 
   it("a ping answered with 423 shows the lock screen", async () => {

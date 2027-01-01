@@ -270,8 +270,34 @@ class SyncJoinApiTest {
     }
 
     @Test
+    void whatAPageLoadsAfterAMergeKeepsNoVaultOpen() {
+        for (String path : new String[] {"/api/entries", "/api/trash", "/api/sync/slots"}) {
+            assertTrue(ApiHandler.passive("GET", path), path);
+            assertFalse(ApiHandler.passive("POST", path), path);
+        }
+        assertFalse(ApiHandler.passive("GET", "/api/sync"));
+        assertFalse(ApiHandler.passive("GET", "/api/entries/0/attachments"));
+    }
+
+    /** After a lock: until then the join may still have files open. */
+    private void untilItHasEnded() throws Exception {
+        long end = System.nanoTime() + 60_000_000_000L;
+        while (send("GET", "/api/sync/join", null).statusCode() == 200) {
+            assertTrue(System.nanoTime() < end);
+            Thread.sleep(20);
+        }
+    }
+
+    @Test
     void aLockEndsIt() throws Exception {
-        refused(409, "VAULT_STATE", null, null, meanwhile(() -> assertEquals(204, send("POST", "/api/lock", null).statusCode())));
+        meanwhile(() -> {
+            assertEquals(204, send("POST", "/api/lock", null).statusCode());
+            assertEquals("NONE", json(send("GET", "/api/sync/join", null)).get("result").asText(),
+                    "at once, also while its folder does not answer: it opens nothing any more");
+            refused(409, "SYNC_JOINING", null, null, join("second", dir.resolve("nowhere").resolve("family").toString(), "", "", "PC", MASTER));
+        });
+        untilItHasEnded();
+        refused(409, "VAULT_STATE", null, null, send("GET", "/api/sync/join", null));
         assertEquals("vault", app.currentName());
         assertFalse(Files.exists(vaults.resolve("family.db")));
     }
@@ -297,6 +323,28 @@ class SyncJoinApiTest {
             app.lockVault();
         };
         refused(409, "VAULT_STATE", null, null, join("family", folder, "", "", "PC", MASTER));
+    }
+
+    /** A lock before the request gave up waiting: "it goes on" would be wrong. */
+    @Test
+    void aRequestThatWaitsHearsOfTheLock() throws Exception {
+        String folder = macPublishes();
+        CountDownLatch goOn = new CountDownLatch(1);
+        kdf.before = () -> {
+            app.announceLock();
+            try {
+                goOn.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        server.joinAnswers(Duration.ofMillis(300));
+        try {
+            refused(409, "VAULT_STATE", null, null, join("family", folder, "", "", "PC", MASTER));
+        } finally {
+            goOn.countDown();
+        }
+        untilItHasEnded();
     }
 
     /** The request waits for the vault behind an unlock, and the lock comes after it. */

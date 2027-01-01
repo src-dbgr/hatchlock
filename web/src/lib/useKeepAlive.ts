@@ -13,11 +13,11 @@ export interface KeepAliveEnv {
 
 /**
  * Throttle for POST /api/ping: `activity()` pings at most once per interval, and only
- * while the tab is visible. The first interval counts from creation (the unlock or the
- * entry list was a request already).
+ * while the tab is visible. The first activity pings at once: loading the page and its lists
+ * does not count for the server, so its idle time may be almost over.
  */
 export function createKeepAlive(env: KeepAliveEnv, intervalMs = PING_INTERVAL_MS) {
-  let last = env.now();
+  let last = Number.NEGATIVE_INFINITY;
   return {
     activity(): boolean {
       if (!env.visible()) return false;

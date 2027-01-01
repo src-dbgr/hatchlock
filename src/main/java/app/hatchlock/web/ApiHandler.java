@@ -133,15 +133,16 @@ final class ApiHandler implements HttpHandler {
     private static final int UPLOAD_FRAMING = MAX_UPLOAD_BYTES - 1_048_576;
 
     /**
-     * Requests that do not count as activity (DESIGN.md 10, concept 4.1): asking for the state, and
-     * what became of a join, whose folder may never answer, and the one-time code that an open code view asks for once per period, so that it does not keep
-     * the vault unlocked.
+     * Requests that do not count as activity (DESIGN.md 10, concept 4.1), since a page makes them without its user: asking
+     * for the state, for what became of a join, whose folder may never answer, and for the one-time code of an open code view
+     * once per period; and the lists that a page loads again after the folder sync took something in. Otherwise another
+     * computer that is in use would keep this vault unlocked.
      */
     static boolean passive(String method, String path) {
         if (!method.equals("GET")) {
             return false;
         }
-        if (path.equals(WebServer.STATE_PATH) || path.equals(JOIN_PATH)) {
+        if (PASSIVE_PATHS.contains(path)) {
             return true;
         }
         Matcher fields = FIELD_PATH.matcher(path);
@@ -165,6 +166,8 @@ final class ApiHandler implements HttpHandler {
     /** The last join of a synced vault, or null; replaced under this object's monitor. */
     private volatile JoinJob join;
     private static final String JOIN_PATH = "/api/sync/join";
+    private static final java.util.Set<String> PASSIVE_PATHS = java.util.Set.of(WebServer.STATE_PATH, JOIN_PATH,
+            "/api/entries", "/api/trash", "/api/sync/slots");
     private volatile java.time.Duration joinAnswers = java.time.Duration.ofSeconds(15);
 
     /** Test hook: how long a request waits for its join. */
@@ -1584,14 +1587,14 @@ final class ApiHandler implements HttpHandler {
             sendError(exchange, 500, "Internal error", Code.INTERNAL_ERROR);
             return;
         }
-        if (joined != null && job.isLockedSince()) {
+        if (job.isLockedSince()) { // one that still waits for its folder opens nothing any more
             sendJoinLocked(exchange, longest);
             return;
         }
         Http.sendJson(exchange, joined == null && !longest.isZero() ? 202 : 200, JoinDto.of(joined));
     }
 
-    /** Nobody is told what computers a vault has after a lock. */
+    /** Nobody is told what computers a vault has after a lock, and nobody has to wait for a join that a lock ended. */
     private static void sendJoinLocked(HttpExchange exchange, java.time.Duration longest) throws IOException {
         if (longest.isZero()) {
             Http.sendJson(exchange, 200, JoinDto.NONE);
