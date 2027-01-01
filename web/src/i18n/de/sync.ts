@@ -83,7 +83,7 @@ export const sync: Translation<typeof en> = {
     "Die letzten Änderungen konnten nicht in den Ordner gebracht werden, darum synchronisiert dieser Computer weiterhin. Versuchen Sie es später nochmals, oder beenden Sie sofort: Dann fehlen den anderen Computern vielleicht die letzten Änderungen von hier, und sie zeigen diesen Computer weiterhin an.",
   "sync.leave.anyway": "Sofort beenden",
 
-  "sync.remove.open": "Entfernen…",
+  "sync.remove.open": "Entfernen …",
   "sync.remove.openLabel": "Aus der Synchronisation entfernen: {name}, {id}",
   "sync.remove.title": "Computer aus der Synchronisation entfernen?",
   "sync.remove.text":
