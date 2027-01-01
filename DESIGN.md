@@ -2699,7 +2699,7 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   `registerDevice` adds this device after it took a new id and marks an old id as removed, but only once its
   snapshot was merged: every device ignores the files of a removed one.
 * **The web app** (`SyncDialog`, `JoinVaultDialog`). *Sync* in the header sets the sync up, shows it, stops it and asks "Was this you?" about
-  unlock methods of other computers, which a banner announces; the page asks for them once and whenever `slotNews` changes. *Add a synced vault* in the
+  unlock methods of other computers and whether a new computer is the user's, which a banner announces; the page asks for them once and whenever `slotNews` changes. *Add a synced vault* in the
   vault menu joins. Its dialog stays modal until the outcome is known, since the join may open the new vault at any moment; a folder that never
   answers is left by locking the app.
 * **Joining** (`POST /api/sync/join`). `JoinJob` runs `SwitchableVault.join` on a thread of its own, which owns the passphrase and the key
@@ -2726,6 +2726,9 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   that a crash loses nothing (concept 5.8). What the index holds stays in memory after the first read, since only the instance
   with the file lock writes it; which of it still waits is judged anew each time. `slotNews` in `GET /api/state` is another number when
   that may have changed.
+* **New computers** (`/api/sync/new-devices`). `SqliteVault.newDevices` compares the registry with the ids that the user confirmed on this
+  computer (`FolderSetup.known`, in the local configuration) each time it is asked; `seenDevices` adds those that the page showed. The
+  page announces them like the unlock methods, and `slotNews` changes with every commit that changes the registry (concept 5.8).
 * **When cycles run.** `SwitchableVault` gives each vault the web app opens a `SyncSchedule`: a daemon thread that starts
   only if the unlocked vault names devices, and runs `SyncCycle` after an unlock, after edits and every 30 s (concept 3.4,
   "When"). `hatch` runs none. Locks are taken in the order `SwitchableVault`, vault, schedule; the schedule never calls the vault under
@@ -2909,7 +2912,7 @@ gets the focus again, so it shows the lock screen at once; that request does
 not count as activity, nor does asking for a one-time code (`GET
 /api/entries/{id}/fields/{field}/code`, at most once per period while a code is
 visible), so that an open code view never keeps the vault unlocked, for the outcome of a join, or for the entries, the trash
-and the unlock methods that wait, which a page loads again whenever the folder sync took something in: another computer in
+and the unlock methods and new computers that wait, which a page loads again whenever the folder sync took something in: another computer in
 use must not keep this vault unlocked. What the user does in the tab counts by `POST /api/ping`, the first time at once. Limits: the vault locks on wake, not before sleep, so
 its keys stay in memory while the computer sleeps (on disk during hibernation,
 protected only by full-disk encryption). A tab that stays visible and focused

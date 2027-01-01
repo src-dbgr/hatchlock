@@ -83,6 +83,18 @@ export const sync: Translation<typeof en> = {
     "Die letzten Änderungen konnten nicht in den Ordner gebracht werden, darum synchronisiert dieser Computer weiterhin. Versuchen Sie es später nochmals, oder beenden Sie sofort: Dann fehlen den anderen Computern vielleicht die letzten Änderungen von hier, und sie zeigen diesen Computer weiterhin an.",
   "sync.leave.anyway": "Sofort beenden",
 
+  "sync.new.one": "Ein weiterer Computer synchronisiert diesen Tresor: {name}.",
+  "sync.new.oneRemoved": "Ein weiterer Computer hat diesen Tresor synchronisiert und wurde danach aus der Synchronisation entfernt: {name}.",
+  "sync.new.several": "{number} weitere Computer synchronisieren diesen Tresor oder haben es getan.",
+  "sync.new.removed": "am {date} aus der Synchronisation entfernt; frühere Änderungen von ihm können in diesem Tresor sein",
+  "sync.new.heading": "Neue Computer",
+  "sync.new.lead": "Diese Computer haben Sie hier noch nicht bestätigt. Sind es Ihre? Den Namen gibt sich jeder Computer selbst. Einer Ihrer eigenen erscheint erneut, wenn eine Sicherungskopie wiederhergestellt oder die Synchronisation neu eingerichtet wurde.",
+  "sync.new.sameName": "Ein anderer Computer in der Liste unten heisst gleich: Das kann derselbe von früher sein oder jemand, der den Namen kopiert hat.",
+  "sync.new.mine": "Das ist meiner",
+  "sync.new.mineLabel": "Das ist meiner: {name}, {id}",
+  "sync.new.notMine":
+    "Nicht Ihrer? Dann kann jemand anderes diesen Tresor öffnen und Änderungen mitlesen. Beenden Sie die Synchronisation auf allen Computern, und wählen Sie dann unter «Sicherheit» «Ist etwas bekannt geworden?».",
+
   "sync.held.banner": {
     one: "Eine Entsperrmethode dieses Tresors wurde auf einem anderen Computer geändert.",
     other: "{count} Entsperrmethoden dieses Tresors wurden auf einem anderen Computer geändert.",
@@ -138,7 +150,7 @@ export const sync: Translation<typeof en> = {
   "sync.held.keepSubmit": "Behalten",
   "sync.held.takeSubmit": "Übernehmen",
   "sync.held.needsKeyFile": "Danach braucht dieser Tresor auch auf diesem Computer diese Schlüsseldatei; eine bisherige öffnet ihn nicht mehr.",
-  "sync.held.failed": "Ob Entsperrmethoden auf einem anderen Computer geändert wurden, liess sich gerade nicht lesen.",
+  "sync.held.failed": "Ob ein anderer Computer dazugekommen ist oder Entsperrmethoden geändert hat, liess sich gerade nicht lesen.",
   "sync.held.retry": "Nochmals versuchen",
   "sync.unlock.keyFile": "Schlüsseldatei des neuen Master-Passworts",
   "sync.unlock.keyFileHint": "Nur für das neue Master-Passwort. Lassen Sie das Feld leer, wenn Sie das bisherige eingeben.",

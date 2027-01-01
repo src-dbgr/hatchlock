@@ -283,6 +283,28 @@ class SyncJoinTest {
             }
         }
 
+        /** Nobody vouches for the file that a join starts from, so the user is asked about every computer in it (5.8). */
+        @Test
+        void theUserIsAskedAboutTheComputersOfTheJoinedVault() throws Exception {
+            try (SqliteVault pc = devices.join("pc", "mac")) {
+                devices.cycle(pc);
+                devices.cycle(mac);
+                join(ExchangeFolder.nameOf(device(mac)), null, master());
+                assertEquals(3, joined().syncDetails().devices().size());
+                assertEquals(List.of("mac", "pc"), joined().newDevices().stream().map(SyncDetails.NewDevice::label).toList());
+                joined().seenDevices(joined().newDevices().stream().map(SyncDetails.NewDevice::id).toList());
+                assertEquals(List.of(), joined().newDevices());
+                devices.cycle(joined());
+                devices.cycle(mac);
+                assertEquals(List.of("pc", "nas"), mac.newDevices().stream().map(SyncDetails.NewDevice::label).toList());
+            }
+            try (SqliteVault late = devices.join("late", "mac")) {
+                devices.cycle(late);
+                devices.cycle(joined());
+                assertEquals(List.of("late"), joined().newDevices().stream().map(SyncDetails.NewDevice::label).toList());
+            }
+        }
+
         /** The other computer holds the change in its local index only, but has seen the file that brings it. */
         @Test
         void aSlotChangeThatTheFirstFileOnlyHeldArrives() throws Exception {

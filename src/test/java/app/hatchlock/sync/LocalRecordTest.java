@@ -77,7 +77,7 @@ class LocalRecordTest {
             LocalRecord record = syncing();
             FolderSetup setup = record.folder();
             LocalRecord moved = new LocalRecord(record.counters(), new FolderSetup(setup.vault(), folder, setup.exchange(), setup.label(),
-                    setup.epoch(), setup.publishes(), List.of(PEER, NEW), setup.waiting()));
+                    setup.epoch(), setup.publishes(), List.of(PEER, NEW), setup.waiting(), List.of("0000beef")));
             LocalRecord read = LocalRecord.parse(moved.toText());
             assertEquals(moved.folder(), read.folder());
             assertEquals(moved.toText(), read.toText());
@@ -109,8 +109,25 @@ class LocalRecordTest {
     }
 
     @Test
+    void theDevicesThatTheUserHasSeenStayWithTheSetupOfItsVault() {
+        LocalRecord record = syncing().knowing(List.of(PEER, NEW));
+        LocalRecord read = LocalRecord.parse(record.toText());
+        assertEquals(List.of(PEER, NEW), read.folder().known());
+        assertEquals(record.toText(), read.toText());
+        assertEquals(List.of(), syncing().folder().known());
+        assertEquals(syncing().toText(), read.knowing(List.of()).toText());
+        assertEquals(List.of(PEER, NEW), record.waitingFor(WAITING).published(live(ME, 8, 21), IDENT).folder().known());
+        assertEquals(List.of(PEER, NEW), LocalRecord.parse(record.waitingFor(WAITING).toText()).folder().known());
+        assertEquals(List.of(PEER, NEW), record.renewed("0000beef", live(ME, 7, 20)).folder().known());
+        assertEquals(List.of(PEER, NEW), record.syncingThrough("0000beef", "/other", "vault", "Mac", live(ME, 7, 20)).folder().known());
+        LiveState another = new LiveState("22".repeat(32), EPOCH, List.of(EPOCH), ME, 7, 20, Set.of(ME));
+        assertEquals(List.of(), record.syncingThrough("0000beef", "/other", "vault", "Mac", another).folder().known());
+    }
+
+    @Test
     void aTextChangedInAnyPlaceIsNotRead() {
-        for (String text : List.of(counted(4).toText(), syncing().toText(), syncing().waitingFor(WAITING).toText())) {
+        for (String text : List.of(counted(4).toText(), syncing().toText(), syncing().knowing(List.of(PEER)).toText(),
+                syncing().waitingFor(WAITING).toText())) {
             for (int i = 0; i < text.length(); i++) {
                 char other = text.charAt(i) == '1' ? '2' : '1';
                 assertNull(LocalRecord.parse(text.substring(0, i) + other + text.substring(i + 1)), "at " + i);

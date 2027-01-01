@@ -292,6 +292,24 @@ final class DeviceIdentity {
         }
     }
 
+    /**
+     * Records which other devices the user has seen; only with folder sync.
+     *
+     * @throws VaultStorageException if it cannot be written; then nothing has changed
+     */
+    void know(java.util.List<String> devices) {
+        if (record.folder().known().equals(devices)) {
+            return;
+        }
+        LocalRecord next = record.knowing(devices);
+        try {
+            writeConfig(next);
+        } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
+            throw new VaultStorageException("Cannot write " + config + ": " + e.getMessage(), e);
+        }
+        record = next;
+    }
+
     /** An id for this device that neither the vault nor this computer has ever used. */
     String newId(Iterable<Held> vault, LiveState live, SecureRandom random) {
         return newDevice(record, vault, live, random);

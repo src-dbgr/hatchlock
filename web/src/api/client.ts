@@ -5,6 +5,7 @@ import type {
   HeldSlot,
   JoinRequest,
   JoinResult,
+  NewDevice,
   SyncDetails,
   Attachment,
   BrowserHostsReport,
@@ -695,6 +696,14 @@ export const api = {
 
   /** What became of the last join; an error if it failed. No activity for the auto-lock. */
   joinResult: async (): Promise<JoinResult> => json<JoinResult>(await request("GET", "/api/sync/join")),
+
+  /** The other computers that the user has not seen yet; asked again when `slotNews` changes. */
+  newDevices: async (): Promise<NewDevice[]> => json<NewDevice[]>(await request("GET", "/api/sync/new-devices")),
+
+  /** The user knows these computers: they are no longer announced here. */
+  seenDevices: async (ids: readonly string[]): Promise<void> => {
+    await request("POST", "/api/sync/new-devices/seen", { kind: "json", value: { ids } });
+  },
 
   /** The unlock methods of other computers that wait for the user; asked again when `slotNews` changes. */
   heldSlots: async (): Promise<HeldSlot[]> => json<HeldSlot[]>(await request("GET", "/api/sync/slots")),

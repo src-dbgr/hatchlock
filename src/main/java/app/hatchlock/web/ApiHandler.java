@@ -167,7 +167,7 @@ final class ApiHandler implements HttpHandler {
     private volatile JoinJob join;
     private static final String JOIN_PATH = "/api/sync/join";
     private static final java.util.Set<String> PASSIVE_PATHS = java.util.Set.of(WebServer.STATE_PATH, JOIN_PATH,
-            "/api/entries", "/api/trash", "/api/sync/slots");
+            "/api/entries", "/api/trash", "/api/sync/slots", "/api/sync/new-devices");
     private volatile java.time.Duration joinAnswers = java.time.Duration.ofSeconds(15);
 
     /** Test hook: how long a request waits for its join. */
@@ -451,6 +451,14 @@ final class ApiHandler implements HttpHandler {
     }
 
     record SyncDeviceDto(String id, String label, String added, boolean self) {
+    }
+
+    /** GET /api/sync/new-devices: a computer that the user has not seen yet; the label comes from that computer. */
+    record NewDeviceDto(String id, String label, String added, String removed) {
+    }
+
+    /** POST /api/sync/new-devices/seen. */
+    record SeenDevicesRequest(List<String> ids) {
     }
 
     /** POST /api/sync. */
@@ -1138,6 +1146,23 @@ final class ApiHandler implements HttpHandler {
                 requireVaults();
                 requireUnlocked();
                 Http.sendJson(exchange, 200, vaults.heldSlotChanges().stream().map(HeldSlotDto::of).toList());
+            }
+            case "GET /api/sync/new-devices" -> {
+                requireVaults();
+                requireUnlocked();
+                Http.sendJson(exchange, 200, vaults.newDevices().stream()
+                        .map(d -> new NewDeviceDto(d.id(), d.label(), d.added() == null ? null : d.added().toString(),
+                                d.removed() == null ? null : d.removed().toString())).toList());
+            }
+            case "POST /api/sync/new-devices/seen" -> {
+                requireVaults();
+                requireUnlocked();
+                List<String> ids = Http.readJson(exchange, SeenDevicesRequest.class).ids();
+                if (ids == null || ids.contains(null)) {
+                    throw new IllegalArgumentException("ids must be a list of device ids");
+                }
+                vaults.seenDevices(ids);
+                Http.sendNoContent(exchange);
             }
             case "POST /api/sync/slots/master" -> takeOverMaster(exchange);
             case "POST /api/sync/slots/confirm" -> decideSlotChange(exchange, SwitchableVault::confirmSlotChange);

@@ -75,7 +75,17 @@ final class SyncedDevices {
     String publish(SqliteVault vault) throws Exception {
         SqliteVault.SnapshotFile snapshot = vault.makeSnapshot();
         try (ExchangeFolder folder = ExchangeFolder.open(exchange())) {
-            folder.publish(snapshot.device(), snapshot.file());
+            for (int i = 0; ; i++) {
+                try {
+                    folder.publish(snapshot.device(), snapshot.file());
+                    break;
+                } catch (java.io.IOException e) { // Windows replaces no file that another device reads just now; the app tries again too
+                    if (i == 100 || !System.getProperty("os.name").startsWith("Windows")) {
+                        throw e;
+                    }
+                    Thread.sleep(20);
+                }
+            }
         }
         return snapshot.device() + ".hlsync";
     }

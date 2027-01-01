@@ -126,8 +126,8 @@ never goes backwards (section 5.1).
 * Per device and vault, a small **sync configuration** lives in the per-user, local, never-synced
   folder beside `locks` and `instances` (DESIGN 9.4): `sync/<sha256>.json` (owner-only; `<sha256>`
   as for the lock file), holding the sync folder's path, the exchange name, the device id, this device's label, and
-  the sequence numbers and `ident`s of the last 16 snapshots it published (3.3), and a copy of the master slot that waits
-  for the user at the unlock, if there is one (5.8 step 4). It holds no
+  the sequence numbers and `ident`s of the last 16 snapshots it published (3.3), a copy of the master slot that waits
+  for the user at the unlock, if there is one (5.8 step 4), and the ids of the devices that the user has confirmed here (5.8). It holds no
   secret. Beside it: the **high-water file** `sync/<sha256>.hw` (3.3, kept out of backups), the
   **sync index** `sync/<sha256>.idx` (5.5, sealed under `RK`), and the folder `sync/tmp/` for
   temporary copies (3.4). All are application conventions, like the lock files; losing them costs
@@ -469,7 +469,7 @@ Every file in the exchange folder is **untrusted** until authenticated, whoever 
    (4.2); the last element of its epoch chain is the header's `epoch`, which is also the first 8
    bytes of SHA-256 of the payload's `token_salt`; the header's `unlock` block equals the payload's
    `vault` row parameters and its master and passkey slots; `sync.pub.dev` and `sync.pub.seq` equal
-   the header's; its manifest record hashes to `ident`. Against (K)
+   the header's; `sync.devices` names that device, removed or not (one that hid there would never be announced, 5.8); its manifest record hashes to `ident`. Against (K)
    (section 11) these checks give no authenticity: a holder of a former `DK` knows `sync.vault`
    and the chain; 7.2 handles that.
 7. The **chunks** of every attachment header that the live vault does not hold yet are read one at
@@ -883,7 +883,14 @@ service's history with an old slot secret (12.3, H3).
      the recovery code;
    * **a new recovery slot:** "Was this you? Recovery code 4 was made on MacBook on 14 Dec.";
    * **a passkey or device slot added or removed elsewhere:** "Was this you?";
-   * **a new device in the registry** (4.2): "New device <label> joined sync. Not you? Re-key now."
+   * **a new device in the registry** (4.2): "New device <label> joined sync. Not you? Re-key now." New is every device in the
+     registry that is neither this computer under an id it knows of, nor confirmed here before. That includes one that arrives marked as
+     removed, since the snapshot that brings the mark brings its edits too (8.3); only its id and the instant of the mark are left to show. The confirmed ids are in
+     this computer's configuration (3.1), so nothing hangs on the merge that brought a device: a crash loses no notice, and a lost
+     configuration asks about every active device again. A set-up and a join start with those that were removed by then (a question about one of them that was still open ends there), so every active device is asked about once: nobody vouches for
+     the file that a join starts from (8.2). A move to another folder and a new id of this computer keep them. "Not you?" says what to do
+     (stop syncing everywhere, then re-key), since a re-key is refused while the vault syncs. Unlike the changes above and below, the answer needs
+     no re-entry: it changes nothing in the vault. It is a help, no proof: a holder of `DK` can also write under a known id.
 
    Everything but a new master also needs a re-entry with the master this device has, as every other change of the slots.
    What is applied is the very slot that was shown: if the device's next snapshot brought another one under the same id

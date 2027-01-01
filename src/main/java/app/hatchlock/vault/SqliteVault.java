@@ -241,7 +241,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         /** A sync cycle merged something that the user can see, whatever becomes of the rest of the cycle. */
         void merged();
 
-        /** {@link #heldSlotChanges} may answer something else now. */
+        /** {@link #heldSlotChanges} or {@link #newDevices} may answer something else now. */
         void slotChanges();
 
         void locked();
@@ -4642,6 +4642,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 slotMetas.putAll(addedMetas);
                 metadata = metadata.withSlots(copy);
             }
+            boolean devicesChange = newState != null && state != null && !LocalMerge.sameDevices(state.json(), newState.json());
             if (newState != null) {
                 state = newState;
                 stateRecord = newStateRecord;
@@ -4663,7 +4664,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 masterAtUnlock = null;
             }
             rememberCommit();
-            if (slotsChange || indexed && !heldSlots.equals(knownBefore)) {
+            if (slotsChange || devicesChange || indexed && !heldSlots.equals(knownBefore)) {
                 tellSlotChanges();
             }
             if (heldSlots != null) {
@@ -5286,6 +5287,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         requireWritable();
         requireLocalFiles(); // they may have failed since
         LiveState before = liveState();
+        boolean anew = !identity.record().syncs(before);
         String given = deviceId;
         String device = identity.newId(heldVersions(entries.values(), tombstoneRecords), before, random);
         JsonValue.Obj next = withSetUp(before, device, setUp.label());
@@ -5304,6 +5306,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         Change change = new Change();
         change.setState(VaultState.parse(next.canonical()));
         change.commit();
+        if (anew) { // who was removed by now is history, not news
+            try {
+                seenDevices(LocalMerge.removedSince(state.json()).keySet());
+            } catch (VaultStorageException e) {
+                // then they are announced
+            }
+        }
     }
 
     /**
@@ -5578,6 +5587,48 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return new SyncDetails(setup.folder(), setup.exchange(), LocalMerge.labelOf(state.json(), ids, setup.label()),
                 active.stream().filter(d -> d.id().equals(self) || !ids.contains(d.id()))
                         .map(d -> new SyncDetails.Device(d.id(), d.label(), d.added(), d.id().equals(self))).toList(), null);
+    }
+
+    /**
+     * The other devices in the registry that the user of this computer has not seen yet ({@link #seenDevices}), the
+     * earliest first, then those that are marked as removed (concept folder-sync 5.8). They follow from the registry and what is recorded here, not from the merge
+     * that brought them: nothing that happens in between hides one, and without the record all of them are new. An id
+     * that this computer used before is none. Reads the whole state record, as {@link #syncDetails};
+     * {@link SyncEvents#slotChanges} says when to ask again.
+     *
+     * @throws IllegalStateException if the vault does not sync through a folder
+     * @throws VaultStorageException if the local files cannot be read or written
+     */
+    synchronized List<SyncDetails.NewDevice> newDevices() {
+        requireUnlocked();
+        FolderSetup setup = requireSyncing();
+        Set<String> own = new HashSet<>(setup.retire());
+        own.add(deviceId);
+        List<SyncDetails.NewDevice> found = new ArrayList<>();
+        LocalMerge.activeDevices(state.json()).forEach(d -> found.add(new SyncDetails.NewDevice(d.id(), d.label(), d.added(), null)));
+        LocalMerge.removedSince(state.json()).forEach((id, at) -> found.add(new SyncDetails.NewDevice(id, null, null, at)));
+        found.removeIf(d -> own.contains(d.id()) || setup.known().contains(d.id()));
+        return List.copyOf(found);
+    }
+
+    /**
+     * Ends the announcement of these devices on this computer; the vault does not change, and nothing is allowed by it.
+     *
+     * @param ids those that the user was shown, so that one that joined meanwhile is still announced. Others than those in
+     *            the registry are ignored
+     * @throws IllegalStateException if the vault does not sync through a folder
+     * @throws VaultStorageException if it cannot be recorded
+     */
+    synchronized void seenDevices(java.util.Collection<String> ids) {
+        requireUnlocked();
+        Set<String> known = new java.util.TreeSet<>(requireSyncing().known());
+        known.addAll(ids);
+        known.retainAll(liveState().devices());
+        List<String> next = List.copyOf(known);
+        if (!next.equals(identity.record().folder().known())) {
+            identity.know(next);
+            tellSlotChanges();
+        }
     }
 
     /**

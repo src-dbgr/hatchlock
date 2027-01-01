@@ -106,7 +106,7 @@ It serves the frontend (static files) and this JSON API under `/api`.
   vault locks itself. Entry endpoints then answer `423`. Every authenticated
   request counts as activity except those that a page makes without its user: `GET /api/state`, `GET /api/sync/join`,
   `GET /api/entries/{id}/fields/{field}/code` (a one-time code, which an open code view asks for once per period), and
-  `GET /api/entries`, `GET /api/trash` and `GET /api/sync/slots`, which it asks for again when the folder sync took something in.
+  `GET /api/entries`, `GET /api/trash`, `GET /api/sync/slots` and `GET /api/sync/new-devices`, which it asks for again when the folder sync took something in.
   What counts includes
   `POST /api/ping`, which the frontend sends (at most once a minute) while the
   user turns the wheel, types, touches or moves the mouse in the tab. (The frontend asks for the
@@ -395,7 +395,7 @@ below are all the server sends (a test checks this list against the server and t
 | `SYNC_FOLDER_INVALID` | 400 | `problem`: `network` · `relative` · `path` | not the full path of a folder on this computer: one that names another host, a relative one, or none at all |
 | `SYNC_JOINING` | 409 |  | `POST /api/sync/join` while another join runs |
 | `SYNC_JOIN_CHOICE` | 409 | `choices`, `unopened`, `unread`, `tooMany` | see `POST /api/sync/join`; nothing was created |
-| `SYNC_OFF` | 409 |  | `POST /api/sync/now` or `/api/sync/slots…` for a vault that this computer does not sync |
+| `SYNC_OFF` | 409 |  | `POST /api/sync/now`, `/api/sync/slots…` or `/api/sync/new-devices…` for a vault that this computer does not sync |
 | `SYNC_SETUP_REFUSED` | 409 | `problem`: `LABEL` · `FOLDER` · `NO_ANSWER` · `BUSY` · `VAULT_IN_FOLDER` · `EXCHANGE` · `EXCHANGE_TAKEN` · `REGISTRY_FULL` · `NO_ROOM` · `DAMAGED_STATE` · `NO_SNAPSHOT` · `NOT_DOWNLOADED` · `DAMAGED_SNAPSHOT` · `NAME_A_FILE` · `NOT_ALL_TRIED` | see `POST /api/sync` and, for the last five, `POST /api/sync/join`; nothing was changed |
 | `TAG_EMPTY` | 400 | `what`: `tag` · `newName` | `POST /api/tags/rename` with an empty tag |
 | `TAG_INVALID_CHARACTER` | 400 |  | a tag with a comma, control or format character, or not in NFC |
@@ -745,7 +745,7 @@ Older versions (instance file `proto=1`) listen on `127.0.0.1` only, accept
 - `merges`: a number that only means something compared with an earlier one: another number says that the sync merged a change of
   another computer into the vault in the background (or that another vault is open), so the frontend loads its lists again. While `sync` is not
   `null`, a visible tab of an unlocked vault asks for the state every 10 seconds.
-- `slotNews`: a number like `merges`: another one says that `GET /api/sync/slots` may answer something else, so a page asks it
+- `slotNews`: a number like `merges`: another one says that `GET /api/sync/slots` or `GET /api/sync/new-devices` may answer something else, so a page asks both
   after an unlock (if `sync` is not `null`) and whenever the number changes.
 - `waitingMaster`: while locked, `{ "keyFile": false }` if another computer set a new master passphrase, which may open the vault here too
   (`keyFile`: it needs its key file); else `null`. Only a hint, from a file that is not sealed: say it, and try what the user types as always.
@@ -1257,6 +1257,18 @@ earlier vault of this name left a `-journal` file: another name helps · `400 KE
 until the next join starts; `JOINED` and `SYNC_JOIN_CHOICE` only until the app is locked. Does not count as activity for the auto-lock, which ends a join that waits for its folder.
 `423 RECOVERING` in that state. `NONE` after `RUNNING` means that the app was locked, also if the join still waits for its folder: it opens
 nothing any more, so ask `GET /api/state`. Until the folder answers, another join cannot start (`SYNC_JOINING`), and its vault's name stays taken.
+
+#### `GET /api/sync/new-devices` – computers that the user has not seen yet
+→ `200 [{ "id": "a07e55d2", "label": "iMac", "added": "<ISO-8601>", "removed": null }]`: the other computers in the vault's list that
+nobody confirmed on this computer yet; after a join all of them. `removed`: when it was removed from the sync, with `label` and `added` `null`: what it
+changed before was taken in. Those removed before the sync was set up here, or set up here again, are not listed. All of it is what the other computers wrote. Ask when `slotNews` changes.
+A help to notice a stranger, not a proof that there is none: whoever has the vault's key can also write in the name of a known computer.
+· `409 SYNC_OFF` · `500 VAULT_STORAGE` this computer's sync files cannot be read.
+
+#### `POST /api/sync/new-devices/seen` – the user knows them
+Body `{ "ids": ["a07e55d2"] }`: those that the user was shown and confirmed. Only this computer remembers it; the vault does not change, and
+nothing is allowed by it. Ids that the vault does not name are ignored.
+→ `204` · `409 SYNC_OFF` · `500 VAULT_STORAGE` it could not be recorded: they are still announced.
 
 #### Unlock methods from other computers
 A master passphrase, recovery code, passkey or device that another computer added or removed is never applied here by itself: it waits
