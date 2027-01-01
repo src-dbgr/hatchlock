@@ -32,30 +32,40 @@ risky — security, stored user data.
    - every row of the snapshot is copied as it is (sealed under the new key already); added are the carried entries and copies, their
      secrets and attachments (opened with the former key, digest checked, sealed under the new one);
    - keyring: the snapshot's, then former keys that a token of an added entry needs, then the former `DK` under the former token salt only
-     if such a token needs it. Two different keys under one id, or more than 160 keys: refused;
+     if such a token needs it. Only the keys that an added entry needs are compared: another key there under the same id, or no place
+     among the 160, is refused with the title of the entry, which the user can delete (13.4 lets the snapshot's key win, which gives
+     a wrong password; amended);
+   - a carried entry that names a secret or an attachment which the snapshot holds under another entry (only a forged one can): refused
+     in the same way, before the write;
    - generation = the larger of both + 1 (never behind this computer's high-water file);
-   - inside the transaction the whole file is read back and verified as an unlock does (`verify7`), then committed. More than 32 MiB of
+   - as a re-key: `identity.reserve(List.of())` first, which refuses while the local files cannot be kept, and the manifest record is
+     compared inside the transaction, so that another program's write is never overwritten;
+   - inside the transaction, on the same connection, the whole file is read back and verified as an unlock does (`verify7`), then committed. More than 32 MiB of
      attachments together: refused with `attachment-limit` before the write;
    - no backup under the former key.
 3. After the commit the memory is what was verified, under the new key and a new unlock number (ends browser sessions, closes the
    re-prompt window, drops an offered recovery code and a waiting master). Sync index of the former epoch removed. If that fails: lock,
    and say that the vault was taken over and opens with the new passphrase.
 4. Device id: resolved again from the local files as an unlock does. It stays if the counters agree with the new vault. If not (an own edit
-   that the new epoch lacks), a new id, since a counter would be given out twice; the former one is then marked as removed, best effort: in
-   the new epoch nothing of it can arrive any more. If the snapshot was made under this id or its maker has seen it in the new
-   epoch, a new id is taken *before* the commit, and the old one is not marked.
+   that the new epoch lacks), a new id, since a counter would be given out twice. The former id is **not** marked as removed, as
+   everywhere else (`SyncCycle`): a file of it that has not arrived yet may hold the only copy of an edit. An idle line in the list costs
+   nothing. If the snapshot was made under this id, or its maker has seen it in the new epoch, a new id is taken *before* the commit.
+   A mark as removed in the new epoch also holds for the new id, as today (`isRemovedHere`).
 5. Rotation list: docs/vault-format-7.md 16 already says that an entry with `ext.sync.rekey` is open until it is checked off after that
    time. The code lacks it: `RotationDone`, the check-off time, the "changed since" flag and the forget step follow it. And the catch-up
    drops a `rotationDone` of a former entry (else whoever has the former key could keep an entry off the list): docs/sync-1.md 13.4 and a
-   vector.
-6. Returned: ids added, copied and still listed as deleted here; the former slots that were dropped; whether there is a rotation list (if
+   vector (a carried entry, a copy, one that `crit` names). What is compared is the version as stored; the base of a carried entry and the
+   id of a copy are made from the version without the mark.
+6. Files under an *earlier* id of this computer (`retire`) that are of a former epoch and newer than what this vault has merged of them are
+   not read (they may be forged), but named in the preview and in the outcome: they may hold edits from before a restored backup.
+7. Returned: ids added, copied and still listed as deleted here; the former slots that were dropped; whether there is a rotation list (if
    the other computer has already closed it, the added entries are on none: the user has to be told in the later step).
 
 ## Changes at a glance
 - new: `vault/CatchUpOutcome.java`, `vault/CatchUpRows.java` (builds and seals the added rows), tests `SyncTakeOverTest`, `TakeOverCrashTest`
   with `TakeOverChild`, `TakeOverMemoryTest`
 - changed: `SyncCatchUp`, `CatchUpPreview` (`shown()`), `CatchUpRefusedException` (2 reasons), `SqliteVault`, `VaultRepository` (`takeOver`),
-  `RotationDone`, `sync/CatchUp`, vectors `sync-merge-vectors.json` (one more), `docs/sync-1.md` 13.4, `docs/concepts/folder-sync.md` 7.2 "as built",
+  `RotationDone`, `sync/CatchUp`, vectors `sync-merge-vectors.json` (one more), `docs/sync-1.md` 13.4, `docs/concepts/folder-sync.md` 7.2 "as built" and 3.3,
   `DESIGN.md`
 - No format change, no migration: nothing of the file differs from what a re-key and a merge write today.
 
@@ -71,6 +81,11 @@ Security tests of slice 2, each with a counter-check (rule off → red): the for
 registry, `removedSlots` are byte for byte the new epoch's; a former version with a forged vector never replaces an entry; another
 snapshot than the shown one; every added entry is a copy or has its own id and is on the rotation list; passwords of carried generated
 entries stay the same (former `DK` in the keyring only if needed); after it both computers agree after a cycle.
+
+Each new test class is run alone first and seen red. More cases: kill after a new id was written but before the commit; local files that
+cannot be written after the commit; a snapshot made under this computer's id, or whose maker has seen it; a computer marked as
+removed there that gets a new id stays removed; an unread file of an earlier id is named; the two collisions above; another program's
+write in between.
 
 ## Way back
 Door: one-way for a vault that took over (as a re-key); two-way for the code, which nothing calls.
