@@ -76,8 +76,9 @@ export function App() {
   const refreshRef = useRef<(notice?: string | null) => Promise<void>>(async () => undefined);
   /** Set while a request without an answer is being checked (one retry, lib/stopped). */
   const checkingRef = useRef(false);
-  /** Counts the sessions of this document (a second start hands over a new token): a retry of an older one is void. */
+  /** Counts the sessions of this document (a second start hands over a new token): a retry or an answer of an older one is void. */
   const sessionRef = useRef(0);
+  const tokenRef = useRef(token);
   /** The lock that is not confirmed yet: nothing may show the entries again meanwhile (see lock). */
   const lockingRef = useRef<{ readonly notice: string | null } | null>(null);
   /** Set once the app is gone (or unmounted): nothing here asks it again. */
@@ -168,8 +169,10 @@ export function App() {
 
   const refresh = useCallback(
     async (notice: string | null = null) => {
+      const session = sessionRef.current;
       try {
         const next = await api.state();
+        if (sessionRef.current !== session) return; // of the app that ran before: the second start asks by itself
         if (stoppedRef.current) return; // the answer was under way: the tab already shows why it stopped
         setInfo(next);
         if (lockingRef.current !== null && next.state === "UNLOCKED") return; // asked before the lock got through
@@ -208,10 +211,16 @@ export function App() {
   useEffect(() => {
     const onHashChange = () => {
       if (tokenFromHash(window.location.hash) === null) return;
-      if (adoptToken() === null) return;
-      stoppedRef.current = false; // a new session for this document
-      sessionRef.current++;
-      checkingRef.current = false;
+      const adopted = adoptToken();
+      if (adopted === null) return;
+      // The app that is running already hands over the same token: still the same session, so that an answer
+      // that is under way (to Quit, say) counts. A tab that had stopped begins a new one in any case.
+      if (stoppedRef.current || adopted !== tokenRef.current) {
+        tokenRef.current = adopted;
+        stoppedRef.current = false; // a new session for this document
+        sessionRef.current++;
+        checkingRef.current = false;
+      }
       setScreen((s) => (s.kind === "noToken" || s.kind === "fatal" || s.kind === "closed" ? { kind: "loading" } : s));
       void refresh();
     };
@@ -242,8 +251,10 @@ export function App() {
         api.verifyInstance().catch((err: unknown) => handleError(err));
         return;
       }
+      const session = sessionRef.current;
       api.state().then(
         (next) => {
+          if (sessionRef.current !== session) return; // as in refresh
           if (stoppedRef.current || screenRef.current.kind !== "vault") return;
           if (next.state === "UNLOCKED") {
             setInfo(next); // what browsers asked for meanwhile (a pairing, notices; docs/API.md "Browsers")
@@ -295,10 +306,12 @@ export function App() {
       try {
         while (pending()) {
           try {
+            const session = sessionRef.current;
             await api.lock(pending);
-            break;
+            if (sessionRef.current === session) break; // else the app that ran before is locked, not this one
           } catch (err) {
             if (!pending()) return;
+            if (err instanceof ApiError && err.superseded) continue; // the same
             if (err instanceof ApiError && err.kind === "locked") break;
             if (isFatal(err)) {
               handleError(err); // no answer: it finds out whether the app is gone
@@ -318,6 +331,7 @@ export function App() {
 
   const quit = useCallback(async () => {
     await clipboard.flush();
+    const session = sessionRef.current;
     try {
       await api.quit();
     } catch (err) {
@@ -328,6 +342,7 @@ export function App() {
         return;
       }
     }
+    if (sessionRef.current !== session) return; // the app that ran before is closed: this tab belongs to another one by now
     stoppedRef.current = true;
     forgetToken(TOKEN_KEY);
     setSessionToken(null);
@@ -343,8 +358,10 @@ export function App() {
   }, [leaves]);
 
   const refreshInfo = useCallback(async () => {
+    const session = sessionRef.current;
     try {
       const next = await api.state();
+      if (sessionRef.current !== session) return; // as in refresh
       if (stoppedRef.current) return; // as in refresh
       setInfo(next);
       // locked by another tab or the app itself: the tab that asks in the background must not go on showing entries

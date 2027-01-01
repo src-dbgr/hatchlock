@@ -71,7 +71,10 @@ export class ApiError extends Error {
   readonly serverMessage: string;
   /** False if the request itself never went out, because the server had not proved itself (proveInstance). */
   sent = true;
-  /** True if the request was given up because it is out of date (the session token was replaced): no failure to report. */
+  /**
+   * True if the request is out of date, since the session token was replaced: it was given up, or its failure is one of
+   * the app that ran before. Nothing to report, and it says nothing of the session of now.
+   */
   superseded = false;
 
   /**
@@ -91,9 +94,9 @@ export class ApiError extends Error {
 
 export type UnlockFailure = "keyFileRequired" | "wrongKeyFile" | "wrongMaster";
 
-/** Maps the unlock error reasons; a 401 without a reason counts as a wrong passphrase. */
+/** Maps the unlock error reasons; a 401 without a reason counts as a wrong passphrase. None of an earlier session counts. */
 export function unlockFailure(err: unknown): UnlockFailure | null {
-  if (!(err instanceof ApiError)) return null;
+  if (!(err instanceof ApiError) || err.superseded) return null;
   if (err.reason === "KEY_FILE_REQUIRED") return "keyFileRequired";
   if (err.reason === "WRONG_KEY_FILE") return "wrongKeyFile";
   if (err.reason === "WRONG_MASTER" || err.status === 401) return "wrongMaster";
@@ -282,6 +285,12 @@ function superseded(): ApiError {
   return err;
 }
 
+/** `err` as the failure of a request that was sent with `token`, which a second start may have replaced since. */
+function ofSession(token: string, err: ApiError): ApiError {
+  err.superseded = sessionToken !== null && sessionToken !== token;
+  return err;
+}
+
 /**
  * Aborts `signal` after `limit` seconds, or when `end` is called. The limit counts ticks of a timer, which
  * stand still while the computer sleeps, so a tab that wakes up does not find it over.
@@ -420,9 +429,9 @@ async function request(
     });
   } catch {
     verifiedAt = null; // no answer: the next request asks for a proof again
-    throw new ApiError(0, fallbackMessage(0));
+    throw ofSession(token, new ApiError(0, fallbackMessage(0)));
   }
-  if (!res.ok) throw await errorFromResponse(res);
+  if (!res.ok) throw ofSession(token, await errorFromResponse(res));
   return res;
 }
 
