@@ -1708,7 +1708,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * The {@code since} of a new rotation list: 1 ms after the latest of now, every entry's {@code created} (the trash
      * included) and every check mark, so that every entry of the vault is on the list whatever the clocks of the
      * devices that wrote it said (docs/vault-format-7.md 16). Never after the latest instant of the format: a vault with a
-     * later one would not open again. An entry that was checked off at that very instant is then not on the list.
+     * later one would not open again. What was checked off at that very instant, as everything is while
+     * a list starts there, is then not on the list.
      */
     private Instant rotationStart() {
         Instant latest = Instant.now();
