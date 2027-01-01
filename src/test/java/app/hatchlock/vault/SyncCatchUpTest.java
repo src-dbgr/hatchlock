@@ -242,17 +242,30 @@ class SyncCatchUpTest extends HeldSlots {
             third.unlockVault(secret(NEW));
             third.setUpSync(devices.exchange().getParent(), "family", "third");
             String file = devices.publish(third);
-            Files.move(file(file), file("00000000.hlsync")); // the first one that is tried
+            boolean macFirst = device(mac).compareTo(device(pc)) < 0; // a name is only a hint, but the first one is tried first
+            Path first = macFirst ? fileOf(mac) : fileOf(pc);
+            Path second = macFirst ? fileOf(pc) : fileOf(mac);
+            mac.mergeSnapshots(List.of(devices.pull(mac, file)));
+            byte[] before = Files.readAllBytes(fileOf(mac));
+            Files.move(file(file), first, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            Files.write(second, before);
+            assertEquals(device(third), preview(NEW).deviceId());
             assertFalse(preview(NEW).fromRemoved());
-            mac.mergeSnapshots(List.of(devices.pull(mac, "00000000.hlsync")));
             mac.removeDevice(new ReEntry.Master(secret(NEW), null), device(third));
+            byte[] thirds = Files.readAllBytes(first);
             devices.publish(mac);
+            byte[] after = Files.readAllBytes(fileOf(mac));
+            Files.write(first, thirds);
+            Files.write(second, after);
             CatchUpPreview found = preview(NEW);
             assertEquals(device(mac), found.deviceId());
             assertFalse(found.fromRemoved());
             // the master passphrase of the mac is another one by now: its file opens with the key, not with the passphrase
             mac.setMaster(new ReEntry.Master(secret(NEW), null), secret("the newest"), null);
             devices.publish(mac);
+            after = Files.readAllBytes(fileOf(mac));
+            Files.write(first, thirds);
+            Files.write(second, after);
             found = preview(NEW);
             assertEquals(device(third), found.deviceId());
             assertTrue(found.fromRemoved());
@@ -400,6 +413,18 @@ class SyncCatchUpTest extends HeldSlots {
         Files.delete(file("zz.hlsync"));
         assertEquals(SyncSetupException.Problem.DAMAGED_SNAPSHOT,
                 assertThrows(SyncSetupException.class, () -> preview(NEW)).problem());
+    }
+
+    /** Large files with a copied header would use up what is read from the folder. */
+    @Test
+    void theFilesOfRegisteredComputersAreReadFirst() throws Exception {
+        rekeyTheMac();
+        byte[] planted = Files.readAllBytes(fileOf(mac));
+        planted[planted.length - 1] ^= 1;
+        Files.write(file("00000000.hlsync"), planted);
+        List<String> read = new ArrayList<>();
+        SyncCatchUp.preview(pc, null, secret(NEW), null, null, read::add);
+        assertEquals(fileOf(mac).getFileName().toString(), read.getFirst());
     }
 
     /** The real token salt and a slot of the attacker's own: the file names the real epoch. */

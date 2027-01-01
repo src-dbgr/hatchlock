@@ -231,13 +231,15 @@ final class SyncJoin {
         tooMany = scan.more() || scan.excess() > 0;
         notDownloaded = !scan.notDownloaded().isEmpty();
         unread.addAll(scan.notDownloaded());
-        List<String> names = new ArrayList<>(scan.files().stream().map(ExchangeFolder.Entry::name).toList());
-        for (String device : rules.registered() == null ? Set.<String>of() : rules.registered()) {
+        Set<String> listed = new java.util.LinkedHashSet<>();
+        for (String device : rules.registered() == null ? Set.<String>of() : new java.util.TreeSet<>(rules.registered())) {
             String name = ExchangeFolder.nameOf(device); // looked up: no number of other names keeps it out
-            if (!names.contains(name) && !unread.contains(name) && !folder.isAbsent(name)) {
-                names.add(name);
+            if (!unread.contains(name) && !folder.isAbsent(name)) {
+                listed.add(name);
             }
         }
+        scan.files().forEach(one -> listed.add(one.name()));
+        List<String> names = new ArrayList<>(listed);
         if (named != null && !names.contains(named) && !unread.contains(named)) {
             names.add(named); // beyond the files that were listed
         }
