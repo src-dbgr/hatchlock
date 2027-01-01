@@ -94,9 +94,9 @@ export class ApiError extends Error {
 
 export type UnlockFailure = "keyFileRequired" | "wrongKeyFile" | "wrongMaster";
 
-/** Maps the unlock error reasons; a 401 without a reason counts as a wrong passphrase. */
+/** Maps the unlock error reasons; a 401 without a reason counts as a wrong passphrase. None of an earlier session counts. */
 export function unlockFailure(err: unknown): UnlockFailure | null {
-  if (!(err instanceof ApiError)) return null;
+  if (!(err instanceof ApiError) || err.superseded) return null;
   if (err.reason === "KEY_FILE_REQUIRED") return "keyFileRequired";
   if (err.reason === "WRONG_KEY_FILE") return "wrongKeyFile";
   if (err.reason === "WRONG_MASTER" || err.status === 401) return "wrongMaster";

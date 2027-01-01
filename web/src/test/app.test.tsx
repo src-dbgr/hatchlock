@@ -564,7 +564,7 @@ describe("a second start while a request is under way", () => {
 });
 
 /** A request of this session stays without an answer; then a second start hands over a new token. */
-async function secondStart(mock: ReturnType<typeof installMock>, method: string, path: string, ask: () => unknown) {
+async function secondStart(mock: ReturnType<typeof installMock>, method: string, path: string, ask: () => unknown, token = "second-token") {
   let answer: (response: Response) => void = () => undefined;
   let fail: (reason: unknown) => void = () => undefined;
   let held = false;
@@ -579,8 +579,8 @@ async function secondStart(mock: ReturnType<typeof installMock>, method: string,
   await ask();
   await waitFor(() => expect(held).toBe(true));
   const states = mock.callsTo("GET", "/api/state").length;
-  (mock.server as { token: string }).token = "second-token";
-  window.location.hash = "#token=second-token";
+  (mock.server as { token: string }).token = token;
+  window.location.hash = `#token=${token}`;
   await waitFor(() => expect(mock.callsTo("GET", "/api/state").length).toBeGreaterThan(states));
   await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 50))));
   const late = async (send: () => void) => {
@@ -627,6 +627,30 @@ describe("an answer to a request of an earlier session", () => {
     expect(mock.callsTo("GET", "/api/entries")).toHaveLength(0);
   });
 
+  it("neither shows the vault of then when the tab comes back to the front", async () => {
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    await startedUp(mock);
+    const then = { ...mock.server.dir.info(), sync: null };
+    const late = await secondStart(mock, "GET", "/api/state", focus);
+    await late.answers(answer(200, { ...then, vault: { ...then.vault, name: "another" } }));
+    expect(document.title).not.toContain("another");
+  });
+
+  it("does not say that the passphrase typed now is wrong", async () => {
+    const mock = installMock({ initial: "locked" });
+    const user = userEvent.setup();
+    renderApp();
+    const late = await secondStart(mock, "POST", "/api/unlock", async () => {
+      await user.type(await screen.findByLabelText("Master passphrase"), SAMPLE_MASTER);
+      await user.click(screen.getByRole("button", { name: /^Unlock/ }));
+    });
+    await late.answers(answer(401, { error: "Wrong master passphrase", reason: "WRONG_MASTER" }));
+    expect(screen.queryByText(/[Ww]rong master passphrase/)).toBeNull();
+    expect(screen.getByLabelText("Master passphrase")).toBeTruthy();
+  });
+
   it("does not say that the app was closed", async () => {
     for (const lost of [false, true]) {
       const mock = installMock({ initial: "locked" });
@@ -645,13 +669,30 @@ describe("an answer to a request of an earlier session", () => {
     }
   });
 
-  it("does not count as the lock of this one, which is asked for again", async () => {
+  it("counts as ever if the running app handed over the same token again", async () => {
+    const mock = installMock({ initial: "locked" });
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByRole("heading", { name: /Unlock/ });
+    const quit = async () => {
+      await user.click(screen.getByRole("button", { name: /Quit the app/ }));
+      await user.click(within(await screen.findByRole("dialog", { name: "Quit the app?" })).getByRole("button", { name: "Quit" }));
+    };
+    const late = await secondStart(mock, "POST", "/api/quit", quit, "test-token");
+    await late.answers(new Response(null, { status: 204 }));
+    expect(screen.getByText("The app has been closed")).toBeTruthy();
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+  });
+
+  it.each(["answers", "is locked", "is lost"])("does not count as the lock of this one, which is asked for again: %s", async (how) => {
     const mock = installMock();
     const user = userEvent.setup();
     renderApp();
     await waitForVault();
     const late = await secondStart(mock, "POST", "/api/lock", () => user.click(screen.getByRole("button", { name: /^Lock/ })));
-    await late.answers(new Response(null, { status: 204 })); // the app that answers is not the one that runs now
+    // the app that answers is not the one that runs now
+    if (how === "is lost") await late.fails();
+    else await late.answers(how === "answers" ? new Response(null, { status: 204 }) : answer(423, { error: "Locked", state: "LOCKED" }));
     await screen.findByLabelText("Master passphrase");
     expect(mock.callsTo("POST", "/api/lock")).toHaveLength(2);
     expect(mock.server.dir.info().state).toBe("LOCKED");

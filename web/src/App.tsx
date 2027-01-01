@@ -78,6 +78,7 @@ export function App() {
   const checkingRef = useRef(false);
   /** Counts the sessions of this document (a second start hands over a new token): a retry or an answer of an older one is void. */
   const sessionRef = useRef(0);
+  const tokenRef = useRef(token);
   /** The lock that is not confirmed yet: nothing may show the entries again meanwhile (see lock). */
   const lockingRef = useRef<{ readonly notice: string | null } | null>(null);
   /** Set once the app is gone (or unmounted): nothing here asks it again. */
@@ -210,10 +211,16 @@ export function App() {
   useEffect(() => {
     const onHashChange = () => {
       if (tokenFromHash(window.location.hash) === null) return;
-      if (adoptToken() === null) return;
-      stoppedRef.current = false; // a new session for this document
-      sessionRef.current++;
-      checkingRef.current = false;
+      const adopted = adoptToken();
+      if (adopted === null) return;
+      // The app that is running already hands over the same token: still the same session, so that an answer
+      // that is under way (to Quit, say) counts. A tab that had stopped begins a new one in any case.
+      if (stoppedRef.current || adopted !== tokenRef.current) {
+        tokenRef.current = adopted;
+        stoppedRef.current = false; // a new session for this document
+        sessionRef.current++;
+        checkingRef.current = false;
+      }
       setScreen((s) => (s.kind === "noToken" || s.kind === "fatal" || s.kind === "closed" ? { kind: "loading" } : s));
       void refresh();
     };
