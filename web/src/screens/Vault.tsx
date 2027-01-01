@@ -34,7 +34,7 @@ import { compareEntries, filterEntries } from "../lib/search";
 import { entryComparator, saveSort, savedSort, SORT_ORDERS, type SortOrder } from "../lib/sort";
 import { allTags, compareExpiry, contentOf, detailsOf, expiryState, hasTag, isFavorite } from "../lib/entryModel";
 import { useIdleTimeout } from "../lib/useIdleTimeout";
-import { useKeepAlive } from "../lib/useKeepAlive";
+import { useApiKeepAlive } from "../lib/useKeepAlive";
 
 type DialogState =
   | { kind: "add" }
@@ -108,11 +108,7 @@ export function Vault() {
 
   // Keep-alive: while the user is active in this tab, tell the server (at most once a
   // minute), so its idle lock fires only when the user is really idle.
-  useKeepAlive(
-    useCallback(() => {
-      api.ping().catch((err: unknown) => handleError(err));
-    }, [handleError]),
-  );
+  useApiKeepAlive(api.ping, handleError);
 
   // Pending "scroll to the saved entry" timer; cleared on unmount.
   const scrollTimer = useRef<number | undefined>(undefined);
