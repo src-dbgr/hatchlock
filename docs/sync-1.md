@@ -595,6 +595,9 @@ applies:
 | `TOO_FAR_BEHIND` | no common element and the peer's chain has 16 elements: join again (FS 7.2 step 4) |
 | `NOT_EXTENDING` | no common element |
 
+`OLD_MASTER` is known, and refuses, as soon as a slot opens, before the peer's state is read; a master that another device set in the own
+epoch and that waits for the user (10.2) counts as this device's too.
+
 ### 13.4 Catch-up
 
 Both inputs' `sync` must pass 8.1 (else the file is damaged and there is no catch-up). Inputs: this

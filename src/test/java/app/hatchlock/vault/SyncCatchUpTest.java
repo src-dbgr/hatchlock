@@ -212,6 +212,13 @@ class SyncCatchUpTest extends HeldSlots {
         rekeyTheMac();
         Files.write(file("aaaaaaaa.hlsync"), new byte[7]);
         assertEquals(List.of("aaaaaaaa.hlsync"), preview(NEW).unread());
+        Files.createDirectory(file("later (conflict).hlsync"));
+        Files.delete(fileOf(pc));
+        Files.createDirectory(fileOf(pc));
+        Files.write(file(".photo.jpg.icloud"), new byte[1]);
+        Files.write(file(".bbbbbbbb.hlsync.icloud"), new byte[1]);
+        assertEquals(java.util.Set.of("aaaaaaaa.hlsync", "later (conflict).hlsync", fileOf(pc).getFileName().toString(), "bbbbbbbb.hlsync"),
+                java.util.Set.copyOf(preview(NEW).unread()));
     }
 
     @Test
@@ -223,6 +230,33 @@ class SyncCatchUpTest extends HeldSlots {
         assertTrue(preview(NEW).thisComputerRemoved());
         Files.write(fileOf(mac), before);
         assertFalse(preview(NEW).thisComputerRemoved());
+    }
+
+    /** Only the file of a computer that another one removed is left, or both are there. */
+    @Test
+    void aRemovedComputerIsTheLastChoice() throws Exception {
+        rekeyTheMac();
+        Files.createDirectories(devices.file("third").getParent());
+        Files.copy(devices.file("mac"), devices.file("third"));
+        try (SqliteVault third = SqliteVault.open(devices.file("third"), new FastTestKdf(), RANDOM)) {
+            third.unlockVault(secret(NEW));
+            third.setUpSync(devices.exchange().getParent(), "family", "third");
+            String file = devices.publish(third);
+            Files.move(file(file), file("00000000.hlsync")); // the first one that is tried
+            assertFalse(preview(NEW).fromRemoved());
+            mac.mergeSnapshots(List.of(devices.pull(mac, "00000000.hlsync")));
+            mac.removeDevice(new ReEntry.Master(secret(NEW), null), device(third));
+            devices.publish(mac);
+            CatchUpPreview found = preview(NEW);
+            assertEquals(device(mac), found.deviceId());
+            assertFalse(found.fromRemoved());
+            // the master passphrase of the mac is another one by now: its file opens with the key, not with the passphrase
+            mac.setMaster(new ReEntry.Master(secret(NEW), null), secret("the newest"), null);
+            devices.publish(mac);
+            found = preview(NEW);
+            assertEquals(device(third), found.deviceId());
+            assertTrue(found.fromRemoved());
+        }
     }
 
     // ---- a file that someone with the former secrets made
@@ -393,6 +427,10 @@ class SyncCatchUpTest extends HeldSlots {
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
         refused(Reason.NOT_THIS_VAULT, fileOf(mac).getFileName().toString(), () -> preview(NEW));
+        assertFalse(assertThrows(CatchUpRefusedException.class, () -> preview(NEW)).isPartly());
+        Files.write(file("aaaaaaaa.hlsync"), new byte[7]);
+        assertTrue(assertThrows(CatchUpRefusedException.class, () -> preview(NEW)).isPartly());
+        Files.delete(file("aaaaaaaa.hlsync"));
         Files.write(file("zz.hlsync"), real);
         CatchUpPreview found = preview(NEW);
         assertEquals(epoch(mac), found.epoch());
@@ -471,6 +509,13 @@ class SyncCatchUpTest extends HeldSlots {
         rekeyTheMac();
         refused(Reason.CHANGED_MEANWHILE, fileOf(mac).getFileName().toString(), () -> SyncCatchUp.preview(pc, null, secret(NEW),
                 null, null, name -> change(() -> pc.setMaster(reEntry(), secret("the one of the pc"), null))));
+    }
+
+    @Test
+    void aRekeyHereMeanwhile() throws Exception {
+        rekeyTheMac();
+        refused(Reason.CHANGED_MEANWHILE, fileOf(mac).getFileName().toString(), () -> SyncCatchUp.preview(pc, null, secret(NEW),
+                null, null, name -> change(() -> rekey(pc, MASTER, "the one of the pc", null, null))));
     }
 
     @Test

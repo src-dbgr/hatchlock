@@ -24,7 +24,8 @@ import java.util.List;
  * @param copies              how many entries differ here, or were deleted there: this computer's version is added as a copy
  * @param deletedHere         how many entries this computer deleted that are still there: they come back
  * @param waitingUnknown      whether nobody knows if other computers had set a master passphrase that this one has not taken over:
- *                            then the one typed may be a former one all the same
+ *                            then the one typed may be a former one all the same. False is no proof: this computer may never have heard of one, or may
+ *                            have lost its record of it earlier
  * @param others              other epochs in the folder that this vault never had and that the passphrase did not open, or that
  *                            were not tried: one of them may be the later one. {@code former} if this epoch replaced it
  * @param unread              files that could not be read

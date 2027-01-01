@@ -6449,7 +6449,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * A snapshot of another computer that its master passphrase opened and that passed every check, for a computer that
      * has no vault yet. Whoever has it closes it, unless {@link #openJoined} took it.
      */
-    static final class Verified implements AutoCloseable {
+    static final class Verified implements SyncJoin.Keys {
         private final Envelope.Header header;
         private final String file;
         private final Path payload;

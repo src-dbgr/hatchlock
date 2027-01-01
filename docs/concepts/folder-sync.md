@@ -1224,8 +1224,10 @@ these points:
   whoever has the former secrets could make a slot without it. A master that another computer had set under the former key and that
   still waits here (5.8) counts as a former one, for the user may know no newer one. At most 3 of these are tried, within the default
   memory; if one cannot be tried, the file is refused. If the user cannot decide about those, the way on is to join again.
-* Not covered: a passphrase from before the present one, which no vault remembers; a waiting master that someone with the former
-  key replaced or marked as removed before the pause. If the sync index is missing, the preview says that nobody knows of waiting ones.
+* Not covered: a passphrase from before the present one, which no vault remembers; one that another computer had set and that this one
+  never received, since its file was replaced before; a waiting master that someone with the former
+  key replaced or marked as removed before the pause. If the sync index is missing at
+  that moment, the preview says that nobody knows of waiting ones; the next publish writes a new one, and then it does not.
   So only the passphrase that the user chose at the re-key counts, and the text has to say so.
 * The preview also names what was not opened: other unknown epochs (one of them may be later than the one shown), unread files, and
   whether there are too many files. Names and times in it are the file's own claims.

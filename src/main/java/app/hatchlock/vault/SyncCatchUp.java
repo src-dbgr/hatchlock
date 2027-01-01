@@ -32,7 +32,8 @@ final class SyncCatchUp implements SyncJoin.Rules {
     private final KeyFile formerKeyFile;
     private final Runnable stillOpen;
     private boolean checked;
-    private CatchUpRefusedException refusal;
+    private Reason refused;
+    private String refusedFile;
 
     private SyncCatchUp(CatchUpStart start, Secret master, KeyFile keyFile, KeyFile formerKeyFile, Runnable stillOpen) {
         this.stillOpen = stillOpen;
@@ -156,13 +157,17 @@ final class SyncCatchUp implements SyncJoin.Rules {
             case TOO_FAR_BEHIND -> Reason.TOO_FAR_BEHIND;
             case SAME, FORMER, OTHER_VAULT, OLD_MASTER, NOT_EXTENDING -> Reason.NOT_THIS_VAULT;
         };
-        if (reason != null && refusal == null) {
-            refusal = new CatchUpRefusedException(reason, file);
+        if (reason != null && (refused == null || refused == Reason.NOT_THIS_VAULT && reason == Reason.TOO_FAR_BEHIND)) {
+            refused = reason;
+            refusedFile = file;
         }
         return reason == null;
     }
 
-    /** After a lock nothing more is read or derived. */
+    /**
+     * After a lock no further key is derived and no further file is read. One that is being read is read to its end: while a
+     * folder hangs, the keys that the passphrase opened stay in memory.
+     */
     @Override
     public void step() {
         stillOpen.run();
@@ -174,7 +179,7 @@ final class SyncCatchUp implements SyncJoin.Rules {
     }
 
     @Override
-    public RuntimeException refusal() {
-        return refusal;
+    public RuntimeException refusal(boolean partly) {
+        return refused == null ? null : new CatchUpRefusedException(refused, refusedFile, partly);
     }
 }

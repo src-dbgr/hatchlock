@@ -30,15 +30,26 @@ public final class CatchUpRefusedException extends RuntimeException {
 
     private final Reason reason;
     private final String file;
+    private final boolean partly;
 
     CatchUpRefusedException(Reason reason, String file) {
+        this(reason, file, false);
+    }
+
+    CatchUpRefusedException(Reason reason, String file, boolean partly) {
         super("The snapshot is not taken over: " + reason);
         this.reason = reason;
         this.file = file;
+        this.partly = partly;
     }
 
     public Reason reason() {
         return reason;
+    }
+
+    /** Whether other files were not tried, could not be read or are damaged: one of them may be the right one. */
+    public boolean isPartly() {
+        return partly;
     }
 
     /** The name of the file that it is about; null if it is not about one. */

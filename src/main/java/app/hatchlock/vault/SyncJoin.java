@@ -90,8 +90,12 @@ final class SyncJoin {
             return false;
         }
 
-        /** Why snapshots that the passphrase opened were not looked for; null if there were none. */
-        default RuntimeException refusal() {
+        /**
+         * Why snapshots that the passphrase opened were not looked for; null if there were none.
+         *
+         * @param partly whether other files were not tried, could not be read or are damaged
+         */
+        default RuntimeException refusal(boolean partly) {
             return null;
         }
     }
@@ -154,7 +158,7 @@ final class SyncJoin {
      * @param tooMany as in {@link JoinChoiceException#tooMany}
      */
     record One(Verified verified, List<JoinChoiceException.Unopened> others, List<String> unread, boolean tooMany)
-            implements AutoCloseable {
+            implements Keys {
         @Override
         public void close() {
             verified.close();
@@ -173,17 +177,24 @@ final class SyncJoin {
             Map<String, Verified> opened = new LinkedHashMap<>();
             join.tryPassphrase(join.named(file, join.files), file, master, keyFile, kdf, opened);
             if (opened.isEmpty()) {
-                throw rules.refusal() != null ? rules.refusal() : join.nothingOpened();
+                RuntimeException refusal = rules.refusal(join.isPartly() || join.failure != null || !join.unread.isEmpty());
+                throw refusal != null ? refusal : join.nothingOpened();
             }
             return new One(opened.values().iterator().next(), join.unopened(opened), List.copyOf(join.unread), join.tooMany);
         });
+    }
+
+    /** What holds keys until it is closed. */
+    interface Keys extends AutoCloseable {
+        @Override
+        void close();
     }
 
     private interface Step<T> {
         T run(SyncJoin join) throws IOException, WrongMasterException, WrongKeyFileException;
     }
 
-    private static <T> T search(Rules rules, Path exchange, String file, Path temporary, long maxBytes,
+    private static <T extends Keys> T search(Rules rules, Path exchange, String file, Path temporary, long maxBytes,
                                    Consumer<String> beforeRead, Step<T> step) throws WrongMasterException, WrongKeyFileException {
         ExchangeFolder open;
         try {
@@ -191,6 +202,7 @@ final class SyncJoin {
         } catch (IOException | SecurityException e) {
             throw unusable(exchange, e);
         }
+        T found = null;
         try (open) {
             SyncJoin join = new SyncJoin(rules, open, temporary, maxBytes, beforeRead);
             try {
@@ -198,8 +210,12 @@ final class SyncJoin {
             } catch (IOException | SecurityException e) {
                 throw unusable(exchange, e);
             }
-            return step.run(join);
+            found = step.run(join);
+            return found;
         } catch (IOException e) {
+            if (found != null) { // the folder could not be closed: nobody else wipes the keys
+                found.close();
+            }
             throw new VaultStorageException("Cannot copy a snapshot to this computer: " + e.getMessage(), e);
         }
     }
@@ -211,12 +227,17 @@ final class SyncJoin {
     // ------------------------------------------------------------------ the headers
 
     private void look(String named) throws IOException {
-        ExchangeFolder.Scan scan = rules.registered() == null ? folder.scanToJoin() : folder.scan(rules.registered());
+        ExchangeFolder.Scan scan = folder.scanToJoin();
         tooMany = scan.more() || scan.excess() > 0;
         notDownloaded = !scan.notDownloaded().isEmpty();
         unread.addAll(scan.notDownloaded());
-        unread.addAll(scan.blocked());
         List<String> names = new ArrayList<>(scan.files().stream().map(ExchangeFolder.Entry::name).toList());
+        for (String device : rules.registered() == null ? Set.<String>of() : rules.registered()) {
+            String name = ExchangeFolder.nameOf(device); // looked up: no number of other names keeps it out
+            if (!names.contains(name) && !unread.contains(name) && !folder.isAbsent(name)) {
+                names.add(name);
+            }
+        }
         if (named != null && !names.contains(named) && !unread.contains(named)) {
             names.add(named); // beyond the files that were listed
         }
@@ -401,6 +422,9 @@ final class SyncJoin {
                 Files.deleteIfExists(pulled.payload());
             } else if (pulled.header().unlock().slots().stream().noneMatch(slot -> isSame(slot, opened.slot()))) {
                 notDownloaded = true; // replaced: a newer one, with a master that this passphrase may not open
+                if (rules.firstEnds()) {
+                    unread.add(seen.name());
+                }
                 Files.deleteIfExists(pulled.payload());
             } else {
                 good.add(pulled);
@@ -456,8 +480,12 @@ final class SyncJoin {
 
     // ------------------------------------------------------------------ what came of it
 
+    private boolean isPartly() {
+        return untried || notDownloaded || tooMany || keyFileMissing || keyFileWrong;
+    }
+
     private RuntimeException nothingOpened() throws WrongMasterException, WrongKeyFileException {
-        boolean partly = untried || notDownloaded || tooMany || keyFileMissing || keyFileWrong;
+        boolean partly = isPartly();
         if (failure != null && !(partly && failure instanceof SyncSetupException)) {
             return failure;
         }
