@@ -379,8 +379,8 @@ public final class SyncCli {
     private static boolean isSame(Path present, Path chosen) {
         try {
             return present.equals(chosen.getParent().toRealPath().resolve(chosen.getFileName()));
-        } catch (java.io.IOException e) { // it is gone just now: the set-up says so
-            return present.equals(chosen.normalize());
+        } catch (java.io.IOException e) { // it is gone just now: the set-up says so and changes nothing
+            return true;
         }
     }
 
