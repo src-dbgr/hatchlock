@@ -11,7 +11,9 @@ async function openEntry(title: string) {
   await waitForVault();
   await user.click(await screen.findByRole("button", { name: `Show details for ${title}` }));
   const section = await screen.findByRole("region", { name: `Attachments of ${title}` });
-  await within(section).findByLabelText("Attach a file");
+  const input = await within(section).findByLabelText("Attach a file");
+  // disabled until the list is loaded (and a full one stays so): an upload before that does nothing
+  await waitFor(() => expect(within(section).queryByText("None.") !== null || within(section).queryAllByRole("listitem").length > 0 || !input.hasAttribute("disabled")).toBe(true));
   return { user, section };
 }
 
