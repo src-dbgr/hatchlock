@@ -424,6 +424,9 @@ if it has one).
 - **Remove…** beside another computer in the same dialog takes it out of the sync for good, for example when it is sold, broken or lost. Its
   vault stays on it. Changes made there that have not arrived here yet are only there, and lost if that computer is gone. Whoever has that computer can still try to open the copies on it: if that may be someone else, also see "Something
   leaked?" above.
+- **How the others are doing** is in the same dialog: when each computer made the latest state that this vault holds, whether something is wrong with its
+  file in the folder, and what was taken in since you unlocked the vault. A computer in use makes a new state every day; after 14 days without
+  one there is a warning. If that computer is in use, its changes do not get here: check its sync and your sync service.
 - **Stop syncing here…** in the same dialog ends it on this computer. The vault stays, and the other computers go on.
 - **On the command line:** `hatch sync enable`, `join`, `now`, `status`, `devices`, `conflicts` and `leave` do the same; see
   [the command line](cli.md). There a vault syncs only while such a command runs.

@@ -310,6 +310,23 @@ final class DeviceIdentity {
         record = next;
     }
 
+    /**
+     * Keeps which snapshots of other devices were merged last, for the user. If it cannot be written, nothing has changed.
+     * Never before a commit has been remembered.
+     */
+    void hear(java.util.SortedMap<String, app.hatchlock.sync.FolderSetup.Heard> devices) {
+        if (record.folder() == null || record.folder().heard().equals(devices)) {
+            return;
+        }
+        LocalRecord next = record.hearing(devices);
+        try {
+            writeConfig(next);
+            record = next;
+        } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
+            // see above
+        }
+    }
+
     /** An id for this device that neither the vault nor this computer has ever used. */
     String newId(Iterable<Held> vault, LiveState live, SecureRandom random) {
         return newDevice(record, vault, live, random);

@@ -146,6 +146,17 @@ class SyncApiTest {
             JsonNode devices = json(send("GET", "/api/sync", null)).get("devices");
             assertEquals(List.of("Mac", "PC"), devices.findValuesAsText("label"));
             assertEquals(List.of("true", "false"), devices.findValuesAsText("self"));
+            JsonNode shown = json(send("GET", "/api/sync", null));
+            assertTrue(shown.get("devices").get(0).get("heard").isNull() && shown.get("devices").get(0).get("file").isNull());
+            assertFalse(java.time.Instant.parse(shown.get("devices").get(1).get("heard").asText()).isAfter(java.time.Instant.now()));
+            until("its end", s -> s.path("state").asText().equals("SYNCED"));
+            shown = json(send("GET", "/api/sync", null));
+            assertEquals("TAKEN_IN", shown.get("devices").get(1).get("file").asText());
+            assertFalse(shown.get("otherKey").asBoolean());
+            JsonNode brought = shown.get("brought").get(0);
+            assertEquals("PC", brought.get("from").get(0).get("label").asText());
+            assertEquals(1, brought.get("added").asInt());
+            assertEquals(0, brought.get("settings").size());
 
             app.add(new EntryDraft("last.example", "", "user", ""), PasswordPolicy.DEFAULT);
             assertEquals(400, send("POST", "/api/sync/leave", Map.of()).statusCode(), "no default");

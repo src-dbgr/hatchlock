@@ -159,7 +159,7 @@ class SyncCliTest {
         assertEquals(List.of("first"), notes("pc"));
         assertEquals(2, files().size(), "the new computer's file is out when join returns");
         sync("mac", "now").ok().says("1 other computer syncs this vault");
-        sync("mac", "devices").ok().says("\"mac\"").says("(this computer)").says("\"pc\"").says("not confirmed here");
+        sync("mac", "devices").ok().says("\"mac\"").says("(this computer)").says("\"pc\"").says("not confirmed here").says("latest state from").says("by its clock");
 
         edit("pc", "by pc");
         sync("pc", "status").ok().says("may not be in the folder yet");

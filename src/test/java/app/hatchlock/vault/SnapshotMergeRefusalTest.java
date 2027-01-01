@@ -43,7 +43,9 @@ import static app.hatchlock.vault.SyncedDevices.verdicts;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -214,6 +216,9 @@ class SnapshotMergeRefusalTest {
         Pulled broken = crafted((payload, header) -> sql(payload, "UPDATE entries SET record = zeroblob(length(record))"));
         SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(broken, pull(tablet)));
         assertEquals(List.of(Verdict.DAMAGED, Verdict.MERGED), verdicts(outcome));
+        assertEquals(List.of(device(tablet)), outcome.from());
+        assertNull(heard(pc));
+        assertNotNull(heard(tablet));
         assertEquals("[by the tablet]", notes(mac, "b.example"));
         assertEquals("[one]", notes(mac, "a.example"));
         assertEquals(List.of(Verdict.MERGED), verdicts(mac.mergeSnapshots(List.of(pull(pc)))), "its number is still free");
@@ -658,6 +663,7 @@ class SnapshotMergeRefusalTest {
         });
         SnapshotsOutcome outcome = mac.mergeSnapshots(List.of(remover, pull(pc), refused()));
         assertEquals(List.of(Verdict.MERGED, Verdict.MERGED, Verdict.CONTRADICTS), verdicts(outcome));
+        assertEquals(Set.of("00000000", device(pc)), Set.copyOf(outcome.from()), "not the one that was refused");
         assertEquals("[by the pc]", notes(mac, "a.example"));
         assertEquals(List.of(Verdict.REMOVED_DEVICE), verdicts(mac.mergeSnapshots(List.of(pull(pc)))));
     }
@@ -683,6 +689,11 @@ class SnapshotMergeRefusalTest {
         }
     }
 
+    private java.time.Instant heard(SqliteVault other) {
+        return mac.syncDetails().devices().stream().filter(d -> d.id().equals(device(other))).findFirst().map(SyncDetails.Device::heard)
+                .orElse(null);
+    }
+
     private List<Pulled> bothById() throws Exception {
         List<Pulled> files = new java.util.ArrayList<>(List.of(pull(pc), pull(tablet)));
         files.sort(java.util.Comparator.comparing(file -> file.header().devHex()));
@@ -699,6 +710,7 @@ class SnapshotMergeRefusalTest {
         assertEquals(List.of(Verdict.KNOWN), verdicts(next));
         assertTrue(next.news() && next.changed());
         assertEquals(1, next.updated());
+        assertEquals(List.of(files.get(0).header().devHex()), next.from());
         assertFalse(mac.mergeSnapshots(List.of()).news(), "told once");
     }
 

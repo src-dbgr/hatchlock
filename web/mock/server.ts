@@ -121,7 +121,11 @@ export class MockServer {
   /** The vault that a join makes. */
   joinName = "";
   /** The other computers that sync the vault. `syncIncomplete`: removing one needs "anyway". */
-  syncDevices = [{ id: "77aa01ab", label: "iMac", added: "2026-12-02T09:00:00Z" }];
+  syncDevices: { id: string; label: string | null; added: string; heard: string | null; file: string | null }[] = [
+    { id: "77aa01ab", label: "iMac", added: "2026-12-02T09:00:00Z", heard: new Date(Date.now() - 3_600_000).toISOString(), file: "TAKEN_IN" },
+  ];
+  syncOtherKey = false;
+  syncBrought: { at: string; from: { id: string; label: string | null }[]; added: number; updated: number; removed: number; copies: number; settings: string[] }[] = [];
   syncIncomplete = false;
   leaveResult: "LEFT" | "FAILED" | "RUNNING" = "LEFT";
   vaultCopiedBy: string | null = null;
@@ -170,6 +174,8 @@ export class MockServer {
       this.sync = { state: "SYNCED", problem: null, complete: new Date(this.now()).toISOString(), waiting: false };
       this.hold(mockHeldSlot("a", "master"), { master: "a new master passphrase" });
       this.hold({ ...mockHeldSlot("b", "recovery"), conflict: true });
+      this.syncDevices.push({ id: "5c10d2e4", label: "Old laptop", added: "2026-11-02T09:00:00Z", heard: new Date(this.now() - 30 * 86_400_000).toISOString(), file: "MISSING" });
+      this.syncBrought = [{ at: new Date(this.now()).toISOString(), from: [{ id: "77aa01ab", label: "iMac" }], added: 2, updated: 1, removed: 0, copies: 1, settings: [] }];
       this.newDevices = [{ id: "77aa01ab", label: "iMac", added: "2026-12-02T09:00:00Z", removed: null }];
     }
     if (options.bridge === "off") {
@@ -232,10 +238,12 @@ export class MockServer {
       return json(200, {
         folder: at?.folder ?? null, exchange: at?.exchange ?? null, label: at?.label ?? null,
         devices: at === null ? [] : [
-          { id: "3f9c01ab", label: at.label, added: "2026-12-01T09:00:00Z", self: true },
+          { id: "3f9c01ab", label: at.label, added: "2026-12-01T09:00:00Z", self: true, heard: null, file: null },
           ...this.syncDevices.map((d) => ({ ...d, self: false })),
         ],
         vaultCopiedBy: this.vaultCopiedBy,
+        otherKey: syncing && this.syncOtherKey,
+        brought: syncing ? this.syncBrought : [],
       });
     }
     if (route === "POST /api/sync") {

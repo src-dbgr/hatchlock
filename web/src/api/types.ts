@@ -98,6 +98,21 @@ export interface SyncDevice {
   label: string | null;
   added: string;
   self: boolean;
+  /** When it made the latest state that this vault holds of it, by its clock; null if that is not on record. */
+  heard: string | null;
+  /** How its file in the folder was at the last sync (docs/API.md); null if none looked yet. */
+  file: string | null;
+}
+
+/** What one sync took in; `from`: the computers whose files were merged, not who changed it. */
+export interface SyncBrought {
+  at: string;
+  from: { id: string; label: string | null }[];
+  added: number;
+  updated: number;
+  removed: number;
+  copies: number;
+  settings: string[];
 }
 
 export interface SyncDetails {
@@ -107,6 +122,10 @@ export interface SyncDetails {
   devices: SyncDevice[];
   /** The vault file itself seems to be copied to other computers: a reason to warn. */
   vaultCopiedBy: string | null;
+  /** Files of no known computer seem to be made with another key. */
+  otherKey: boolean;
+  /** Since the unlock, the latest first. */
+  brought: SyncBrought[];
 }
 
 /** POST and GET /api/sync/join; the last three only for JOINED. */

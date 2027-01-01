@@ -77,7 +77,7 @@ class LocalRecordTest {
             LocalRecord record = syncing();
             FolderSetup setup = record.folder();
             LocalRecord moved = new LocalRecord(record.counters(), new FolderSetup(setup.vault(), folder, setup.exchange(), setup.label(),
-                    setup.epoch(), setup.publishes(), List.of(PEER, NEW), setup.waiting(), List.of("0000beef")));
+                    setup.epoch(), setup.publishes(), List.of(PEER, NEW), setup.waiting(), List.of("0000beef"), new java.util.TreeMap<>(java.util.Map.of(PEER, HEARD))));
             LocalRecord read = LocalRecord.parse(moved.toText());
             assertEquals(moved.folder(), read.folder());
             assertEquals(moved.toText(), read.toText());
@@ -122,6 +122,34 @@ class LocalRecordTest {
         assertEquals(List.of(PEER, NEW), record.syncingThrough("0000beef", "/other", "vault", "Mac", live(ME, 7, 20)).folder().known());
         LiveState another = new LiveState("22".repeat(32), EPOCH, List.of(EPOCH), ME, 7, 20, Set.of(ME));
         assertEquals(List.of(), record.syncingThrough("0000beef", "/other", "vault", "Mac", another).folder().known());
+    }
+
+    private static final FolderSetup.Heard HEARD = new FolderSetup.Heard("c3a9000000000001", 7, java.time.Instant.parse("2026-12-14T10:02:00.123456789Z"));
+
+    @Test
+    void whatWasHeardOfTheOthersStaysWithTheSetupOfItsVault() {
+        java.util.TreeMap<String, FolderSetup.Heard> all = new java.util.TreeMap<>();
+        for (int i = 0; i < 32; i++) {
+            all.put(String.format("%08x", i), new FolderSetup.Heard(EPOCH, i == 0 ? Json.MAX_INTEGER : i,
+                    java.time.Instant.parse(i % 2 == 0 ? "2026-12-14T10:02:00Z" : "2026-12-14T10:02:00.000001Z")));
+        }
+        for (LocalRecord record : List.of(syncing().hearing(all), syncing().hearing(all).knowing(List.of(PEER)),
+                syncing().hearing(all).waitingFor(WAITING), syncing().waitingFor(WAITING).knowing(List.of(PEER)).hearing(all))) {
+            LocalRecord read = LocalRecord.parse(record.toText());
+            assertEquals(record.folder(), read.folder());
+            assertEquals(all, read.folder().heard());
+            assertEquals(record.toText(), read.toText());
+            assertEquals(all, record.published(live(ME, 8, 21), IDENT).folder().heard());
+            assertEquals(all, record.renewed("0000beef", live(ME, 7, 20)).folder().heard());
+            assertEquals(all, record.syncingThrough("0000beef", "/other", "vault", "Mac", live(ME, 7, 20)).folder().heard());
+        }
+        assertEquals(syncing().toText(), syncing().hearing(all).hearing(new java.util.TreeMap<>()).toText());
+        LiveState another = new LiveState("22".repeat(32), EPOCH, List.of(EPOCH), ME, 7, 20, Set.of(ME));
+        assertEquals(java.util.Map.of(), syncing().hearing(all).syncingThrough("0000beef", "/other", "vault", "Mac", another).folder().heard());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> new FolderSetup.Heard(EPOCH, 0, HEARD.at()), "nothing is written that is not read again");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> new FolderSetup.Heard(EPOCH, 1, java.time.Instant.MAX));
     }
 
     @Test

@@ -10,6 +10,7 @@ import app.hatchlock.sync.Sequences.Publish;
 import app.hatchlock.sync.SyncSetupException;
 import app.hatchlock.vault.SnapshotsOutcome.Verdict;
 import app.hatchlock.vault.SqliteVault.SyncView;
+import app.hatchlock.vault.SyncDetails.DeviceFile;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -157,6 +158,8 @@ final class SyncCycle {
         /** What the header says, of this device's own file only and only while files cannot be read in; anyone may have written it. */
         private Key claimed;
         private final Backoff failures = new Backoff();
+        /** Whether the vault could not take the snapshot in that has this name: it waits for another attempt. */
+        private boolean refused;
         /** How often this computer could not take the file in. */
         private int localErrors;
 
@@ -262,7 +265,7 @@ final class SyncCycle {
 
     /** What the last run did not read of the other devices' files and did not report, since the next cycle will look again. */
     private List<String> unread = List.of();
-    private Set<String> takenIn = Set.of();
+    private Look look = Look.NOTHING;
     private boolean forCommand;
     private boolean wasPublished;
     private boolean fileChanging;
@@ -294,23 +297,88 @@ final class SyncCycle {
      * that did not get so far. A device whose file is absent, unread, refused or an older one is not among them: changes of it may be missing here.
      */
     synchronized Set<String> takenIn() {
-        return takenIn;
+        Set<String> found = new HashSet<>();
+        look.files().forEach((id, file) -> {
+            if (file == DeviceFile.TAKEN_IN) {
+                found.add(id);
+            }
+        });
+        return Set.copyOf(found);
     }
 
-    private void findTakenIn(SyncView view, ExchangeFolder.Scan scan) {
-        Set<String> found = new HashSet<>();
+    /**
+     * What a run found in the folder, for the user.
+     *
+     * @param files    by the id of every other device in the registry, also of removed ones
+     * @param otherKey whether a file under another name seems to be made with another key, by its header, which anyone can write
+     */
+    record Look(Map<String, DeviceFile> files, boolean otherKey) {
+        static final Look NOTHING = new Look(Map.of(), false);
+    }
+
+    /** What the last run found; nothing if it did not get so far. */
+    synchronized Look found() {
+        return look;
+    }
+
+    private void findFiles(SyncView view, ExchangeFolder.Scan scan) {
+        Map<String, DeviceFile> files = new HashMap<>();
+        Set<String> canonical = new HashSet<>();
         for (String id : view.devices()) {
-            Name name = names.get(ExchangeFolder.nameOf(id));
-            if (!id.equals(view.device()) && name != null && name.settled != null && name.settled.device().equals(id)
-                    && !isBehind(name.settled) && scan.files().contains(name.file) && name.file.name().equals(ExchangeFolder.nameOf(id))) {
-                switch (verdicts.get(name.settled)) {
-                    case MERGED, KNOWN -> found.add(id);
-                    case null, default -> {
-                    }
-                }
+            String file = ExchangeFolder.nameOf(id);
+            canonical.add(file);
+            if (!id.equals(view.device())) {
+                files.put(id, fileOf(id, file, scan));
             }
         }
-        takenIn = Set.copyOf(found);
+        boolean otherKey = false;
+        for (Map.Entry<String, Name> one : names.entrySet()) {
+            otherKey |= one.getValue().settled == null && one.getValue().status == ExchangeFolder.Status.OTHER_EPOCH
+                    && !canonical.contains(one.getKey());
+        }
+        look = new Look(Map.copyOf(files), otherKey);
+    }
+
+    private DeviceFile fileOf(String id, String file, ExchangeFolder.Scan scan) {
+        if (scan.notDownloaded().contains(file)) {
+            return DeviceFile.WAITING;
+        }
+        if (scan.blocked().contains(file)) {
+            return DeviceFile.UNREADABLE;
+        }
+        if (scan.files().stream().noneMatch(listed -> listed.name().equals(file))) {
+            return DeviceFile.MISSING;
+        }
+        Name name = names.get(file);
+        if (name == null || name.file == null || !scan.files().contains(name.file)) {
+            return DeviceFile.WAITING; // not judged as it is now
+        }
+        if (name.settled != null) {
+            if (!name.settled.device().equals(id)) {
+                return DeviceFile.NOT_ITS_OWN;
+            }
+            if (isBehind(name.settled)) {
+                return DeviceFile.OLDER;
+            }
+            return switch (verdicts.get(name.settled)) {
+                case MERGED, KNOWN -> DeviceFile.TAKEN_IN;
+                case OLDER -> DeviceFile.OLDER;
+                case MERGED_IMPLAUSIBLE -> DeviceFile.IMPLAUSIBLE;
+                case NEWER_FORMAT -> DeviceFile.NEWER_VERSION;
+                case DAMAGED -> DeviceFile.UNREADABLE;
+                case null -> DeviceFile.WAITING; // forgotten: it is read again
+                default -> DeviceFile.REFUSED;
+            };
+        }
+        if (name.refused) {
+            return DeviceFile.REFUSED;
+        }
+        return switch (name.status) {
+            case OTHER_EPOCH -> DeviceFile.OTHER_KEY;
+            case DAMAGED, TOO_LARGE, NOT_A_SNAPSHOT, NOT_REGULAR, UNREADABLE -> DeviceFile.UNREADABLE;
+            case VERIFIED, KNOWN, CHANGING, GONE, NOT_DOWNLOADED -> DeviceFile.WAITING;
+            case null -> DeviceFile.WAITING;
+        };
     }
 
     private void findUnread(ExchangeFolder.Scan scan) {
@@ -368,7 +436,7 @@ final class SyncCycle {
     synchronized Report run() {
         Instant now = clock.instant();
         Progress progress = new Progress();
-        takenIn = Set.of();
+        look = Look.NOTHING;
         if (cycles.waits(now)) {
             return progress.report(lastProblem, lastDetail);
         }
@@ -532,6 +600,7 @@ final class SyncCycle {
             Name name = names.get(file.name()); // not read, but known to have been too much here
             name.file = null;
             name.status = null;
+            name.refused = false;
             name.localErrors++;
         }
         pulled.clear();
@@ -679,6 +748,7 @@ final class SyncCycle {
             name.readAt = now;
             name.status = one.status();
             name.settled = null;
+            name.refused = one.status() == ExchangeFolder.Status.KNOWN && waiting.containsKey(header[0]);
             name.claimed = null;
             if (isOwn && (one.status() == ExchangeFolder.Status.VERIFIED || one.status() == ExchangeFolder.Status.DAMAGED)) {
                 ownUnverified = one.status() != ExchangeFolder.Status.VERIFIED;
@@ -826,6 +896,7 @@ final class SyncCycle {
             case CONTRADICTS, NO_ROOM, NO_MEMORY -> {
                 // it depends on the vault and on the other files; every attempt costs memory that is not freed
                 waiting.computeIfAbsent(key, k -> new Backoff()).failed(now);
+                name.refused = true;
                 name.failures.failed(now);
             }
             case OTHER_EPOCH -> name.failures.failed(now);
@@ -833,6 +904,7 @@ final class SyncCycle {
                 waiting.remove(key);
                 verdicts.put(key, verdict);
                 name.settled = key;
+                name.refused = false;
                 name.failures.reset();
                 name.localErrors = 0;
             }
@@ -849,7 +921,7 @@ final class SyncCycle {
 
     private Report publish(ExchangeFolder folder, SyncView view, Progress progress, boolean mayPublish, Instant now)
             throws Stop {
-        findTakenIn(view, progress.scan);
+        findFiles(view, progress.scan);
         if (forCommand) {
             findUnread(progress.scan);
         }

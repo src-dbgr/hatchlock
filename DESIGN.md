@@ -2686,8 +2686,8 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   put another computer's file in its place, a restore, a damaged local file) this computer takes a
   new id. Counters are recorded on disk before the transaction that uses them commits
   (`DeviceCounters`, `DeviceIdentity`; concept 3.3). The comparison comes before the first commit of any
-  kind after an unlock. For folder sync the same file can also hold the folder and the last 16 published
-  snapshots, with a high-water file `sync/<sha256>.hw` beside it (`LocalRecord`, `HighWater`) and the
+  kind after an unlock. For folder sync the same file can also hold the folder, the last 16 published
+  snapshots and, per other computer, which snapshot was merged last and when that was made (shown only while the vault names the same one), with a high-water file `sync/<sha256>.hw` beside it (`LocalRecord`, `HighWater`) and the
   sync index `sync/<sha256>.idx`, sealed under `RK` (`SyncIndexFile`; concept 5.5); nothing in the
   web app's pages calls the set-up yet. Renaming a vault takes these files along; an error there costs the id or the index.
   An instance without a lock (a vault in `backups/`, a read-only folder)
