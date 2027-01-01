@@ -99,9 +99,11 @@ public final class ExchangeFolder implements Closeable {
      * @param notDownloaded names of files that a sync client shows but has not downloaded yet
      * @param unusable      how many names stand for something else: a link, a folder, a FIFO, or are no valid text
      * @param first         what has the name that was looked up first; null if none was asked for
+     * @param blocked       the canonical names of devices, except the first, that stand for something else than a file or
+     *                      that the system tells nothing about: a snapshot may be missing because of that
      */
     public record Scan(List<Entry> files, int excess, boolean more, List<String> notDownloaded, int unusable,
-                       Presence first) {
+                       Presence first, List<String> blocked) {
     }
 
     /** What has a name in the folder. */
@@ -160,6 +162,8 @@ public final class ExchangeFolder implements Closeable {
         names.addAll(listed);
         int unusable = noNames[0];
         int excess = 0;
+        int canonical = names.size() - listed.size();
+        List<String> blocked = new ArrayList<>();
         List<Entry> files = new ArrayList<>();
         Presence first = own == null ? null : Presence.ABSENT;
         for (String name : names) {
@@ -174,6 +178,9 @@ public final class ExchangeFolder implements Closeable {
             } catch (Failure | IllegalArgumentException e) { // or a name that the system lists but nobody can open
                 unusable++;
                 first = isFirst ? Presence.UNKNOWN : first;
+                if (!isFirst && names.indexOf(name) < canonical) {
+                    blocked.add(name);
+                }
                 continue;
             }
             if (stat == null || stat.hidden()) {
@@ -182,6 +189,9 @@ public final class ExchangeFolder implements Closeable {
             if (!stat.regular()) {
                 unusable++;
                 first = isFirst ? Presence.SOMETHING_ELSE : first;
+                if (!isFirst && names.indexOf(name) < canonical) {
+                    blocked.add(name);
+                }
             } else if (!stat.local()) {
                 add(placeholders, name);
             } else {
@@ -193,7 +203,8 @@ public final class ExchangeFolder implements Closeable {
         if (first == Presence.ABSENT && (placeholders.contains(own + SUFFIX) || exists("." + own + SUFFIX + PLACEHOLDER))) {
             first = Presence.NOT_DOWNLOADED; // looked up as well: a listing may be left out or end before it
         }
-        return new Scan(List.copyOf(files), excess, more, List.copyOf(placeholders), unusable, first);
+        return new Scan(List.copyOf(files), excess, more, List.copyOf(placeholders), unusable, first,
+                List.copyOf(blocked));
     }
 
     /**
@@ -251,7 +262,7 @@ public final class ExchangeFolder implements Closeable {
         }
         // a placeholder of a file that is no snapshot is nobody's business
         placeholders.removeIf(name -> !isLikeSnapshot(name));
-        return new Scan(List.copyOf(files), excess[0], more, List.copyOf(placeholders), unusable, null);
+        return new Scan(List.copyOf(files), excess[0], more, List.copyOf(placeholders), unusable, null, List.of());
     }
 
     /** Whether a name is that of a snapshot or like a sync tool's copy of one. */

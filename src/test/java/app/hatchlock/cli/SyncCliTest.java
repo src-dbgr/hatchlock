@@ -214,25 +214,74 @@ class SyncCliTest {
     }
 
     @Test
-    void aFileThatIsNotTakenInIsNamedWithoutControlCharactersAndNothingIsCalledUpToDate() throws Exception {
+    void aFileThatIsNotTakenInIsNamedAndNothingIsCalledUpToDate() throws Exception {
         twoComputers();
         Path pc = files().stream().filter(file -> !file.getFileName().toString().startsWith(deviceOf("mac"))).findFirst().orElseThrow();
         byte[] content = Files.readAllBytes(pc);
         content[content.length - 1] ^= 1;
         Files.write(pc, content);
-        Run run = sync("mac", "now").failed("not everything there could be taken in").says("Not taken in:").says(pc.getFileName() + ": damaged");
+        Run run = sync("mac", "now").failed("not everything there could be taken in").says("Files that need a look:").says(pc.getFileName() + ": damaged");
         assertFalse(run.text().contains("up to date"), run.text());
     }
 
     @Test
     void junkInTheFolderDoesNotMakeASyncIncomplete() throws Exception {
         twoComputers();
-        Files.writeString(cloud.resolve("family").resolve("0000abcd.hlsync"), "nothing of ours");
+        Files.writeString(cloud.resolve("family").resolve("notes.txt"), "nothing of ours");
         sync("mac", "now").ok().says("not a file of Hatchlock").says("up to date");
     }
 
+    @Test
+    void somethingElseUnderAComputersNameDoesNotHideItsEdit() throws Exception {
+        twoComputers();
+        sync("mac", "now").ok();
+        Path pc = cloud.resolve("family").resolve(deviceOf("pc") + ".hlsync");
+        Files.delete(pc);
+        Files.writeString(pc, "junk");
+        sync("mac", "now").failed("not everything there could be taken in").says(pc.getFileName() + ": not a file of Hatchlock");
+    }
+
+    // ---- the folder of the others
+
+    @Test
+    void enableNeverMakesASecondFolderForAVaultThatSyncs() throws Exception {
+        twoComputers();
+        edit("pc", "by pc");
+        // without a name the present one counts, not that of the vault here
+        sync("pc", "enable", cloud.toString(), "--label", "pc", "--yes").ok().says("Nothing was set up anew");
+        sync("pc", "enable", cloud.toString(), "other", "--label", "pc", "--yes").failed("already syncs through").failed("hatch sync leave");
+        Path second = Files.createDirectories(dir.resolve("second"));
+        sync("pc", "enable", second.toString(), "--label", "pc", "--yes").failed("already syncs through");
+        sync("mac", "now").ok();
+        assertEquals(List.of("by pc"), notes("mac"));
+        onlyOneFolder();
+    }
+
+    @Test
+    void enableAfterALeaveFindsTheFolderOfTheOthersOrSaysThatItIsNot() throws Exception {
+        twoComputers();
+        sync("pc", "now").ok();
+        sync("pc", "leave", "--yes").ok();
+        sync("pc", "enable", cloud.toString(), "--label", "pc", "--yes").failed("Other computers sync this vault already: \"mac\"");
+        sync("pc", "enable", cloud.resolve("family").toString(), "--label", "pc", "--yes").failed("is itself the folder");
+        onlyOneFolder();
+        sync("pc", List.of("n"), "enable", cloud.toString(), "typo", "--label", "pc").ok().says("no change reaches them")
+                .says("Nothing changed.");
+        onlyOneFolder();
+        edit("pc", "by pc");
+        sync("pc", "enable", cloud.toString(), "family", "--label", "pc", "--yes").ok();
+        sync("mac", "now").ok();
+        assertEquals(List.of("by pc"), notes("mac"));
+    }
+
+    private void onlyOneFolder() throws Exception {
+        try (Stream<Path> made = Files.walk(cloud).filter(Files::isDirectory)) {
+            assertEquals(2, made.count(), "the sync folder and the vault's in it");
+        }
+    }
+
     private String deviceOf(String label) {
-        return sync(label, "devices").terminal().output.stream().filter(line -> line.contains("(this computer)"))
+        return sync("mac", "devices").terminal().output.stream().filter(line -> line.contains('"' + label + '"'))
                 .findFirst().orElseThrow().substring(0, 8);
     }
 
@@ -324,6 +373,21 @@ class SyncCliTest {
         nothingWasAdded("pc");
         join("pc", MASTER, List.of("1")).failed("not everything there could be taken in").says("was added, as \"mac\" had it");
         assertEquals(List.of("first"), notes("pc"));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS) // no line breaks in names there
+    void aFileNameCannotWriteALineOfItsOwn() throws Exception {
+        sync("mac", "enable", cloud.toString(), "family", "--label", "mac", "--yes").ok();
+        Path real = files().getFirst();
+        byte[] content = Files.readAllBytes(real);
+        content[content.length - 1] ^= 1;
+        Files.delete(real);
+        Files.write(real.resolveSibling("a\nRun this.hlsync"), content);
+        Run run = join("pc", MASTER, List.of());
+        assertEquals(VaultCli.FAILED, run.code());
+        assertFalse((run.text() + run.errors()).contains("\nRun this"), run.text() + run.errors());
+        nothingWasAdded("pc");
     }
 
     @Test

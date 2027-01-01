@@ -5624,6 +5624,29 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                         .map(d -> new SyncDetails.Device(d.id(), d.label(), d.added(), d.id().equals(self))).toList(), null);
     }
 
+    /** The ids in the registry that are marked as removed. */
+    synchronized Set<String> removedDevices() {
+        requireUnlocked();
+        return Set.copyOf(LocalMerge.removedSince(state.json()).keySet());
+    }
+
+    /** The names of the other computers in the registry that were not removed, also if this one does not sync the vault. */
+    synchronized List<String> otherDevices() {
+        requireUnlocked();
+        if (!hasDevices()) {
+            return List.of();
+        }
+        Set<String> own = new HashSet<>();
+        if (device() != null) {
+            own.add(deviceId);
+        }
+        if (identity != null && identity.record().folder() != null) {
+            own.addAll(identity.record().folder().retire());
+        }
+        return LocalMerge.activeDevices(state.json()).stream().filter(d -> !own.contains(d.id()))
+                .map(LocalMerge.Device::label).toList();
+    }
+
     /**
      * The other devices in the registry that the user of this computer has not seen yet ({@link #seenDevices}), the
      * earliest first, then those that are marked as removed (concept folder-sync 5.8). They follow from the registry and what is recorded here, not from the merge

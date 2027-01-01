@@ -260,6 +260,42 @@ final class SyncCycle {
         };
     }
 
+    /** What the last run did not read of the other devices' files and did not report, since the next cycle will look again. */
+    private List<String> unread = List.of();
+    private boolean forCommand;
+    private boolean wasPublished;
+    private boolean fileChanging;
+
+    /**
+     * For a command that ends, which cannot leave anything to a later cycle: whether this computer's last snapshot reached the
+     * folder is not taken for granted while its file there cannot be read, as it is by the app, which saw it go out.
+     */
+    SyncCycle forCommand() {
+        forCommand = true;
+        return this;
+    }
+
+    /**
+     * Names in the folder that the last run could not read, without having reported them: files that are just being written,
+     * and registered names with something else than a file.
+     */
+    synchronized List<String> unread() {
+        return unread;
+    }
+
+    /** Whether one of them is a file that is being written, so that looking again soon helps. */
+    synchronized boolean isFileChanging() {
+        return fileChanging;
+    }
+
+    private void findUnread(ExchangeFolder.Scan scan) {
+        List<String> found = new ArrayList<>(scan.blocked());
+        scan.files().stream().map(ExchangeFolder.Entry::name).filter(file -> names.containsKey(file)
+                && names.get(file).settled == null && names.get(file).status == ExchangeFolder.Status.CHANGING).forEach(found::add);
+        fileChanging = found.size() > scan.blocked().size();
+        unread = List.copyOf(found);
+    }
+
     /** What one run has done so far. */
     private static final class Progress {
         private final List<Refused> refused = new ArrayList<>();
@@ -774,10 +810,14 @@ final class SyncCycle {
 
     private Report publish(ExchangeFolder folder, SyncView view, Progress progress, boolean mayPublish, Instant now)
             throws Stop {
+        if (forCommand) {
+            findUnread(progress.scan);
+        }
         Own own = own(view, progress.scan);
         boolean held = isHeld(own, now);
         boolean repair = own == Own.NOT_LAST && !repairs.waits(now);
-        boolean needed = leaving != null || view.unpublished() || unconfirmed || isHeartbeatDue(view.publishedAt(), now);
+        boolean needed = leaving != null || view.unpublished() || unconfirmed || isHeartbeatDue(view.publishedAt(), now)
+                || forCommand && !progress.published && !wasPublished && own == Own.UNREAD;
         if (split) {
             return progress.report(Problem.SPLIT, "Another computer publishes under this one's id");
         }
@@ -827,6 +867,7 @@ final class SyncCycle {
             return failed(progress, Problem.CANNOT_PUBLISH, e, now);
         }
         progress.published = true;
+        wasPublished = true;
         unconfirmed = false;
         publishing.reset();
         ownUnverified = true;
