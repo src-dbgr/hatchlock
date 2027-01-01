@@ -259,9 +259,28 @@ public final class LocalMerge {
         Obj rotation = Json.obj(state.get("rotation"));
         TreeMap<String, Obj> lww = new TreeMap<>(s.lww());
         lww.replaceAll((key, item) -> Json.with(item, "n", JsonValue.Num.of(0)));
-        return withSyncState(state, s.with(SyncState.append(s.chain(), epoch),
-                rotation == null ? s.since() : Json.str(rotation.get("since")), s.devices(), slotIds, new TreeSet<>(), lww,
-                s.merge(), s.forgot(), new SyncState.Pub(device, epoch, 0, null, new TreeMap<>())));
+        String since = rotation == null ? s.since() : Json.str(rotation.get("since"));
+        return withSyncState(state, s.with(SyncState.append(s.chain(), epoch), since, s.devices(), slotIds,
+                new TreeSet<>(), lww, s.merge(),
+                rotation == null ? s.forgot() : SyncMerge.forgotAfterRekey(s.forgot(), since), new SyncState.Pub(device, epoch, 0, null, new TreeMap<>())));
+    }
+
+    /**
+     * The state record after a re-key on this device (docs/sync-1.md 13.1), with the rotation list it opens. A re-key that
+     * nobody recorded yet goes into the chain first. Null if the state has no valid {@code sync}, this device no id, or
+     * the record no room: the re-key then writes the rotation list alone, as a version without sync does, and the next
+     * merge records the epoch (13.2).
+     *
+     * @param former  the epoch before the re-key
+     * @param slotIds the slots before the re-key
+     */
+    public static Obj rekeyed(Obj state, String former, List<String> slotIds, String device, String epoch,
+                              List<String> newSlots, String since) {
+        if (device == null || !SyncState.valid(state)) {
+            return null;
+        }
+        Obj next = SlotChanges.rekeyState(epochRecorded(state, former, slotIds, device), device, epoch, newSlots, since);
+        return fits(next) ? next : null;
     }
 
     // ------------------------------------------------------------------ set-up and device registry (concept 4.2, 8.1)
