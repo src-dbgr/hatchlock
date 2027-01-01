@@ -309,7 +309,8 @@ final class SyncCycle {
     /**
      * What a run found in the folder, for the user.
      *
-     * @param files    by the id of every other device in the registry, also of removed ones
+     * @param files    by the id of every other device in the registry, also of removed ones and of ids that this
+     *                 computer used before
      * @param otherKey whether a file under another name seems to be made with another key, by its header, which anyone can write
      */
     record Look(Map<String, DeviceFile> files, boolean otherKey) {
@@ -340,14 +341,9 @@ final class SyncCycle {
     }
 
     private DeviceFile fileOf(String id, String file, ExchangeFolder.Scan scan) {
-        if (scan.notDownloaded().contains(file)) {
-            return DeviceFile.WAITING;
-        }
-        if (scan.blocked().contains(file)) {
-            return DeviceFile.UNREADABLE;
-        }
-        if (scan.files().stream().noneMatch(listed -> listed.name().equals(file))) {
-            return DeviceFile.MISSING;
+        if (scan.files().stream().noneMatch(listed -> listed.name().equals(file))) { // a placeholder beside the file says nothing
+            return scan.blocked().contains(file) ? DeviceFile.UNREADABLE
+                    : scan.notDownloaded().contains(file) ? DeviceFile.WAITING : DeviceFile.MISSING;
         }
         Name name = names.get(file);
         if (name == null || name.file == null || !scan.files().contains(name.file)) {

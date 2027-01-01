@@ -587,6 +587,9 @@ describe("the other computers", () => {
     const { dialog } = await openSync();
     await within(dialog).findByText("iMac");
     expect(within(dialog).queryByText(/14 days/)).toBeNull();
+    await another(mock, "2026-12-31T10:01:00Z");
+    expect(await within(dialog).findByText("Up to date")).toBeTruthy();
+    expect(within(dialog).queryByText(/14 days/), "the time shown is from before that sync").toBeNull();
   });
 
   it("never have a time that has not come yet", async () => {
@@ -613,8 +616,8 @@ describe("the other computers", () => {
   });
 
   /** What a poll of the state does. */
-  async function another(mock: Mock, complete: string) {
-    mock.server.sync = { ...SYNCED, complete };
+  async function another(mock: Mock, complete: string, state: "SYNCED" | "SYNCING" = "SYNCED") {
+    mock.server.sync = { ...SYNCED, complete, state };
     const before = mock.callsTo("GET", "/api/state").length;
     await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
     await waitFor(() => expect(mock.callsTo("GET", "/api/state").length).toBeGreaterThan(before));
@@ -627,6 +630,8 @@ describe("the other computers", () => {
     await another(mock, "2026-12-31T10:00:30Z");
     expect(mock.callsTo("GET", "/api/sync"), "a sync in the background").toHaveLength(1);
     await user.click(within(dialog).getByRole("button", { name: "Sync now" }));
+    await another(mock, "2026-12-31T10:00:45Z", "SYNCING"); // the end of an earlier one; the one asked for follows
+    expect(mock.callsTo("GET", "/api/sync")).toHaveLength(1);
     mock.server.syncDevices = [{ ...IMAC, file: "MISSING" }];
     await another(mock, "2026-12-31T10:01:00Z");
     expect(await within(dialog).findByText(/No file under its name/)).toBeTruthy();

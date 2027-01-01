@@ -103,10 +103,23 @@ class SyncDeviceFilesTest {
         Instant first = heard(mac, pc);
         edit(pc, "a.example", "by pc");
         sync(pc);
-        mac.beforeHearForTest(() -> {
-            throw new VaultStorageException("no room");
+        Path config = mac.syncConfigForTest();
+        Path aside = dir.resolve("aside.json");
+        mac.beforeHearForTest(() -> { // the write itself fails
+            try {
+                Files.move(config, aside);
+                Files.createDirectories(config.resolve("in the way"));
+            } catch (java.io.IOException e) {
+                throw new AssertionError(e);
+            }
         });
-        assertNull(sync(mac).problem());
+        assertEquals(1, mac.mergeSnapshots(devices.pullAll(mac)).updated());
+        mac.beforeHearForTest(() -> {
+        });
+        assertTrue(Files.isDirectory(config), "not written");
+        Files.delete(config.resolve("in the way"));
+        Files.delete(config);
+        Files.move(aside, config);
         assertEquals("[by pc]", SyncedDevices.notes(mac, "a.example"));
         assertNotNull(first);
         assertNull(heard(mac, pc), "the time of an earlier state is not shown for this one");
@@ -154,7 +167,12 @@ class SyncDeviceFilesTest {
         assertEquals(DeviceFile.OLDER, look(cycle));
         assertEquals(DeviceFile.OLDER, look(cycle()), "known from the vault only");
 
+        Path placeholder = Files.createFile(file.resolveSibling("." + file.getFileName() + ".icloud"));
+        Files.write(file, latest);
+        assertEquals(DeviceFile.TAKEN_IN, look(cycle()), "whatever lies beside it");
         Files.delete(file);
+        assertEquals(DeviceFile.WAITING, look(cycle));
+        Files.delete(placeholder);
         assertEquals(DeviceFile.MISSING, look(cycle));
         Files.createDirectory(file);
         assertEquals(DeviceFile.UNREADABLE, look(cycle));

@@ -53,7 +53,7 @@ export const sync: Translation<typeof en> = {
   "sync.status.neverHeard": "Wird dieser Computer benutzt, kommen seine Änderungen vielleicht nicht an: Prüfen Sie dort die Synchronisation.",
   "sync.status.otherKey":
     "Im Ordner liegen auch Dateien, die anscheinend mit einem anderen Schlüssel erstellt wurden, wie nach «Ist etwas bekannt geworden?» auf einem anderen Computer. Sie werden nicht übernommen.",
-  "sync.file.WAITING": "Seine Datei im Ordner ist noch nicht vollständig hier.",
+  "sync.file.WAITING": "Seine Datei im Ordner wurde noch nicht übernommen.",
   "sync.file.MISSING": "Im Ordner wurde keine Datei unter seinem Namen gefunden.",
   "sync.file.OLDER": "Die Datei unter seinem Namen ist älter als das, was dieser Tresor schon enthält. Sie wurde ignoriert; vielleicht hat Ihr Synchronisationsdienst sie wiederhergestellt.",
   "sync.file.UNREADABLE": "Die Datei unter seinem Namen ist beschädigt, nicht lesbar oder nicht von Hatchlock. Sie wurde ignoriert.",

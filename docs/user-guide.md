@@ -426,7 +426,7 @@ if it has one).
   leaked?" above.
 - **How the others are doing** is in the same dialog: when each computer made the latest state that this vault holds, whether something is wrong with its
   file in the folder, and what was taken in since you unlocked the vault. A computer in use makes a new state every day; after 14 days without
-  one there is a warning. If that computer is in use, its changes do not get here: check its sync and your sync service.
+  one there is a warning. If that computer is in use, its changes may not get here: check its sync, its clock and your sync service.
 - **Stop syncing here…** in the same dialog ends it on this computer. The vault stays, and the other computers go on.
 - **On the command line:** `hatch sync enable`, `join`, `now`, `status`, `devices`, `conflicts` and `leave` do the same; see
   [the command line](cli.md). There a vault syncs only while such a command runs.

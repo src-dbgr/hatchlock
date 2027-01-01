@@ -55,7 +55,7 @@ export const sync = {
   "sync.status.neverHeard": "If this computer is in use, its changes may not get here: check its sync.",
   "sync.status.otherKey":
     "The folder also holds files that seem to be made with another key, as after “Something leaked?” on another computer. They are not taken in.",
-  "sync.file.WAITING": "Its file in the folder is not here completely yet.",
+  "sync.file.WAITING": "Its file in the folder has not been taken in yet.",
   "sync.file.MISSING": "No file under its name was found in the folder.",
   "sync.file.OLDER": "The file under its name is older than what this vault already holds. It was ignored; your sync service may have restored it.",
   "sync.file.UNREADABLE": "The file under its name is damaged, cannot be read or was not made by Hatchlock. It was ignored.",

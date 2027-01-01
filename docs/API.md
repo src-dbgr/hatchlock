@@ -1185,7 +1185,8 @@ be a dead network share, so no request waits longer than about 10 seconds for it
     cannot be read), `NOT_ITS_OWN` (the state of another computer), `OTHER_KEY` (seems to be made with another key), `NEWER_VERSION`, `IMPLAUSIBLE` (taken
     in, but its number cannot be right) or `REFUSED` (the vault cannot take it in). Anyone who can write the folder can put a file there: say "the file under its name".
 - `otherKey`: files under other names seem to be made with another key, by their headers, which anyone can write.
-- `brought`: the last 20 syncs since the unlock that took something in, the latest first, kept in memory only. `from`: the computers whose files were merged, not
+- `brought`: the last 20 syncs since the unlock that took something in, the latest first, kept in memory only; one that ended with an unexpected error
+  may be missing. `from`: the computers whose files were merged, not
   necessarily those that changed something; `label` is `null` if it is not known any more, and the list may be empty.
 - `vaultCopiedBy`: `ICLOUD`, `DROPBOX`, `ONEDRIVE`, `SYNCTHING`, `CLOUD_STORAGE` or `NETWORK` if the folder of the vault file
   **itself** seems to be copied to other computers, else `null`. A reason to warn, also without sync: only the sync folder may be.

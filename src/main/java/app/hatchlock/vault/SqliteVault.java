@@ -5622,23 +5622,24 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         List<LocalMerge.Device> active = LocalMerge.activeDevices(state.json());
         List<String> ids = new ArrayList<>(setup.retire()); // this computer's, the present one last
         ids.add(deviceId);
+        String epoch = liveState().epoch();
+        Map<String, Long> seen = LocalMerge.seenIn(state.json(), epoch);
         // with a new id it is in the registry under an earlier one until the next cycle; one line stands for all of them
         String self = ids.reversed().stream().filter(id -> active.stream().anyMatch(d -> d.id().equals(id))).findFirst()
                 .orElse(null);
         return new SyncDetails(setup.folder(), setup.exchange(), LocalMerge.labelOf(state.json(), ids, setup.label()),
                 active.stream().filter(d -> d.id().equals(self) || !ids.contains(d.id()))
                         .map(d -> new SyncDetails.Device(d.id(), d.label(), d.added(), d.id().equals(self),
-                                d.id().equals(self) ? null : heardOf(d.id(), setup), null)).toList(), null, false, List.of());
+                                d.id().equals(self) ? null : heardOf(d.id(), setup, epoch, seen), null)).toList(), null, false, List.of());
     }
 
     /**
      * When another device made the latest state that this vault holds of it; null if that is not on record. What this computer
      * remembers counts only for exactly the snapshot that the vault names: the vault may have been restored from a backup.
      */
-    private Instant heardOf(String device, FolderSetup setup) {
+    private static Instant heardOf(String device, FolderSetup setup, String epoch, Map<String, Long> seen) {
         FolderSetup.Heard heard = setup.heard().get(device);
-        return heard != null && heard.epoch().equals(liveState().epoch())
-                && heard.seq() == LocalMerge.seenOf(state.json(), heard.epoch(), device) ? heard.at() : null;
+        return heard != null && heard.epoch().equals(epoch) && seen.getOrDefault(device, 0L) == heard.seq() ? heard.at() : null;
     }
 
     private Runnable beforeHear = () -> {

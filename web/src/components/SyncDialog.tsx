@@ -254,10 +254,10 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
   // Once more after the sync that the user asked for: it may have found the folder otherwise. Never by itself, which would
   // count as activity and put the automatic lock off.
   const asked = useRef<{ complete: string | null; problem: string | null; until: number } | null>(null);
-  const { complete = null, problem = null } = info.sync ?? {};
+  const { state: syncState, complete = null, problem = null } = info.sync ?? {};
   useEffect(() => {
     const before = asked.current;
-    if (before === null || (before.complete === complete && before.problem === problem)) return;
+    if (before === null || syncState === "SYNCING" || (before.complete === complete && before.problem === problem)) return;
     asked.current = null;
     if (Date.now() > before.until) return;
     let current = true;
@@ -273,7 +273,7 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
     return () => {
       current = false;
     };
-  }, [complete, problem, handleError]);
+  }, [syncState, complete, problem, handleError]);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -611,7 +611,7 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
                     {t("sync.status.added", { date: formatDate(device.added) })}
                     {" · "}<span className="mono">{printable(device.id, 8)}</span>
                   </div>
-                  {device.self ? null : <Standing device={device} looked={sync.complete !== null} />}
+                  {device.self ? null : <Standing device={device} />}
                 </div>
                 {device.self || stopped ? null : (
                   <button
@@ -654,13 +654,13 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
 }
 
 /** When the latest state of another computer was made, and what is wrong with its file. The name of a file can be forged. */
-function Standing({ device, looked }: { device: SyncDevice; looked: boolean }) {
+function Standing({ device }: { device: SyncDevice }) {
   const { t } = useI18n();
   const now = Date.now();
   const heard = device.heard === null ? NaN : Math.min(new Date(device.heard).getTime(), now);
   const known = !Number.isNaN(heard);
-  // right after an unlock nobody has looked into the folder yet
-  const silent = looked && now - (known ? heard : new Date(device.added).getTime()) > SILENT_MS;
+  // Right after an unlock nobody has looked into the folder yet. By the same answer as the time: the state polled since may be newer.
+  const silent = device.file !== null && now - (known ? heard : new Date(device.added).getTime()) > SILENT_MS;
   const file = device.file === null || device.file === "TAKEN_IN" ? null : t(textOf(FILES, device.file, "REFUSED") as (typeof FILES)["MISSING"]);
   return (
     <>
