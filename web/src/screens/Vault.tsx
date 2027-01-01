@@ -91,7 +91,8 @@ export function Vault() {
       (err: unknown) => {
         if (cancelled) return;
         loading.current = false;
-        handleError(err);
+        if (err instanceof ApiError && err.superseded) reloadEntries(); // the app that runs now was not asked yet
+        else handleError(err);
       },
     );
     return () => {

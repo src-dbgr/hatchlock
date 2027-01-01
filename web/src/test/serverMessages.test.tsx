@@ -132,7 +132,7 @@ describe("server messages in German", () => {
     await waitForVault();
     await user.click(await screen.findByRole("button", { name: new RegExp(t("vault.list.checkPasswords")) }));
     const dialog = await screen.findByRole("dialog", { name: t("io.health.title") });
-    await user.type(within(dialog).getByLabelText(t("io.health.breachFile")), "/data/notes.md");
+    await user.type(await within(dialog).findByLabelText(t("io.health.breachFile")), "/data/notes.md");
     await user.click(within(dialog).getByRole("button", { name: t("io.health.checkFile") }));
     const alert = await within(dialog).findByRole("alert");
     expect(alert.textContent).toContain("notes.md ist keine Pwned-Passwords-Datei (SHA-1, nach Hash sortiert).");
