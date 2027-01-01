@@ -90,7 +90,7 @@ export const sync = {
   "sync.problem.READ_ONLY": "The vault is read-only here, so nothing is synced.",
   "sync.problem.UNEXPECTED": "An unexpected error stopped the sync. Hatchlock tries again by itself.",
 
-  // Leave
+  // A file with an unknown key
   "sync.ignore.heading": "Was this vault re-keyed on another computer?",
   "sync.ignore.lead": "These files are made with another key, as after “Something leaked?” on another computer. But anyone who can write into the sync folder can put such a file there.",
   "sync.ignore.reKeyed": "If yes: changes made here do not reach the re-keyed vault. Stop syncing here, then add the synced vault anew from the vault menu, with its new master passphrase. Keep this vault until you have carried its changes over by hand.",
@@ -104,6 +104,7 @@ export const sync = {
   "sync.ignore.running": "Hatchlock ignores the file as soon as it can look into the folder.",
   "sync.ignore.gone": "This file is not the one that was found last. The list was loaded anew.",
 
+  // Leave
   "sync.leave.open": "Stop syncing here…",
   "sync.leave.title": "Stop syncing on this computer?",
   "sync.leave.text": "The vault stays on this computer, and the others go on syncing. Changes made here afterwards stay here.",

@@ -294,6 +294,57 @@ class SyncPauseTest {
         paused();
     }
 
+    /** Its header is known, its hash is not: someone who keeps touching it must not hide it. */
+    @Test
+    void aFileThatChangesWhileItIsReadPausesAlsoAfterAnotherWasIgnored() throws Exception {
+        Files.write(file("0badc0de.hlsync"), unknownOfThePc(1));
+        paused();
+        cycle.ignore(Set.of(only()));
+        goesOn("one");
+        Files.write(file("0badc0d1.hlsync"), unknownOfThePc(2));
+        editOfThePc("by pc");
+        cycle.changingForTest(name -> name.equals("0badc0d1.hlsync"));
+        paused();
+        assertEquals("0badc0d1.hlsync", cycle.found().pausing().getFirst().file());
+    }
+
+    @Test
+    void filesThatCannotBeReadDoNotUseUpTheLooks() throws Exception {
+        Files.write(file("junk.hlsync"), new byte[10]);
+        cycle.changingForTest(name -> name.equals("junk.hlsync"));
+        for (int i = 0; i < 300; i++) {
+            cycle.run();
+        }
+        Files.write(file("0badc0de.hlsync"), unknownOfThePc(1));
+        editOfThePc("by pc");
+        paused();
+    }
+
+    @Test
+    void manyIgnoredFilesStayIgnoredWhateverTheBudget() throws Exception {
+        for (int i = 1; i <= 4; i++) {
+            Files.write(file("x" + i + ".hlsync"), unknownOfThePc(i));
+        }
+        cycle.budgetsForTest(1L << 30, 5000); // one file, maybe two
+        for (int round = 0; round < 6 && (round == 0 || !cycle.found().pausing().isEmpty()); round++) {
+            cycle.run();
+            cycle.ignore(Set.copyOf(cycle.found().pausing().stream().map(SyncDetails.Pausing::id).toList()));
+            cycle.run();
+            later = later.plusMinutes(61);
+        }
+        editOfThePc("by pc");
+        goesOn("by pc");
+    }
+
+    @Test
+    void aPausedComputerCanStopSyncing() throws Exception {
+        Files.write(file("0badc0de.hlsync"), unknownOfThePc(1));
+        editOfThePc("by pc");
+        paused();
+        assertNull(cycle.leave(mac.syncToken()).problem());
+        assertEquals("[one]", notes(mac, "a.example"));
+    }
+
     /** A mark that a computer was removed can be forged as well, before the new key arrives. */
     @Test
     void theFileOfARemovedComputerPausesToo() throws Exception {

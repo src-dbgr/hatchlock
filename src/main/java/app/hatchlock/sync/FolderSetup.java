@@ -133,6 +133,9 @@ public record FolderSetup(String vault, String folder, String exchange, String l
      * @param computers the names that the files of the registered computers have
      */
     FolderSetup pausedBy(Stranger file, java.util.Set<String> computers) {
+        if (strangers.contains(file)) {
+            return this;
+        }
         List<Stranger> next = new ArrayList<>(strangers);
         next.removeIf(one -> one.file().equals(file.file()));
         if (next.size() == MAX_STRANGERS && computers.contains(file.file())) {

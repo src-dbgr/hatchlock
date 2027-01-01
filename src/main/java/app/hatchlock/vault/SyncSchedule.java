@@ -438,7 +438,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
      * the same one. Waits for that, but the folder may hang. Must not be called under the vault's monitor.
      */
     synchronized SyncIgnored ignore(String file, Duration longest) {
-        if (mode != SqliteVault.SyncMode.ON || !isPausedBy(file)) {
+        if (mode != SqliteVault.SyncMode.ON || look != SyncCycle.Look.NOTHING && !isPausedBy(file)
+                || ignoring.size() >= SyncCycle.OTHERS_OPENED) {
             return SyncIgnored.GONE;
         }
         long mine = session;
@@ -450,7 +451,8 @@ final class SyncSchedule implements SqliteVault.SyncEvents {
     }
 
     private boolean isPausedBy(String file) {
-        return look.pausing().stream().anyMatch(one -> one.id().equals(file));
+        return look == SyncCycle.Look.NOTHING // nobody could look into the folder
+                || look.pausing().stream().anyMatch(one -> one.id().equals(file));
     }
 
     /**

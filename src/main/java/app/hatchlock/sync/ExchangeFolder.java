@@ -476,7 +476,6 @@ public final class ExchangeFolder implements Closeable {
         return copy(name, file, stat, header, snapshotKey, temporaryFolder);
     }
 
-    /** Copies the payload, then computes the tag over the copy, whose bytes are those used later; the buffer holds the header. */
     /** Of a file whose header, which lies in the buffer, names another epoch. */
     private Pulled hash(String name, long file, Stat stat, Envelope.Header header) throws IOException {
         MessageDigest whole = sha256();
@@ -496,6 +495,7 @@ public final class ExchangeFolder implements Closeable {
                 HexFormat.of().formatHex(whole.digest()), null, stat.stamp());
     }
 
+    /** Copies the payload, then computes the tag over the copy, whose bytes are those used later; the buffer holds the header. */
     private Pulled copy(String name, long file, Stat stat, Envelope.Header header, Supplier<byte[]> snapshotKey,
                           Path temporaryFolder) throws IOException {
         Path copy = Files.createTempFile(temporaryFolder, "pull-", ".db"); // 600 where there are modes

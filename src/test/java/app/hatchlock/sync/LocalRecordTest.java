@@ -86,6 +86,13 @@ class LocalRecordTest {
         assertFalse(syncing().toText().contains(SYNC_ID), "the sync id is a secret of the vault");
     }
 
+    @Test
+    void halfACharacterInANameIsNoText() {
+        assertTrue(WindowsFolder.isText("ü 🔑.hlsync"));
+        assertFalse(WindowsFolder.isText("x\uD83D.hlsync"));
+        assertFalse(WindowsFolder.isText("\uDD11x.hlsync"));
+    }
+
     private static final WaitingMaster WAITING = new WaitingMaster("ab".repeat(16), "01ff", "00".repeat(92));
 
     @Test

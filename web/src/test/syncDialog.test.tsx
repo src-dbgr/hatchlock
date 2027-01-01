@@ -161,6 +161,17 @@ describe("a file with an unknown key", () => {
     expect(mock.callsTo("POST", "/api/sync/ignore").map((c) => JSON.parse(text(c.body)).id)).toEqual([FILES[0]!.id, FILES[1]!.id]);
   });
 
+  it("is shown as well if the pause begins while the dialog is open", async () => {
+    const mock = synced();
+    const { dialog } = await openSync();
+    await within(dialog).findByText("Up to date");
+    mock.server.syncPausing = FILES;
+    mock.server.sync = { ...SYNCED, state: "PAUSED", problem: "OTHER_KEY", complete: null };
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(await within(dialog).findByRole("button", { name: "Ignore the file: 77aa01ab.hlsync" })).toBeTruthy();
+    expect(mock.callsTo("GET", "/api/sync")).toHaveLength(2);
+  });
+
   it("says so if it is another one by now, or takes long", async () => {
     const mock = paused();
     mock.server.ignoreResult = "RUNNING";

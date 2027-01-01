@@ -262,11 +262,16 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
   // count as activity and put the automatic lock off.
   const asked = useRef<{ complete: string | null; problem: string | null; until: number } | null>(null);
   const { state: syncState, complete = null, problem = null } = info.sync ?? {};
+  const lastProblem = useRef(problem);
   useEffect(() => {
+    const pauses = problem === "OTHER_KEY" && lastProblem.current !== problem; // once: now there is something to decide
+    lastProblem.current = problem;
     const before = asked.current;
-    if (before === null || syncState === "SYNCING" || (before.complete === complete && before.problem === problem)) return;
-    asked.current = null;
-    if (Date.now() > before.until) return;
+    if (!pauses) {
+      if (before === null || syncState === "SYNCING" || (before.complete === complete && before.problem === problem)) return;
+      asked.current = null;
+      if (Date.now() > before.until) return;
+    }
     const mine = ++reloads.current; // not ended by the next look at the state, which may come before the answer
     api.syncDetails().then(
       (d) => {

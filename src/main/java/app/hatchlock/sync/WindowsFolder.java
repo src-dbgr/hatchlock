@@ -148,7 +148,7 @@ final class WindowsFolder implements FolderAccess {
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(path)) {
             for (Path entry : entries) {
                 String name = entry.getFileName().toString();
-                if (!goOn.test(isName(name) ? name : null)) {
+                if (!goOn.test(isName(name) && isText(name) ? name : null)) {
                     return;
                 }
             }
@@ -277,6 +277,11 @@ final class WindowsFolder implements FolderAccess {
     private static boolean isName(String name) {
         return !name.isEmpty() && !name.equals(".") && !name.equals("..") && name.indexOf('\\') < 0
                 && name.indexOf('/') < 0 && name.indexOf(':') < 0 && name.indexOf('\0') < 0;
+    }
+
+    /** NTFS takes half a surrogate pair in a name; no text holds one. */
+    static boolean isText(String name) {
+        return name.codePoints().noneMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE);
     }
 
     private static String checked(String name) {

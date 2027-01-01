@@ -289,13 +289,22 @@ class SyncScheduleTest {
             quiet(1);
             assertEquals(SyncIgnored.RUNNING, schedule.ignore("a", Duration.ofMillis(50)));
             until("a cycle with the wish", () -> count() == 2 && ignored.equals(Set.of("a")));
+            SyncCycle.Look before = found;
             cycle = () -> {
                 found = SyncCycle.Look.NOTHING;
+                return report(Problem.NO_FOLDER, false, false);
+            };
+            assertEquals(SyncIgnored.RUNNING, schedule.ignore("a", Duration.ofMillis(300)), "nobody looked");
+            until("the cycle", () -> count() == 3 && "NO_FOLDER".equals(schedule.overview().problem()));
+            assertEquals(SyncIgnored.RUNNING, schedule.ignore("a", Duration.ofMillis(300)), "nor now");
+            until("the next", () -> count() == 4);
+            cycle = () -> {
+                found = new SyncCycle.Look(java.util.Map.of(), false, before.pausing().subList(0, 0));
                 return report(null, false, false);
             };
             assertEquals(SyncIgnored.DONE, schedule.ignore("a", Duration.ofSeconds(10)));
             schedule.syncNow();
-            until("one without", () -> count() == 4 && ignored.isEmpty());
+            until("one without", () -> count() == 6 && ignored.isEmpty());
         }
 
         /** What an earlier cycle found must not decide while the one that the user asked for looks. */

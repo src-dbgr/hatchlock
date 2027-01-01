@@ -1228,7 +1228,7 @@ sync again. Ask first: after a re-key elsewhere, whoever has the former key coul
 → `200 { "result": "DONE" | "GONE" | "RUNNING" }`; then load `GET /api/sync` again.
 - `DONE`: this file does not pause the sync any more; another one may, also one of the same name.
 - `GONE`: the last sync did not find it under this `id`: nothing changed.
-- `RUNNING`: no result within 3 seconds. The next sync that gets to look into the folder does it, unless the vault is locked before.
+- `RUNNING`: no result within 3 seconds. The next sync that gets to look into the folder does it, unless the vault is locked before. Also while the folder cannot be opened.
 
 · `409 SYNC_OFF` · `423`.
 
