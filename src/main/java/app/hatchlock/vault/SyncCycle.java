@@ -321,6 +321,13 @@ final class SyncCycle {
         unread = List.copyOf(found);
     }
 
+    private java.util.function.Predicate<String> changing = name -> false;
+
+    /** Test hook: files that count as being written while they are read. */
+    void changingForTest(java.util.function.Predicate<String> names) {
+        changing = names;
+    }
+
     /** What one run has done so far. */
     private static final class Progress {
         private final List<Refused> refused = new ArrayList<>();
@@ -659,6 +666,12 @@ final class SyncCycle {
             } catch (IOException e) { // too large for the disk, maybe: from now on the others come first
                 name.localErrors++;
                 throw e;
+            }
+            if (changing.test(file.name())) {
+                if (one.payload() != null) {
+                    delete(one.payload());
+                }
+                one = new Pulled(one.name(), ExchangeFolder.Status.CHANGING, null, null, one.size(), one.bytesRead(), null, null, null);
             }
             progress.bytesRead += one.bytesRead();
             othersOpened += canonical.contains(file.name()) ? 0 : 1;

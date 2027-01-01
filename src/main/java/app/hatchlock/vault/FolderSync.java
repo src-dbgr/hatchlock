@@ -79,14 +79,20 @@ public final class FolderSync {
     private final SyncCycle cycle;
     private final InstantSource clock;
     private final Pause pause;
+    /** When the running call stops waiting; null before it began to. */
+    private Instant waitUntil;
 
     public FolderSync(SqliteVault vault) {
         this(vault, InstantSource.system(), Thread::sleep);
     }
 
     FolderSync(SqliteVault vault, InstantSource clock, Pause pause) {
+        this(vault, new SyncCycle(vault, clock).forCommand(), clock, pause);
+    }
+
+    FolderSync(SqliteVault vault, SyncCycle cycle, InstantSource clock, Pause pause) {
         this.vault = vault;
-        this.cycle = new SyncCycle(vault, clock).forCommand();
+        this.cycle = cycle;
         this.clock = clock;
         this.pause = pause;
     }
@@ -149,8 +155,9 @@ public final class FolderSync {
         vault.deleteTemporaryFiles(); // what a sync that was killed left
         List<SyncCycle.Report> reports = new ArrayList<>();
         int cycles = 0;
+        waitUntil = null;
         do {
-            reports.addAll(patiently(cycle::runAsked, waits));
+            reports.addAll(patiently(cycle::runAsked, true, waits));
         } while (reports.getLast().problem() == null && reports.getLast().more() && ++cycles < MAX_CYCLES);
         return outcome(reports);
     }
@@ -209,21 +216,26 @@ public final class FolderSync {
         vault.requireSynced();
         vault.deleteTemporaryFiles();
         long token = vault.syncToken();
-        List<SyncCycle.Report> reports = patiently(() -> cycle.leave(token), waits);
+        waitUntil = null;
+        List<SyncCycle.Report> reports = patiently(() -> cycle.leave(token), false, waits);
         return outcome(reports);
     }
 
     /**
      * Repeats it while this computer's own file cannot be read: only after {@link SyncCycle#OWN_UNREAD} may a cycle publish
-     * over it, and the next command would begin to count anew. And while another one's file is being written.
+     * over it, and the next command would begin to count anew. And, unless it is a leave, while another one's file is being
+     * written. All waiting of one call together ends after that time.
      */
-    private List<SyncCycle.Report> patiently(Supplier<SyncCycle.Report> run, Runnable waits) {
+    private List<SyncCycle.Report> patiently(Supplier<SyncCycle.Report> run, boolean forOthers, Runnable waits) {
         List<SyncCycle.Report> reports = new ArrayList<>(List.of(report(run)));
-        Instant end = clock.instant().plus(SyncCycle.OWN_UNREAD).plus(LOOK_AGAIN);
-        while ((reports.getLast().problem() == SyncCycle.Problem.OWN_FILE_UNREAD
-                || reports.getLast().problem() == null && cycle.isFileChanging()) && clock.instant().isBefore(end)) {
-            if (reports.size() == 1) {
+        while (reports.getLast().problem() == SyncCycle.Problem.OWN_FILE_UNREAD
+                || forOthers && reports.getLast().problem() == null && cycle.isFileChanging()) {
+            if (waitUntil == null) {
+                waitUntil = clock.instant().plus(SyncCycle.OWN_UNREAD).plus(LOOK_AGAIN);
                 waits.run();
+            }
+            if (!clock.instant().isBefore(waitUntil)) {
+                break;
             }
             try {
                 pause.sleep(LOOK_AGAIN);
@@ -288,7 +300,13 @@ public final class FolderSync {
                 merged == null ? 0 : merged.added(), merged == null ? 0 : merged.updated(),
                 merged == null ? 0 : merged.removed(), merged == null ? 0 : merged.copies().size(),
                 merged == null ? List.of() : merged.settings(), published, last.more() || last.tooMany(),
-                List.copyOf(refused), List.copyOf(last.notDownloaded()), ofActiveComputers(cycle.unread()));
+                List.copyOf(refused), withoutOwn(ofActiveComputers(last.notDownloaded()), published), ofActiveComputers(cycle.unread()));
+    }
+
+    /** This computer's file may have been listed as not downloaded right before it was written anew. */
+    private List<String> withoutOwn(List<String> files, boolean published) {
+        String own = vault.ownFile();
+        return published ? files.stream().filter(file -> !file.equals(own)).toList() : files;
     }
 
     /** Without those of computers that were removed, whose files nobody reads. */
