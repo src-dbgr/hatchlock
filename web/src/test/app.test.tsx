@@ -353,6 +353,22 @@ describe("a program that took the app's address", () => {
     expect(document.body.textContent).not.toContain("555");
     expect(mock.callsTo("POST", "/api/lock")).toEqual([]);
   });
+
+  it("is still told when the vault is locked right after it was found out", async () => {
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    await screen.findByText("github.com");
+    mock.proof.answer = squatter;
+    const button = screen.getByRole("button", { name: /^Lock/ });
+    await act(async () => { // nothing is drawn before the end, so the button is still there
+      fireEvent.mouseMove(window); // its ping asks for a proof
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      fireEvent.click(button);
+    });
+    expect(screen.getByText(/Something else now answers at this tab's address/)).toBeTruthy();
+    expect(mock.callsTo("POST", "/api/lock")).toEqual([]);
+  });
 });
 
 describe("a lock the server does not confirm at once", () => {

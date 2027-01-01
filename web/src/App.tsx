@@ -278,7 +278,8 @@ export function App() {
    */
   const lock = useCallback(
     async (reason: "manual" | "idle") => {
-      if (lockingRef.current !== null) return;
+      // a tab that has stopped holds nothing to lock, and goes on saying why it stopped
+      if (lockingRef.current !== null || stoppedRef.current) return;
       const mine = { notice: reason === "idle" ? lockedMessage(infoRef.current?.idleLockSeconds ?? 0) : null };
       lockingRef.current = mine;
       const pending = () => lockingRef.current === mine && !stoppedRef.current;
