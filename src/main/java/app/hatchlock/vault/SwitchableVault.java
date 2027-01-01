@@ -317,6 +317,34 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     }
 
     /**
+     * Removes another computer from the sync for good ({@link SqliteVault#removeDevice}); the next cycle tells the others.
+     *
+     * @param anyway also if changes of that computer may be missing here: else it is refused with {@code NOT_SYNCED}
+     * @throws RefusedException {@link Code#SYNC_DEVICE_REFUSED} with a {@code problem}, {@link Code#SYNC_OFF}; nothing was changed
+     */
+    public synchronized void removeDevice(ReEntry reEntry, String id, boolean anyway)
+            throws WrongMasterException, WrongKeyFileException {
+        current.requireSynced();
+        try {
+            current.requireRemovable(id);
+            if (!anyway && !schedule.hasTakenIn(id)) {
+                throw deviceRefused("NOT_SYNCED", "Changes of this computer may not have been taken in yet", null);
+            }
+            current.removeDevice(reEntry, id);
+        } catch (java.util.NoSuchElementException e) {
+            throw deviceRefused("GONE", e.getMessage(), e);
+        } catch (SlotChangeException e) { // no room to bring the vault up to date first
+            throw deviceRefused(e.problem().name(), e.getMessage(), e);
+        } catch (SyncSetupException e) {
+            throw deviceRefused(e.problem().name(), e.getMessage(), e);
+        }
+    }
+
+    private static RefusedException deviceRefused(String problem, String message, RuntimeException cause) {
+        return new RefusedException(Code.SYNC_DEVICE_REFUSED, message, java.util.Map.of("problem", problem), cause);
+    }
+
+    /**
      * Takes a master passphrase over that another computer set ({@link SqliteVault#takeOverMaster}).
      *
      * @throws RefusedException {@link Code#SLOT_CHANGE_REFUSED}; as for every failure, nothing was taken over

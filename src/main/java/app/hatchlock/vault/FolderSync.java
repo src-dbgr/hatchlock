@@ -14,7 +14,9 @@ import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -248,6 +250,24 @@ public final class FolderSync {
         return reports;
     }
 
+    /** Whether the last {@link #now} found this computer's file and the vault holds what is in it. */
+    public boolean hasTakenIn(String id) {
+        return cycle.takenIn().contains(id);
+    }
+
+    /**
+     * Marks another computer as removed ({@link SqliteVault#removeDevice}); {@link #now} before it takes that computer's last
+     * changes in, and after it tells the others.
+     */
+    public void removeDevice(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
+        vault.requireSynced();
+        try {
+            vault.removeDevice(reEntry, id);
+        } catch (SlotChangeException e) { // no room to bring the vault up to date first
+            throw new IllegalStateException(e.getMessage() + ". Nothing was removed", e);
+        }
+    }
+
     /** An error that no rule foresees becomes a problem, as in {@link SyncSchedule}: what earlier cycles did is told all the same. */
     private static SyncCycle.Report report(Supplier<SyncCycle.Report> run) {
         try {
@@ -273,12 +293,13 @@ public final class FolderSync {
         SnapshotsOutcome merged = null;
         boolean published = false;
         List<Refused> refused = new ArrayList<>();
+        Set<String> removed = filesOfRemoved();
         for (SyncCycle.Report report : reports) {
             if (report.merged() != null) {
                 merged = merged == null ? report.merged() : merged.and(report.merged());
             }
             published |= report.published();
-            report.refused().forEach(file -> refused.add(new Refused(file.name(), file.why().name(),
+            report.refused().stream().filter(file -> !removed.contains(file.name())).forEach(file -> refused.add(new Refused(file.name(), file.why().name(),
                     isHarmless(file))));
         }
         SyncCycle.Report last = reports.getLast();
@@ -300,8 +321,12 @@ public final class FolderSync {
         if (files.isEmpty()) {
             return files;
         }
-        List<String> removed = vault.removedDevices().stream().map(ExchangeFolder::nameOf).toList();
+        Set<String> removed = filesOfRemoved();
         return files.stream().filter(file -> !removed.contains(file)).toList();
+    }
+
+    private Set<String> filesOfRemoved() {
+        return vault.removedDevices().stream().map(ExchangeFolder::nameOf).collect(Collectors.toSet());
     }
 
     private static boolean isHarmless(SyncCycle.Refused file) {

@@ -132,6 +132,12 @@ export const server = {
 
   // ---- errors: folder sync ----
   "server.SYNC_OFF": "This computer does not sync the vault.",
+  "server.SYNC_DEVICE_REFUSED.NOT_SYNCED":
+    "Changes made on that computer may not have arrived here yet. Nothing was removed. Sync and try again, or remove it anyway.",
+  "server.SYNC_DEVICE_REFUSED.GONE": "That computer is not in the sync any more.",
+  "server.SYNC_DEVICE_REFUSED.REMOVED": "This computer was removed from the sync itself. Nothing was changed.",
+  "server.SYNC_DEVICE_REFUSED.REMOVED_FULL": "The vault cannot record any more removed unlock methods. Nothing was removed.",
+  "server.SYNC_DEVICE_REFUSED.LEAVING": "This computer is about to stop syncing. Nothing was changed.",
   "server.SLOT_CHANGE_REFUSED.GONE": "This change is no longer waiting: it was taken over, replaced or withdrawn. Look at the list again.",
   "server.SLOT_CHANGE_REFUSED.NOT_POSSIBLE": "This change cannot be made on this computer.",
   "server.SLOT_CHANGE_REFUSED.REMOVED_FULL":

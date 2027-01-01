@@ -421,6 +421,9 @@ if it has one).
 - **Other computers are announced.** Each computer asks you once about every other one that syncs the vault, until you choose *It is mine*
   there. One of your own is announced again if its vault was restored from a backup, or its sync was set up anew or moved to another folder. If it is **not** yours, stop syncing on all computers, and see
   "Something leaked?" above.
+- **Remove…** beside another computer in the same dialog takes it out of the sync for good, for example when it is sold, broken or lost. Its
+  vault stays on it. Changes made there that have not arrived here yet are only there, and lost if that computer is gone. Whoever has that computer can still try to open the copies on it: if that may be someone else, also see "Something
+  leaked?" above.
 - **Stop syncing here…** in the same dialog ends it on this computer. The vault stays, and the other computers go on.
 - **On the command line:** `hatch sync enable`, `join`, `now`, `status`, `devices`, `conflicts` and `leave` do the same; see
   [the command line](cli.md). There a vault syncs only while such a command runs.

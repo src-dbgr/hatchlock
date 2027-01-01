@@ -135,6 +135,13 @@ export const server: Translation<typeof source> = {
 
   // ---- Fehler: Synchronisation über einen Ordner ----
   "server.SYNC_OFF": "Dieser Computer synchronisiert den Tresor nicht.",
+  "server.SYNC_DEVICE_REFUSED.NOT_SYNCED":
+    "Änderungen von jenem Computer sind vielleicht noch nicht hier angekommen. Es wurde nichts entfernt. Synchronisieren Sie und versuchen Sie es nochmals, oder entfernen Sie ihn trotzdem.",
+  "server.SYNC_DEVICE_REFUSED.GONE": "Jener Computer ist nicht mehr in der Synchronisation.",
+  "server.SYNC_DEVICE_REFUSED.REMOVED": "Dieser Computer wurde selbst aus der Synchronisation entfernt. Es wurde nichts geändert.",
+  "server.SYNC_DEVICE_REFUSED.REMOVED_FULL":
+    "Der Tresor kann keine weiteren entfernten Entsperrmethoden vermerken. Es wurde nichts entfernt.",
+  "server.SYNC_DEVICE_REFUSED.LEAVING": "Dieser Computer beendet die Synchronisation gerade. Es wurde nichts geändert.",
   "server.SLOT_CHANGE_REFUSED.GONE":
     "Diese Änderung wartet nicht mehr: Sie wurde übernommen, ersetzt oder zurückgezogen. Sehen Sie die Liste nochmals an.",
   "server.SLOT_CHANGE_REFUSED.NOT_POSSIBLE": "Diese Änderung ist auf diesem Computer nicht möglich.",

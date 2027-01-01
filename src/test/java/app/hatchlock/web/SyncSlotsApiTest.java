@@ -7,6 +7,7 @@ import app.hatchlock.vault.ReEntry;
 import app.hatchlock.vault.RecoveryCodeOffer;
 import app.hatchlock.vault.SqliteVault;
 import app.hatchlock.vault.SwitchableVault;
+import app.hatchlock.vault.SyncOverview;
 import app.hatchlock.vault.TestVaults;
 import app.hatchlock.vault.VaultDirectory;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -305,6 +306,65 @@ class SyncSlotsApiTest {
 
     private static String text(KeyFile keyFile) {
         return new String(keyFile.encode(), StandardCharsets.US_ASCII);
+    }
+
+    private String pcId() throws Exception {
+        JsonNode devices = json(send("GET", "/api/sync")).get("devices");
+        for (JsonNode device : devices) {
+            if (device.get("label").asText().equals("PC")) {
+                return device.get("id").asText();
+            }
+        }
+        return null;
+    }
+
+    @Test
+    void anotherComputerIsRemovedAndHearsOfIt() throws Exception {
+        done(send("POST", "/api/sync/now"));
+        until("the PC is known", () -> pcId() != null);
+        String id = pcId();
+        until("synced", () -> state().path("sync").path("state").asText().equals("SYNCED"));
+        refused(401, "WRONG_MASTER", null, send("POST", "/api/sync/devices/remove", RE_ENTRY, "", "not this one", id, ""));
+        refused(400, "MALFORMED_REQUEST", null, send("POST", "/api/sync/devices/remove", RE_ENTRY, "", MASTER, "PC", ""));
+        refused(400, "MALFORMED_REQUEST", null, send("POST", "/api/sync/devices/remove", RE_ENTRY, "", MASTER, id, "yes"));
+        refused(409, "SYNC_DEVICE_REFUSED", "GONE", send("POST", "/api/sync/devices/remove", RE_ENTRY, "", MASTER, "00000000", ""));
+        assertEquals(id, pcId());
+        done(send("POST", "/api/sync/devices/remove", RE_ENTRY, "", MASTER, id, ""));
+        assertEquals(null, pcId());
+        done(send("POST", "/api/sync/now"));
+        until("the PC hears of it", () -> {
+            try {
+                TestVaults.syncCycle(pc);
+                return false;
+            } catch (IllegalStateException | AssertionError | app.hatchlock.sync.SyncSetupException e) {
+                return true;
+            }
+        });
+    }
+
+    @Test
+    void aComputerWhoseFileCannotBeTakenInIsRemovedOnlyIfTheUserInsists() throws Exception {
+        done(send("POST", "/api/sync/now"));
+        until("the PC is known", () -> pcId() != null);
+        String id = pcId();
+        Path file = cloud.resolve("family").resolve(id + ".hlsync");
+        byte[] content = Files.readAllBytes(file);
+        content[content.length - 1] ^= 1;
+        TestVaults.syncCycle(pc);
+        Files.write(file, java.util.Arrays.copyOf(content, content.length - 1));
+        done(send("POST", "/api/sync/now"));
+        until("refused", () -> {
+            HttpResponse<String> answer = send("POST", "/api/sync/devices/remove", RE_ENTRY, "", MASTER, id, "");
+            return answer.statusCode() == 409 && answer.body().contains("NOT_SYNCED") && app.syncOverview().state()
+                    == SyncOverview.State.SYNCED;
+        });
+        assertEquals(id, pcId());
+        done(send("POST", "/api/lock"));
+        assertEquals(2, unlock(MASTER).statusCode() / 100);
+        until("synced again", () -> state().path("sync").path("state").asText().equals("SYNCED"));
+        refused(409, "SYNC_DEVICE_REFUSED", "NOT_SYNCED", send("POST", "/api/sync/devices/remove", RE_ENTRY, "", MASTER, id, ""));
+        done(send("POST", "/api/sync/devices/remove", RE_ENTRY, "", MASTER, id, "anyway"));
+        assertEquals(null, pcId());
     }
 
     @Test

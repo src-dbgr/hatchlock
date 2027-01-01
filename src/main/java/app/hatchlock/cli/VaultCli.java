@@ -2410,8 +2410,15 @@ public final class VaultCli {
         if (!(vault instanceof app.hatchlock.vault.SqliteVault file)) {
             throw new IllegalStateException("This vault cannot be synced");
         }
+        app.hatchlock.vault.FolderSync folder = new app.hatchlock.vault.FolderSync(file);
+        if (SyncCli.removes(args)) {
+            try (Secret master = unlockWithMaster("Master passphrase:");
+                 KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
+                return sync.run(args, folder, new app.hatchlock.vault.ReEntry.Master(master, keyFile), List::of);
+            }
+        }
         unlock();
-        return sync.run(args, new app.hatchlock.vault.FolderSync(file),
+        return sync.run(args, folder, null,
                 () -> vault.entries().stream().map(entry -> vault.details(entry.id())).toList());
     }
 

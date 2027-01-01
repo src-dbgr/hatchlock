@@ -8,6 +8,7 @@ import app.hatchlock.vault.FolderSync;
 import app.hatchlock.vault.HeapCheck;
 import app.hatchlock.vault.JoinChoiceException;
 import app.hatchlock.vault.KeyFileRequiredException;
+import app.hatchlock.vault.ReEntry;
 import app.hatchlock.vault.SwitchableVault;
 import app.hatchlock.vault.SyncDetails;
 import app.hatchlock.vault.VaultDirectory;
@@ -36,7 +37,7 @@ import java.util.Set;
 public final class SyncCli {
 
     static final String USAGE = "Usage: hatch sync [status] | now | enable <folder> [<name>] [--label <computer>]"
-            + " | join <folder> [--label <computer>] [--file <file>] | leave [--at-once] | devices | conflicts";
+            + " | join <folder> [--label <computer>] [--file <file>] | leave [--at-once] | devices [remove <computer>] | conflicts";
     /** What writes the vault or the sync folder; the others only read the vault. */
     private static final Set<String> WRITING = Set.of("now", "enable", "leave");
     private static final Set<String> READING = Set.of("", "status", "devices", "conflicts");
@@ -95,7 +96,12 @@ public final class SyncCli {
 
     /** Whether the subcommand writes the vault. */
     static boolean writes(Arguments args) {
-        return WRITING.contains(action(args));
+        return WRITING.contains(action(args)) || removes(args);
+    }
+
+    /** {@code devices remove <computer>}, which also asks for the master passphrase itself. */
+    static boolean removes(Arguments args) {
+        return action(args).equals("devices") && args.positional().size() > 1;
     }
 
     private static String action(Arguments args) {
@@ -107,12 +113,13 @@ public final class SyncCli {
         String action = action(args);
         int words = args.positional().size();
         boolean right = action.equals("enable") ? words == 2 || words == 3
+                : removes(args) ? words == 3 && args.positional().get(1).equals("remove")
                 : (WRITING.contains(action) || READING.contains(action)) && words <= 1;
         if (!right) {
             return USAGE;
         }
-        String foreign = args.value("--file").isPresent() ? "--file" : args.flag("--at-once") && !action.equals("leave") ? "--at-once"
-                : args.flag("--yes") && !Set.of("leave", "enable").contains(action) ? "--yes"
+        String foreign = args.value("--file").isPresent() ? "--file" : args.flag("--at-once") && !action.equals("leave") && !removes(args) ? "--at-once"
+                : args.flag("--yes") && !Set.of("leave", "enable").contains(action) && !removes(args) ? "--yes"
                 : args.value("--label").isPresent() && !action.equals("enable") ? "--label" : null;
         return foreign == null ? null : foreign + " does not apply to hatch sync " + action + ".\n" + USAGE;
     }
@@ -132,10 +139,12 @@ public final class SyncCli {
     /**
      * Runs the subcommand on the open vault.
      *
+     * @param reEntry the master passphrase as it was typed for this command; only for {@link #removes}, else null
      * @param entries the entries of the vault, for the conflicts
      * @return the exit code
      */
-    int run(Arguments args, FolderSync sync, java.util.function.Supplier<List<EntryDetails>> entries) {
+    int run(Arguments args, FolderSync sync, ReEntry reEntry, java.util.function.Supplier<List<EntryDetails>> entries)
+            throws WrongMasterException, WrongKeyFileException {
         try {
             if ("TAKEN_OVER".equals(sync.masterAtUnlock())) {
                 terminal.info("The new master passphrase from the other computer now applies here too.");
@@ -145,7 +154,7 @@ public final class SyncCli {
             }
             return switch (action(args)) {
                 case "", "status" -> status(sync);
-                case "devices" -> devices(sync);
+                case "devices" -> removes(args) ? remove(args, sync, reEntry) : devices(sync);
                 case "conflicts" -> conflicts(entries.get());
                 case "now" -> now(sync);
                 case "enable" -> enable(args, sync);
@@ -421,6 +430,68 @@ public final class SyncCli {
         }
         terminal.info("This computer no longer syncs the vault.");
         return VaultCli.OK;
+    }
+
+    /**
+     * Removes another computer from the sync for good (concept folder-sync 7.4). What it put into the folder by now is taken
+     * in first; if that fails, only {@code --at-once} goes on.
+     */
+    private int remove(Arguments args, FolderSync sync, ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        String ended = sync.standing().problem();
+        if (ended != null) {
+            throw new IllegalStateException(problem(ended, null));
+        }
+        int code = now(sync); // also tells which computers there are
+        if (sync.standing().problem() != null) {
+            return code; // this computer learned right now that it was removed itself, and said so
+        }
+        SyncDetails.Device device = find(sync, args.positional().get(2));
+        String shown = name(device.label()) + " (" + device.id() + ")";
+        if (!sync.hasTakenIn(device.id()) && !args.flag("--at-once")) {
+            terminal.error("Nothing was removed, since the file of that computer is not in the folder or could not be taken in: its last"
+                    + " changes may be missing here. To remove it all the same: hatch"
+                    + " sync devices remove " + device.id() + " --at-once" + hint.option());
+            return VaultCli.FAILED;
+        }
+        terminal.warning("The computer " + shown + " then stops syncing, for good under this id. Its vault stays on it, and changes"
+                + " made there that are not in the folder yet are only there: if it is gone, they are lost.");
+        if (!sync.hasTakenIn(device.id())) {
+            terminal.warning("Its file in the folder is missing, or could not be taken in: what it holds is then ignored by all your"
+                    + " computers, and missing on them.");
+        }
+        terminal.warning("It can still open every copy of the vault that it has. Could someone else use it? Then also remove its"
+                + " Touch ID or Face ID (hatch slots" + hint.option() + ") and re-key the vault: stop syncing on all computers, then hatch rekey" + hint.option() + ".");
+        if (!args.flag("--yes") && !terminal.readLine("Remove " + shown + " from the sync? [y/N]:").equalsIgnoreCase("y")) {
+            terminal.info("Nothing changed.");
+            return VaultCli.OK;
+        }
+        sync.removeDevice(reEntry, device.id());
+        terminal.info("Removed " + shown + " from the sync. Telling the others:");
+        code = now(sync);
+        if (code != VaultCli.OK) {
+            terminal.warning("It is removed here; the others learn it with the next complete sync.");
+        }
+        return code;
+    }
+
+    /** By its id, or by its name if only one other computer has it. */
+    private SyncDetails.Device find(FolderSync sync, String wanted) {
+        SyncDetails details = sync.details();
+        if (details.folder() == null) {
+            throw new IllegalStateException("This computer does not sync the vault.");
+        }
+        List<SyncDetails.Device> others = details.devices().stream().filter(device -> !device.self()).toList();
+        List<SyncDetails.Device> found = others.stream().filter(device -> device.id().equals(wanted)).toList();
+        if (found.isEmpty()) { // an id comes first: a computer may call itself by the id of another one
+            found = others.stream().filter(device -> wanted.equals(device.label())).toList();
+        }
+        if (found.size() != 1) {
+            throw new IllegalArgumentException((found.isEmpty() ? "No other computer that syncs this vault is called "
+                    : "Several computers are called ") + Printable.of(wanted) + ". Use the 8 digits that hatch sync devices"
+                    + hint.option() + " shows. To stop on this computer: hatch sync leave"
+                    + hint.option() + ".");
+        }
+        return found.getFirst();
     }
 
     // ---- join

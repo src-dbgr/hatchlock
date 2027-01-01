@@ -395,6 +395,12 @@ public final class LocalMerge {
         return next;
     }
 
+    /** The state record with another device of the registry marked as removed. A mark is shorter than what it replaces. */
+    public static Obj removed(Obj state, String device, String now) {
+        requireValid(state);
+        return isRemoved(state, device) ? state : withDevice(state, device, removedAt(now));
+    }
+
     private static Obj removedAt(String now) {
         return Json.object("removed", new JsonValue.Str(now));
     }

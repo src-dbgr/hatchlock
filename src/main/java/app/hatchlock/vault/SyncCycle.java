@@ -262,6 +262,7 @@ final class SyncCycle {
 
     /** What the last run did not read of the other devices' files and did not report, since the next cycle will look again. */
     private List<String> unread = List.of();
+    private Set<String> takenIn = Set.of();
     private boolean forCommand;
     private boolean wasPublished;
     private boolean fileChanging;
@@ -286,6 +287,30 @@ final class SyncCycle {
     /** Whether one of them is a file that is being written, so that looking again soon helps. */
     synchronized boolean isFileChanging() {
         return fileChanging;
+    }
+
+    /**
+     * The other devices whose file in the folder is the latest that the vault merged of them, as the last run found it; empty if
+     * that did not get so far. A device whose file is absent, unread, refused or an older one is not among them: changes of it may be missing here.
+     */
+    synchronized Set<String> takenIn() {
+        return takenIn;
+    }
+
+    private void findTakenIn(SyncView view, ExchangeFolder.Scan scan) {
+        Set<String> found = new HashSet<>();
+        for (String id : view.devices()) {
+            Name name = names.get(ExchangeFolder.nameOf(id));
+            if (!id.equals(view.device()) && name != null && name.settled != null && name.settled.device().equals(id)
+                    && !isBehind(name.settled) && scan.files().contains(name.file) && name.file.name().equals(ExchangeFolder.nameOf(id))) {
+                switch (verdicts.get(name.settled)) {
+                    case MERGED, KNOWN -> found.add(id);
+                    case null, default -> {
+                    }
+                }
+            }
+        }
+        takenIn = Set.copyOf(found);
     }
 
     private void findUnread(ExchangeFolder.Scan scan) {
@@ -343,6 +368,7 @@ final class SyncCycle {
     synchronized Report run() {
         Instant now = clock.instant();
         Progress progress = new Progress();
+        takenIn = Set.of();
         if (cycles.waits(now)) {
             return progress.report(lastProblem, lastDetail);
         }
@@ -823,6 +849,7 @@ final class SyncCycle {
 
     private Report publish(ExchangeFolder folder, SyncView view, Progress progress, boolean mayPublish, Instant now)
             throws Stop {
+        findTakenIn(view, progress.scan);
         if (forCommand) {
             findUnread(progress.scan);
         }

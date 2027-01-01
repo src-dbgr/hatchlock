@@ -92,11 +92,19 @@ export interface StateInfo {
 }
 
 /** GET /api/sync: how this computer syncs the open vault; `folder` is null if it does not. */
+/** A computer that syncs the vault; the label comes from it. */
+export interface SyncDevice {
+  id: string;
+  label: string | null;
+  added: string;
+  self: boolean;
+}
+
 export interface SyncDetails {
   folder: string | null;
   exchange: string | null;
   label: string | null;
-  devices: { id: string; label: string | null; added: string; self: boolean }[];
+  devices: SyncDevice[];
   /** The vault file itself seems to be copied to other computers: a reason to warn. */
   vaultCopiedBy: string | null;
 }

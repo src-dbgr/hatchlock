@@ -23,6 +23,7 @@ import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -75,6 +76,7 @@ class SyncScheduleTest {
         private volatile boolean unpublished;
         private volatile Supplier<Report> leave = () -> report(null, true, false);
         private volatile int leaves;
+        private volatile Set<String> takenIn = Set.of();
         private volatile long token = 1;
         private volatile long leftToken;
         private volatile long forgotten;
@@ -107,6 +109,11 @@ class SyncScheduleTest {
                 @Override
                 public boolean unpublished() {
                     return unpublished;
+                }
+
+                @Override
+                public Set<String> takenIn() {
+                    return takenIn;
                 }
 
                 @Override
@@ -241,6 +248,32 @@ class SyncScheduleTest {
             schedule.unlocked();
             until("the answer", () -> asked == 1 && schedule.overview() == null);
             return schedule.overview();
+        }
+
+        /** What an earlier cycle found must not decide while the one that the user asked for looks. */
+        @Test
+        void whatWasTakenInIsOpenUntilTheCycleTheUserAskedForHasEnded() throws Exception {
+            takenIn = Set.of("aaaaaaaa");
+            started();
+            assertTrue(schedule.hasTakenIn("aaaaaaaa"));
+            assertFalse(schedule.hasTakenIn("bbbbbbbb"));
+            CountDownLatch slow = new CountDownLatch(1);
+            cycle = () -> {
+                hold(slow);
+                return report(null, false, false);
+            };
+            synchronized (schedule) { // its thread waits
+                assertTrue(schedule.syncNow());
+                assertFalse(schedule.hasTakenIn("aaaaaaaa"), "queued");
+            }
+            until("it runs", () -> count() == 2);
+            assertFalse(schedule.hasTakenIn("aaaaaaaa"), "running");
+            takenIn = Set.of("bbbbbbbb");
+            slow.countDown();
+            until("its answer", () -> schedule.hasTakenIn("bbbbbbbb"));
+            assertFalse(schedule.hasTakenIn("aaaaaaaa"));
+            schedule.locked();
+            assertFalse(schedule.hasTakenIn("bbbbbbbb"));
         }
 
         /** It may have looked at the folder before the user's change arrived there. */

@@ -120,6 +120,9 @@ export class MockServer {
   syncFolder: { folder: string; exchange: string; label: string } | null = null;
   /** The vault that a join makes. */
   joinName = "";
+  /** The other computers that sync the vault. `syncIncomplete`: removing one needs "anyway". */
+  syncDevices = [{ id: "77aa01ab", label: "iMac", added: "2026-12-02T09:00:00Z" }];
+  syncIncomplete = false;
   leaveResult: "LEFT" | "FAILED" | "RUNNING" = "LEFT";
   vaultCopiedBy: string | null = null;
   /** The unlock methods of other computers that wait (GET /api/sync/slots); `master`: what opens a new master slot. */
@@ -230,7 +233,7 @@ export class MockServer {
         folder: at?.folder ?? null, exchange: at?.exchange ?? null, label: at?.label ?? null,
         devices: at === null ? [] : [
           { id: "3f9c01ab", label: at.label, added: "2026-12-01T09:00:00Z", self: true },
-          { id: "77aa01ab", label: "iMac", added: "2026-12-02T09:00:00Z", self: false },
+          ...this.syncDevices.map((d) => ({ ...d, self: false })),
         ],
         vaultCopiedBy: this.vaultCopiedBy,
       });
@@ -260,6 +263,20 @@ export class MockServer {
     if (route === "POST /api/sync/new-devices/seen") {
       const { ids } = parseJson(body) as { ids: string[] };
       this.newDevices = this.newDevices.filter((d) => !ids.includes(d.id));
+      this.slotNews++;
+      return empty();
+    }
+    if (route === "POST /api/sync/devices/remove") {
+      const fields = frameFields(body, RE_ENTRY_FIELDS + 2);
+      const reEntry = readReEntry(fields, 0);
+      const id = ascii(fields[RE_ENTRY_FIELDS]!);
+      const refuse = (problem: string) => new HttpError(409, "The computer was not removed", "SYNC_DEVICE_REFUSED", { problem });
+      if (this.syncIncomplete && ascii(fields[RE_ENTRY_FIELDS + 1]!) !== "anyway") throw refuse("NOT_SYNCED");
+      if (!this.syncDevices.some((d) => d.id === id)) throw refuse("GONE");
+      await this.delay(1000);
+      vault.verifyReEntry(reEntry.keyFile, reEntry.master);
+      this.syncDevices = this.syncDevices.filter((d) => d.id !== id);
+      this.newDevices = this.newDevices.filter((d) => d.id !== id);
       this.slotNews++;
       return empty();
     }
@@ -1023,6 +1040,7 @@ const OCTET_ROUTES = new Set([
   "POST /api/entries/login",
   "POST /api/rotation/forget",
   "POST /api/slots/remove",
+  "POST /api/sync/devices/remove",
   "POST /api/sync/slots/master",
   "POST /api/sync/slots/confirm",
   "POST /api/sync/slots/keep",

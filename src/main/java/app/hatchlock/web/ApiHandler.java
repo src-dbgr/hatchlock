@@ -1164,6 +1164,7 @@ final class ApiHandler implements HttpHandler {
                 vaults.seenDevices(ids);
                 Http.sendNoContent(exchange);
             }
+            case "POST /api/sync/devices/remove" -> removeDevice(exchange);
             case "POST /api/sync/slots/master" -> takeOverMaster(exchange);
             case "POST /api/sync/slots/confirm" -> decideSlotChange(exchange, SwitchableVault::confirmSlotChange);
             case "POST /api/sync/slots/keep" -> decideSlotChange(exchange, SwitchableVault::keepOwnSlot);
@@ -1677,6 +1678,23 @@ final class ApiHandler implements HttpHandler {
         Http.sendNoContent(exchange);
     }
 
+    /** POST /api/sync/devices/remove. Frame: a re-entry (three fields), (4) the id of the computer, (5) empty or "anyway". */
+    private void removeDevice(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
+        requireVaults();
+        requireUnlocked();
+        try (SecretFrame frame = readFrame(exchange, ReEntryFields.MASTER_FIELDS + 2)) {
+            String id = new String(frame.field(ReEntryFields.MASTER_FIELDS), java.nio.charset.StandardCharsets.US_ASCII);
+            String anyway = new String(frame.field(ReEntryFields.MASTER_FIELDS + 1), java.nio.charset.StandardCharsets.US_ASCII);
+            if (!DEVICE_ID.matcher(id).matches() || !anyway.isEmpty() && !anyway.equals("anyway")) {
+                throw new InvalidInputException(Code.MALFORMED_REQUEST, "Malformed request");
+            }
+            try (ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile)) {
+                vaults.removeDevice(reEntry.reEntry(), id, !anyway.isEmpty());
+            }
+        }
+        Http.sendNoContent(exchange);
+    }
+
     /** The hash that names a change: 64 lower-case hex digits. */
     private static String changeToken(SecretFrame frame, int index) {
         String token = new String(frame.field(index), java.nio.charset.StandardCharsets.US_ASCII);
@@ -1844,6 +1862,7 @@ final class ApiHandler implements HttpHandler {
     }
 
     private static final Pattern CHANGE_TOKEN = Pattern.compile("[0-9a-f]{64}");
+    private static final Pattern DEVICE_ID = Pattern.compile("[0-9a-f]{8}");
 
     /** A slot id in a request: 32 hex digits. */
     private static final Pattern SLOT_ID = Pattern.compile("[0-9a-fA-F]{32}");
