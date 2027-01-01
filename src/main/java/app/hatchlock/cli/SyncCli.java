@@ -61,6 +61,11 @@ public final class SyncCli {
             Map.entry("REGISTRY", "The vault has no room for another computer, or its sync settings are damaged."),
             Map.entry("TOO_LARGE", "The vault is too large to sync. Remove large attachments."),
             Map.entry("CANNOT_PUBLISH", "Hatchlock cannot write into the sync folder. Check its free space and your permissions."),
+            Map.entry("OTHER_KEY", "A file in the sync folder is made with a key that this vault does not know, as after a re-key on"
+                    + " another computer. The changes of the other computers are not taken in; those of this one still go into the folder."
+                    + " If you re-keyed the vault there, those changes do not reach it: stop syncing here, add the synced vault anew"
+                    + " and keep this one until you have carried its changes over by hand. If nobody did, have the file ignored in the app"
+                    + " (Sync)."),
             Map.entry("LOCAL_FILES", "Hatchlock cannot read or write its own files on this computer. Check the free space and"
                     + " your permissions."),
             Map.entry("READ_ONLY", "The vault is read-only here, so nothing is synced."));

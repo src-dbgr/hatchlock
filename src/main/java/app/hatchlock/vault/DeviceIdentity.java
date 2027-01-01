@@ -311,6 +311,24 @@ final class DeviceIdentity {
     }
 
     /**
+     * Keeps what the user or the folder says of files with an unknown epoch.
+     *
+     * @throws VaultStorageException if it cannot be written; then nothing has changed
+     */
+    void keep(java.util.function.UnaryOperator<LocalRecord> change) {
+        LocalRecord next = change.apply(record);
+        if (next.equals(record)) {
+            return;
+        }
+        try {
+            writeConfig(next);
+        } catch (IOException | SecurityException | java.io.UncheckedIOException e) {
+            throw new VaultStorageException("Cannot write " + config + ": " + e.getMessage(), e);
+        }
+        record = next;
+    }
+
+    /**
      * Keeps which snapshots of other devices were merged last, for the user. If it cannot be written, nothing has changed.
      * Never before a commit has been remembered.
      */

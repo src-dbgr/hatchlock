@@ -173,6 +173,29 @@ class SyncApiTest {
     }
 
     @Test
+    void aFileWithAnUnknownKeyPausesUntilTheUserIgnoresIt() throws Exception {
+        refused(409, "SYNC_OFF", null, null, send("POST", "/api/sync/ignore", Map.of("id", "x")));
+        assertEquals(204, setUp(cloud, "family", "Mac").statusCode());
+        until("synced", s -> s.path("state").asText().equals("SYNCED"));
+        assertEquals(0, json(send("GET", "/api/sync", null)).get("pausing").size());
+        Path own;
+        try (java.util.stream.Stream<Path> files = Files.list(cloud.resolve("family"))) {
+            own = files.filter(f -> f.toString().endsWith(".hlsync")).findFirst().orElseThrow();
+        }
+        Files.write(own.resolveSibling("other.hlsync"), TestVaults.unknown(Files.readAllBytes(own), 1, 0));
+        assertEquals(204, send("POST", "/api/sync/now", null).statusCode());
+        until("paused", s -> s.path("problem").asText().equals("OTHER_KEY"));
+        JsonNode one = json(send("GET", "/api/sync", null)).get("pausing").get(0);
+        assertEquals("other.hlsync", one.get("file").asText());
+        assertTrue(one.get("device").isNull());
+        assertEquals(400, send("POST", "/api/sync/ignore", Map.of()).statusCode());
+        assertEquals("GONE", json(send("POST", "/api/sync/ignore", Map.of("id", "0".repeat(32)))).get("result").asText());
+        assertEquals("DONE", json(send("POST", "/api/sync/ignore", Map.of("id", one.get("id").asText()))).get("result").asText());
+        until("synced again", s -> s.path("state").asText().equals("SYNCED"));
+        assertEquals(0, json(send("GET", "/api/sync", null)).get("pausing").size());
+    }
+
+    @Test
     void aFolderThatIsGoneIsLeftWithoutTelling() throws Exception {
         assertEquals(204, setUp(cloud.toString(), "family", "Mac").statusCode());
         until("synced", s -> s.path("state").asText().equals("SYNCED"));

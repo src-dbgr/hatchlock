@@ -694,6 +694,10 @@ export const api = {
     await request("POST", "/api/sync/now");
   },
 
+  /** Lets the sync go on without a file that pauses it, as long as its content stays the same. */
+  ignoreSyncFile: async (id: string): Promise<"DONE" | "GONE" | "RUNNING"> =>
+    (await json<{ result: "DONE" | "GONE" | "RUNNING" }>(await request("POST", "/api/sync/ignore", { kind: "json", value: { id } }))).result,
+
   /** Stops the sync on this computer; false: at once, without bringing the last changes to the others. */
   leaveSync: async (tellOthers: boolean): Promise<"LEFT" | "FAILED" | "RUNNING"> =>
     (await json<{ result: "LEFT" | "FAILED" | "RUNNING" }>(await request("POST", "/api/sync/leave", { kind: "json", value: { tellOthers } }))).result,

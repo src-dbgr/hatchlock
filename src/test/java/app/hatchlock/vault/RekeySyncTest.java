@@ -107,7 +107,7 @@ class RekeySyncTest extends HeldSlots {
         assertTrue(run(mac).published());
         assertEquals(2, mac.liveStateForTest().sequence());
         // the other one cannot read it, and keeps what it has
-        run(pc);
+        assertEquals(SyncCycle.Problem.OTHER_KEY, new SyncCycle(pc, InstantSource.system()).run().problem());
         assertEquals("[by someone with the former key]", notes(pc, "a.example"));
     }
 
@@ -252,5 +252,43 @@ class RekeySyncTest extends HeldSlots {
         assertEquals(List.of(former, epoch(mac)), LocalMerge.epochs(mac.stateForTest().json()));
         mac.setUpSync(Files.createDirectories(dir.resolve("another cloud")), "family", "mac");
         assertTrue(run(mac).published());
+    }
+
+    /** The re-key lands while a cycle runs: what that one made is of the former epoch, and the next one publishes anew. */
+    @Test
+    void aReKeyDuringACycleIsTakenUpByTheNext() throws Exception {
+        for (int moment = 0; moment < 3; moment++) {
+            String current = moment == 0 ? MASTER : RekeyTest.NEW + moment;
+            String next = RekeyTest.NEW + (moment + 1);
+            boolean[] done = {false};
+            Runnable rekey = () -> {
+                if (!done[0]) {
+                    done[0] = true;
+                    try {
+                        mac.allowRekeyWhileSyncingForTest();
+                        RekeyTest.rekey(mac, current, next, null, null, false);
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            };
+            SyncCycle cycle = new SyncCycle(mac, InstantSource.system());
+            switch (moment) {
+                case 0 -> cycle.beforeMergeForTest(files -> rekey.run());
+                case 1 -> cycle.beforePublishForTest(rekey);
+                default -> cycle.afterPublishForTest(rekey);
+            }
+            edit(pc, "a.example", "by pc " + moment);
+            devices.publish(pc);
+            edit(mac, "a.example", "by mac " + moment);
+            Report first = cycle.run();
+            assertTrue(done[0], "moment " + moment);
+            assertTrue(first.more() || first.published(), "moment " + moment + ": " + first);
+            cycle.run();
+            assertFalse(mac.syncView().unpublished());
+            assertEquals(epoch(mac), devices.pull(mac, ExchangeFolder.nameOf(device(mac))).header().epochHex());
+            assertEquals("[by mac " + moment + "]", notes(mac, "a.example"));
+            assertFalse(cycle.run().published());
+        }
     }
 }

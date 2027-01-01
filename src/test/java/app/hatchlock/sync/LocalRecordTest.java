@@ -77,7 +77,8 @@ class LocalRecordTest {
             LocalRecord record = syncing();
             FolderSetup setup = record.folder();
             LocalRecord moved = new LocalRecord(record.counters(), new FolderSetup(setup.vault(), folder, setup.exchange(), setup.label(),
-                    setup.epoch(), setup.publishes(), List.of(PEER, NEW), setup.waiting(), List.of("0000beef"), new java.util.TreeMap<>(java.util.Map.of(PEER, HEARD))));
+                    setup.epoch(), setup.publishes(), List.of(PEER, NEW), setup.waiting(), List.of("0000beef"), new java.util.TreeMap<>(java.util.Map.of(PEER, HEARD)),
+                    List.of("ab".repeat(32)), List.of(new Stranger("x \u2028\".hlsync", "ab".repeat(8), PEER, 3, "cd".repeat(32)))));
             LocalRecord read = LocalRecord.parse(moved.toText());
             assertEquals(moved.folder(), read.folder());
             assertEquals(moved.toText(), read.toText());

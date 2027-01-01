@@ -567,7 +567,8 @@ The state after a re-key: `epoch.chain` with the new epoch appended (the oldest 
 16), `epoch.since` and `rotation.since` the re-key's time (`rotation.entries` `[]`), `removedSlots` empty,
 `slots` the new slot ids, every `lww.<key>.n` 0, `pub = {"dev": this device, "epoch": the new epoch,
 "seq": 0, "seen": {}}`; `forgot` `null` unless it is before the re-key's time (a later one would end
-the new rotation list by 9.4). A former re-key that the chain lacks is recorded first (13.2). Never refused for
+the new rotation list by 9.4). A former re-key that the chain lacks is recorded
+first (13.2, without 9.3 and 9.4). Never refused for
 `removedSlots` (FS 5.8 step 7).
 
 ### 13.2 Materialisation of a re-key
