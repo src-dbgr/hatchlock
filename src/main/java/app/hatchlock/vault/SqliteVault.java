@@ -5352,15 +5352,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @throws SyncSetupException               if this computer itself was removed, or is leaving
      */
     synchronized void removeDevice(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
-        requireUnlocked();
-        requireWritable();
+        requireRemovable(id);
         FolderSetup setup = requireSyncing();
-        requireNotRemoved(setup);
-        // an id that this computer used before is marked by registerDevice, once its snapshot was merged
-        if (id.equals(deviceId) || setup.retire().contains(id)
-                || LocalMerge.activeDevices(state.json()).stream().noneMatch(d -> d.id().equals(id))) {
-            throw new java.util.NoSuchElementException("No other computer that syncs this vault has the id " + id);
-        }
         verifyReEntryOnly(reEntry);
         bringUpToDate();
         Change change = new Change();
@@ -5373,6 +5366,19 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             seenDevices(seen); // whoever removes it knows it
         } catch (VaultStorageException e) {
             // then it is announced as removed
+        }
+    }
+
+    /** Refuses {@link #removeDevice} for every reason but the re-entry. */
+    synchronized void requireRemovable(String id) {
+        requireUnlocked();
+        requireWritable();
+        FolderSetup setup = requireSyncing();
+        requireNotRemoved(setup);
+        // an id that this computer used before is marked by registerDevice, once its snapshot was merged
+        if (id.equals(deviceId) || setup.retire().contains(id)
+                || LocalMerge.activeDevices(state.json()).stream().noneMatch(d -> d.id().equals(id))) {
+            throw new java.util.NoSuchElementException("No other computer that syncs this vault has the id " + id);
         }
     }
 

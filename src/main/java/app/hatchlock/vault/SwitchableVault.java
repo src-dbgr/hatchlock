@@ -325,10 +325,11 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     public synchronized void removeDevice(ReEntry reEntry, String id, boolean anyway)
             throws WrongMasterException, WrongKeyFileException {
         current.requireSynced();
-        if (!anyway && !schedule.hasTakenIn(id)) {
-            throw deviceRefused("NOT_SYNCED", "Changes of this computer may not have been taken in yet", null);
-        }
         try {
+            current.requireRemovable(id);
+            if (!anyway && !schedule.hasTakenIn(id)) {
+                throw deviceRefused("NOT_SYNCED", "Changes of this computer may not have been taken in yet", null);
+            }
             current.removeDevice(reEntry, id);
         } catch (java.util.NoSuchElementException e) {
             throw deviceRefused("GONE", e.getMessage(), e);
