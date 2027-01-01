@@ -563,6 +563,101 @@ describe("a second start while a request is under way", () => {
   }, RETRY_DELAY_MS + 8000);
 });
 
+/** A request of this session stays without an answer; then a second start hands over a new token. */
+async function secondStart(mock: ReturnType<typeof installMock>, method: string, path: string, ask: () => unknown) {
+  let answer: (response: Response) => void = () => undefined;
+  let fail: (reason: unknown) => void = () => undefined;
+  let held = false;
+  mock.overrides.push((m, url) => {
+    if (held || m !== method || url !== path) return null;
+    held = true;
+    return new Promise((resolve, reject) => {
+      answer = resolve;
+      fail = reject;
+    });
+  });
+  await ask();
+  await waitFor(() => expect(held).toBe(true));
+  const states = mock.callsTo("GET", "/api/state").length;
+  (mock.server as { token: string }).token = "second-token";
+  window.location.hash = "#token=second-token";
+  await waitFor(() => expect(mock.callsTo("GET", "/api/state").length).toBeGreaterThan(states));
+  await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 50))));
+  const late = async (send: () => void) => {
+    await act(async () => {
+      send();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  };
+  return {
+    answers: (response: Response) => late(() => answer(response)),
+    fails: () => late(() => fail(new TypeError("Failed to fetch"))),
+  };
+}
+
+const answer = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+describe("an answer to a request of an earlier session", () => {
+  const focus = () => act(() => void window.dispatchEvent(new Event("focus")));
+
+  it.each([
+    ["that the vault is locked", 423, { error: "Locked", state: "LOCKED" }],
+    ["that the token is wrong", 403, { error: "Forbidden" }],
+    ["that the app shuts down", 503, { error: "Shutting down" }],
+  ])("%s changes nothing", async (_, status, body) => {
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    await startedUp(mock);
+    const late = await secondStart(mock, "GET", "/api/state", focus);
+    await late.answers(answer(status, body));
+    expect(screen.getByRole("heading", { name: /Passwords/ })).toBeTruthy();
+  });
+
+  it("does not bring back the state of then", async () => {
+    const mock = installMock({ initial: "locked" }); // the app that was started again is locked
+    const then = { ...mock.server.dir.info(), sync: null, state: "UNLOCKED" };
+    const late = await secondStart(mock, "GET", "/api/state", renderApp);
+    await screen.findByLabelText("Master passphrase");
+    await late.answers(answer(200, { ...then, vault: { ...then.vault, name: "another" } }));
+    expect(screen.getByLabelText("Master passphrase")).toBeTruthy();
+    expect(document.title).not.toContain("another");
+    expect(screen.queryByText(/inactive for/)).toBeNull(); // the vault screen was there, until its first request failed
+    expect(mock.callsTo("GET", "/api/entries")).toHaveLength(0);
+  });
+
+  it("does not say that the app was closed", async () => {
+    for (const lost of [false, true]) {
+      const mock = installMock({ initial: "locked" });
+      const user = userEvent.setup();
+      const app = renderApp();
+      await screen.findByRole("heading", { name: /Unlock/ });
+      const late = await secondStart(mock, "POST", "/api/quit", async () => {
+        await user.click(screen.getByRole("button", { name: /Quit the app/ }));
+        await user.click(within(await screen.findByRole("dialog", { name: "Quit the app?" })).getByRole("button", { name: "Quit" }));
+      });
+      if (lost) await late.fails();
+      else await late.answers(new Response(null, { status: 204 }));
+      expect(screen.queryByText("The app has been closed")).toBeNull();
+      expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("second-token");
+      app.unmount();
+    }
+  });
+
+  it("does not count as the lock of this one, which is asked for again", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    const late = await secondStart(mock, "POST", "/api/lock", () => user.click(screen.getByRole("button", { name: /^Lock/ })));
+    await late.answers(new Response(null, { status: 204 })); // the app that answers is not the one that runs now
+    await screen.findByLabelText("Master passphrase");
+    expect(mock.callsTo("POST", "/api/lock")).toHaveLength(2);
+    expect(mock.server.dir.info().state).toBe("LOCKED");
+  });
+});
+
 describe("quit without an answer", () => {
   it("says that the app was closed only if the request went out", async () => {
     const mock = installMock({ initial: "locked" });
