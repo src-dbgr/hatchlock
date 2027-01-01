@@ -233,6 +233,8 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
   const [changes, setChanges] = useState(0);
   const syncs = info.sync != null;
 
+  /** The latest load after a sync; another number voids the answer of one under way. */
+  const reloads = useRef(0);
   // Only when the dialog opens and after a change: each answer costs the app memory that it never frees.
   useEffect(() => {
     let current = true;
@@ -249,6 +251,7 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
     );
     return () => {
       current = false;
+      reloads.current++;
     };
   }, [syncs, changes, handleError]);
   // Once more after the sync that the user asked for: it may have found the folder otherwise. Never by itself, which would
@@ -260,19 +263,16 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
     if (before === null || syncState === "SYNCING" || (before.complete === complete && before.problem === problem)) return;
     asked.current = null;
     if (Date.now() > before.until) return;
-    let current = true;
+    const mine = ++reloads.current; // not ended by the next look at the state, which may come before the answer
     api.syncDetails().then(
       (d) => {
-        if (current) setDetails(d);
+        if (reloads.current === mine) setDetails(d);
       },
       (err: unknown) => {
         // what is shown stays; only a lock or an app that is gone matters to whoever types here
-        if (current && (isFatal(err) || (err instanceof ApiError && err.kind === "locked"))) handleError(err);
+        if (reloads.current === mine && (isFatal(err) || (err instanceof ApiError && err.kind === "locked"))) handleError(err);
       },
     );
-    return () => {
-      current = false;
-    };
   }, [syncState, complete, problem, handleError]);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;

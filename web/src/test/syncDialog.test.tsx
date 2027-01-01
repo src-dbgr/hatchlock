@@ -639,6 +639,21 @@ describe("the other computers", () => {
     expect(mock.callsTo("GET", "/api/sync")).toHaveLength(2);
   });
 
+  it("are shown although the next sync has begun before the answer came", async () => {
+    const mock = synced();
+    const { user, dialog } = await openSync();
+    await user.click(await within(dialog).findByRole("button", { name: "Sync now" }));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/sync/now")).toHaveLength(1));
+    const fresh = { folder: "/home/me/Dropbox", exchange: "family", label: "MacBook", devices: [{ ...IMAC, self: false, file: "MISSING" }], vaultCopiedBy: null, otherKey: false, brought: [] };
+    let answer: () => void = () => undefined;
+    mock.overrides.push((method, url) => (method === "GET" && url === "/api/sync" ? new Promise((resolve) => (answer = () => resolve(new Response(JSON.stringify(fresh), { status: 200, headers: { "Content-Type": "application/json" } })))) : null));
+    await another(mock, "2026-12-31T10:01:00Z");
+    await waitFor(() => expect(mock.callsTo("GET", "/api/sync")).toHaveLength(2));
+    await another(mock, "2026-12-31T10:01:00Z", "SYNCING");
+    await act(async () => answer());
+    expect(await within(dialog).findByText(/No file under its name/)).toBeTruthy();
+  });
+
   it("stay as they were if that fails, and the view too", async () => {
     const mock = synced();
     const { user, dialog } = await openSync();
