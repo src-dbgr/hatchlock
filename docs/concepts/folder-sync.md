@@ -616,11 +616,14 @@ purposes: "copy" (inputs: entry id || content hash of the copied version),
           "copy-secret" (copy id || secret id), "copy-attachment" (copy id || attachment id)
 ```
 
+The copies of a catch-up (7.2) use `K_rekey`, a key of the new epoch, in the place of `K_sync` (sync-1 2 and 13.4).
+
 To anyone without `K_sync` the ids look random. F7 §1 says writers use random version 4 UUIDs;
 the specification adds this exception. `K_sync` never changes, not even at a re-key: a holder of
-any former `DK` knows it and can predict derived ids. That gives nothing beyond what (K) already
+any former `DK` knows it and can predict derived ids. In an ordinary merge that gives nothing beyond what (K) already
 has (11): a record with such an id still needs the current `RK` to enter a vault of the current
-epoch.
+epoch. In a catch-up it would: (K) could put a record under the id of a copy into the former vault, or into the other one before the
+re-key, and the copy would not be made. Hence `K_rekey`.
 
 ### 4.4 Changes to the specification
 
