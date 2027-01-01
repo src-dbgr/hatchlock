@@ -263,6 +263,40 @@ class SyncCliTest {
         assertEquals(List.of("first"), notes("pc"));
     }
 
+    // ---- remove another computer
+
+    @Test
+    void removeTakesTheLastChangesInFirstAndTheOtherComputerStops() throws Exception {
+        twoComputers();
+        edit("pc", "by pc");
+        sync("pc", "now").ok();
+        sync("mac", List.of("n"), "devices", "remove", "pc").ok().says("re-key").says("Nothing changed.");
+        sync("mac", List.of("y"), "devices", "remove", "pc").ok().says("Removed \"pc\"");
+        assertEquals(List.of("by pc"), notes("mac"));
+        assertFalse(sync("mac", "devices").ok().text().contains("\"pc\""));
+        sync("pc", "now").failed("was removed from the sync on another computer");
+        sync("pc", "status").ok().says("was removed from the sync on another computer");
+        sync("pc", "leave", "--at-once", "--yes").ok();
+        sync("mac", "devices", "remove", "mac", "--yes").failed("No other computer");
+    }
+
+    @Test
+    void removeStopsIfTheLastChangesCannotBeTakenInUnlessToldOtherwise() throws Exception {
+        twoComputers();
+        sync("mac", "now").ok();
+        String pc = deviceOf("pc");
+        Path file = cloud.resolve("family").resolve(pc + ".hlsync");
+        byte[] content = Files.readAllBytes(file);
+        content[content.length - 1] ^= 1;
+        Files.write(file, content);
+        sync("mac", "devices", "remove", pc, "--yes").failed("Nothing was removed");
+        sync("mac", "devices").ok().says("\"pc\"");
+        sync("mac", "devices", "remove", pc, "--yes", "--at-once").says("Removed \"pc\"");
+        assertFalse(sync("mac", "devices").ok().text().contains("\"pc\""));
+        assertEquals(VaultCli.USAGE, sync("mac", "devices", "rm", "pc").code());
+        sync("mac", false, List.of(), "devices", "remove", pc).failed("needs a terminal");
+    }
+
     // ---- join
 
     private void nothingWasAdded(String computer) {

@@ -5341,6 +5341,41 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
     }
 
+    /**
+     * Marks another computer as removed from the sync, for good (concept folder-sync 7.4): every device ignores its files from
+     * then on, and it stops syncing once it takes the mark in. What it changed and nobody merged stays on it alone, so the
+     * caller syncs first. It keeps its copies of the vault and the data key: against someone who has it, only a re-key
+     * helps. Its file stays in the folder. The mark goes out with the next cycle.
+     *
+     * @param id as in {@link SyncDetails.Device}
+     * @throws java.util.NoSuchElementException if no other computer that syncs the vault has this id
+     * @throws SyncSetupException               if this computer itself was removed, or is leaving
+     */
+    synchronized void removeDevice(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
+        requireUnlocked();
+        requireWritable();
+        FolderSetup setup = requireSyncing();
+        requireNotRemoved(setup);
+        // an id that this computer used before is marked by registerDevice, once its snapshot was merged
+        if (id.equals(deviceId) || setup.retire().contains(id)
+                || LocalMerge.activeDevices(state.json()).stream().noneMatch(d -> d.id().equals(id))) {
+            throw new java.util.NoSuchElementException("No other computer that syncs this vault has the id " + id);
+        }
+        verifyReEntryOnly(reEntry);
+        bringUpToDate();
+        Change change = new Change();
+        change.setState(VaultState.parse(LocalMerge.removed(state.json(), id, Instant.now().toString()).canonical()));
+        carryIndex(change, findIndex());
+        change.commit();
+        try {
+            Set<String> seen = new HashSet<>(setup.known());
+            seen.add(id);
+            seenDevices(seen); // whoever removes it knows it
+        } catch (VaultStorageException e) {
+            // then it is announced as removed
+        }
+    }
+
     /** A computer that another device removed stops syncing, also under a new id, until the user sets it up again. */
     private boolean isRemovedHere(FolderSetup setup) {
         return LocalMerge.isRemoved(state.json(), deviceId) || !liveState().devices().contains(deviceId)

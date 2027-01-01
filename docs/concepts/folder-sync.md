@@ -1228,6 +1228,11 @@ write files with the current key, also under another device id. The dialog asks 
 else use this device?" and offers the re-key (UR 13.6); after a re-key the device's files are of a
 former epoch and ignored (7.2).
 
+*Decided (2027-01-01):* the removed device's snapshot stays in the folder: it is ignored all the same, and may hold the only copy of
+edits that did not get merged. Whoever removes a device syncs first, so that what its file holds by then is taken in; if that
+fails, the user is told and decides. Device slots are not linked to a device id, so they are removed on their own (Security, or
+`hatch slots remove`).
+
 ## 8. Setting up, joining, leaving
 
 ### 8.1 Turning sync on

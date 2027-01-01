@@ -82,6 +82,8 @@ An option a command does not use is an error, not ignored.
   folder inside it. `now` ends with 0 only if this computer's changes are in the folder and everything there was taken in; else
   with 1 and the reason. `status`, `devices` and `conflicts` do not look into the folder. If this computer's own file there
   cannot be read, a sync waits up to two minutes before it replaces it. New computers and changed unlock methods are confirmed in the app.
+  `devices remove <computer>` takes another computer out of the sync for good, after it took in what that one put into the folder;
+  it needs a terminal too. A computer in someone else's hands can still open the copies it has: then also re-key the vault.
 - **Order of `hatch list`:** `--sort name` (A–Z) or `-name` (Z–A) sorts as people do in the
   language of the system: umlauts with their letter ("Ärzte" with the A), case ignored, numbers by
   their value ("Bank 2" before "Bank 10"). `created`/`-created` sorts by when an entry was created,

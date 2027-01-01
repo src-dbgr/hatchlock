@@ -193,6 +193,15 @@ public final class FolderSync {
         return reports;
     }
 
+    /**
+     * Marks another computer as removed ({@link SqliteVault#removeDevice}); {@link #now} before it takes that computer's last
+     * changes in, and after it tells the others.
+     */
+    public void removeDevice(ReEntry reEntry, String id) throws WrongMasterException, WrongKeyFileException {
+        vault.requireSynced();
+        vault.removeDevice(reEntry, id);
+    }
+
     /** An error that no rule foresees becomes a problem, as in {@link SyncSchedule}: what earlier cycles did is told all the same. */
     private static SyncCycle.Report report(Supplier<SyncCycle.Report> run) {
         try {

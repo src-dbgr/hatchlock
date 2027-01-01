@@ -317,16 +317,21 @@ public final class Commands {
                                                  folder inside the sync folder), as the vault of --vault
                     hatch sync now               take in the changes of the others, bring this computer's there
                     hatch sync devices           the computers that sync the vault
+                    hatch sync devices remove <computer> [--at-once] [--yes]
+                                                 remove another one for good, by its name or id: one that is sold,
+                                                 broken or lost. In someone else's hands it can still open its
+                                                 copies: then also re-key the vault
                     hatch sync conflicts         entries that were changed on two computers: both versions are kept
                     hatch sync leave [--at-once] [--yes]
                                                  stop on this computer; the vault stays
                       --label <computer>   the name of this computer for the others (asked for without it)
                       --file <file>        join: the file to open, if Hatchlock asks for one
                       --at-once            leave: without a last sync, if the folder is gone; the others may miss
-                                           the last changes made here
-                      --yes                enable, leave: do not ask for confirmation
+                                           the last changes made here. devices remove: also if the last changes
+                                           of that computer could not be taken in
+                      --yes                enable, leave, devices remove: do not ask for confirmation
                       On the command line a vault syncs only while hatch sync now runs; the app syncs by itself.
-                      enable, join, now and leave need a terminal. Unlock methods changed on another computer and
+                      enable, join, now, leave and devices remove need a terminal. Unlock methods changed on another computer and
                       new computers are confirmed in the app."""),
             command("vaults", Set.of("--vault", "--yes"), """
                     hatch vaults                        list the vaults
