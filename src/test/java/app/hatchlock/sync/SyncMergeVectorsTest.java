@@ -8,6 +8,7 @@ import app.hatchlock.sync.SyncModel.MergeResult;
 import app.hatchlock.sync.SyncModel.Slot;
 import app.hatchlock.sync.SyncModel.Snapshot;
 import app.hatchlock.sync.SyncModel.SyncIndex;
+import app.hatchlock.vault.JsonValue;
 import app.hatchlock.vault.JsonValue.Obj;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -524,6 +525,14 @@ class SyncMergeVectorsTest {
         assertEquals(List.of(EPOCH, SyncHashes.epoch(newSalt)), SyncState.strings(((Obj) sync.get("epoch")).get("chain")));
         assertTrue(r.slots().removedSlots().isEmpty());
 
+        live.state.forgot = "2026-12-19T08:00:00Z"; // as by a clock that ran ahead
+        r = merge("MAT3b a forget step that is not before the re-key does not end its rotation list", live);
+        assertEquals(JsonValue.Null.NULL, ((Obj) r.state().get("sync")).get("forgot"));
+        assertTrue(r.state().has("rotation"));
+        live.state.forgot = "2026-12-18T08:00:00Z";
+        r = merge("MAT3c an earlier forget step stays", live);
+        assertEquals("2026-12-18T08:00:00Z", Json.str(((Obj) r.state().get("sync")).get("forgot")));
+
         live = snap(A, 0);
         live.state.since = "2026-11-01T08:00:00Z";
         r = merge("MAT4 the forget step by a writer without sync sets forgot", live);
@@ -900,7 +909,7 @@ class SyncMergeVectorsTest {
         assertEquals(tampers.length, r.excluded().size());
         assertTrue(r.excluded().stream().allMatch(x -> x.reason().equals("damaged-state")));
         Snap live = with(A, 0, e);
-        live.tamper = st -> Json.with(st, "sync", Json.with((Obj) st.get("sync"), "forgot", new app.hatchlock.vault.JsonValue.Num("5")));
+        live.tamper = st -> Json.with(st, "sync", Json.with((Obj) st.get("sync"), "forgot", new JsonValue.Num("5")));
         r = merge("X5 a malformed sync in the live vault: the merge is refused", live, with(B, 1, e));
         assertEquals("damaged-state", r.refused());
 
@@ -1183,14 +1192,27 @@ class SyncMergeVectorsTest {
         List<String> newSlots = List.of(master("m-new", null).id(), recovery("r-new", 5, null).id()).stream().sorted().toList();
         Obj out = SlotChanges.rekeyState(full64.state.obj(), A, e2, newSlots, "2026-12-20T08:00:00Z");
         assertEquals("[]", Json.text(((Obj) out.get("sync")).get("removedSlots")));
-        ObjectNode o = rekey.addObject();
-        o.put("name", "S9 the re-key is never refused: its epoch starts with removedSlots empty");
-        o.put("state", Json.text(full64.state.obj()));
+        rekeyVector(rekey, "S9 the re-key is never refused: its epoch starts with removedSlots empty", full64, e2, newSlots, out);
+        for (String forgot : List.of("2026-12-20T08:00:00Z", "2026-12-20T07:59:59Z")) {
+            Snap ahead = snap(A, 0);
+            ahead.state.forgot = forgot;
+            boolean stays = forgot.contains("07:");
+            out = SlotChanges.rekeyState(ahead.state.obj(), A, e2, newSlots, "2026-12-20T08:00:00Z");
+            assertEquals(stays ? "\"" + forgot + "\"" : "null", Json.text(((Obj) out.get("sync")).get("forgot")));
+            rekeyVector(rekey, stays ? "an earlier forget step stays" : "a forget step that is not before the re-key goes",
+                    ahead, e2, newSlots, out);
+        }
+    }
+
+    private static void rekeyVector(ArrayNode to, String name, Snap live, String epoch, List<String> slots, Obj result) {
+        ObjectNode o = to.addObject();
+        o.put("name", name);
+        o.put("state", Json.text(live.state.obj()));
         o.put("localDevice", A);
-        o.put("epoch", e2);
-        SyncVectorsJson.strings(o.putArray("slots"), newSlots);
+        o.put("epoch", epoch);
+        SyncVectorsJson.strings(o.putArray("slots"), slots);
         o.put("since", "2026-12-20T08:00:00Z");
-        o.put("result", Json.text(out));
+        o.put("result", Json.text(result));
     }
 
     // ------------------------------------------------------------------ N: the envelope (section 14)

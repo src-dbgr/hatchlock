@@ -92,14 +92,15 @@ public final class SlotChanges {
     /**
      * The state record after a re-key on this device (section 13.1): the chain extended, the
      * publisher block reset, {@code removedSlots} empty, {@code slots} the new slots, every
-     * {@code lww.n} 0, {@code epoch.since} and {@code rotation.since} the re-key's time.
+     * {@code lww.n} 0, {@code epoch.since} and {@code rotation.since} the re-key's time, and no {@code forgot} that would
+     * end its rotation list.
      */
     public static Obj rekeyState(Obj state, String localDevice, String newEpoch, List<String> newSlots, String since) {
         SyncState sync = SyncState.of(state);
         TreeMap<String, Obj> lww = new TreeMap<>(sync.lww());
         lww.replaceAll((k, e) -> Json.with(e, "n", Num.of(0)));
         SyncState next = sync.with(SyncState.append(sync.chain(), newEpoch), since, sync.devices(), List.copyOf(newSlots),
-                new TreeSet<>(), lww, sync.merge(), sync.forgot(),
+                new TreeSet<>(), lww, sync.merge(), SyncMerge.forgotAfterRekey(sync.forgot(), since),
                 new SyncState.Pub(localDevice, newEpoch, 0, null, new TreeMap<>()));
         Obj out = Json.with(state, "rotation", Json.object("since", new Str(since), "entries", Arr.EMPTY));
         return Json.with(out, "sync", next.toJson());

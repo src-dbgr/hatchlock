@@ -2736,6 +2736,118 @@
       "notices" : [ ]
     }
   }, {
+    "name" : "MAT3b a forget step that is not before the re-key does not end its rotation list",
+    "input" : {
+      "kSync" : "2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958",
+      "localDevice" : "3f9c01ab",
+      "now" : "2026-12-20T12:00:00Z",
+      "vault" : {
+        "tokenSalt" : "c8effb3faaf854bc3a29d095490a5f6cb2eb14ebcd7470251520f69edaef71af",
+        "m" : 1048576,
+        "t" : 2,
+        "p" : 4
+      },
+      "live" : {
+        "device" : "3f9c01ab",
+        "epoch" : "a2dbd41771f6d0c6",
+        "seq" : 0,
+        "generation" : 10,
+        "entries" : { },
+        "tombstones" : { },
+        "secrets" : { },
+        "attachments" : { },
+        "slots" : [ {
+          "id" : "f0014a45623d2ad11509a63e6f77f517",
+          "kind" : 1,
+          "params" : "01e6bf4526d211a8a5a5d0e342e334c47123cbd759e6e0b35cd4ba2ac1d5890a5400100000020400",
+          "created" : "2026-12-01T09:00:00Z"
+        }, {
+          "id" : "b8bf1e7136932934c173831eb64d3af4",
+          "kind" : 3,
+          "params" : "01813116acd673e3cfd3b2d0f0eab0691217245ac62a44051448af3ba4eac27e1700100000020400000001",
+          "created" : "2026-12-01T09:00:00Z"
+        } ],
+        "keyring" : [ ],
+        "state" : "{\"browserAccess\":false,\"rotation\":{\"since\":\"2026-12-19T08:00:00Z\",\"entries\":[]},\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\"]},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"b8bf1e7136932934c173831eb64d3af4\",\"f0014a45623d2ad11509a63e6f77f517\"],\"removedSlots\":[\"0837fead6fbbcf0671b1e47f214e7629\"],\"lww\":{\"browserAccess\":{\"n\":5,\"dev\":\"a07e55d2\",\"v\":\"fcbcf165908dd18a\",\"at\":\"2026-12-05T08:00:00Z\"}},\"merge\":{},\"forgot\":\"2026-12-19T08:00:00Z\",\"pub\":{\"dev\":\"3f9c01ab\",\"epoch\":\"648644fbaf9bf90f\",\"seq\":0,\"seen\":{\"a07e55d2\":{\"seq\":40,\"ident\":\"de53b8d7f1c28ed3\"}}}}}"
+      },
+      "peers" : [ ]
+    },
+    "result" : {
+      "refused" : null,
+      "excluded" : [ ],
+      "entries" : { },
+      "tombstones" : { },
+      "secrets" : { },
+      "attachments" : { },
+      "copies" : [ ],
+      "keyring" : [ ],
+      "state" : "{\"browserAccess\":false,\"rotation\":{\"since\":\"2026-12-19T08:00:00Z\",\"entries\":[]},\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\",\"a2dbd41771f6d0c6\"],\"since\":\"2026-12-19T08:00:00Z\"},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"b8bf1e7136932934c173831eb64d3af4\",\"f0014a45623d2ad11509a63e6f77f517\"],\"removedSlots\":[],\"lww\":{\"browserAccess\":{\"n\":0,\"dev\":\"a07e55d2\",\"v\":\"fcbcf165908dd18a\",\"at\":\"2026-12-05T08:00:00Z\"}},\"merge\":{},\"forgot\":null,\"pub\":{\"dev\":\"3f9c01ab\",\"epoch\":\"a2dbd41771f6d0c6\",\"seq\":0,\"seen\":{}}}}",
+      "slots" : {
+        "live" : [ "b8bf1e7136932934c173831eb64d3af4", "f0014a45623d2ad11509a63e6f77f517" ],
+        "candidate" : [ "b8bf1e7136932934c173831eb64d3af4", "f0014a45623d2ad11509a63e6f77f517" ],
+        "removedSlots" : [ ],
+        "pending" : [ ],
+        "decision" : null
+      },
+      "notices" : [ ]
+    }
+  }, {
+    "name" : "MAT3c an earlier forget step stays",
+    "input" : {
+      "kSync" : "2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958",
+      "localDevice" : "3f9c01ab",
+      "now" : "2026-12-20T12:00:00Z",
+      "vault" : {
+        "tokenSalt" : "c8effb3faaf854bc3a29d095490a5f6cb2eb14ebcd7470251520f69edaef71af",
+        "m" : 1048576,
+        "t" : 2,
+        "p" : 4
+      },
+      "live" : {
+        "device" : "3f9c01ab",
+        "epoch" : "a2dbd41771f6d0c6",
+        "seq" : 0,
+        "generation" : 10,
+        "entries" : { },
+        "tombstones" : { },
+        "secrets" : { },
+        "attachments" : { },
+        "slots" : [ {
+          "id" : "f0014a45623d2ad11509a63e6f77f517",
+          "kind" : 1,
+          "params" : "01e6bf4526d211a8a5a5d0e342e334c47123cbd759e6e0b35cd4ba2ac1d5890a5400100000020400",
+          "created" : "2026-12-01T09:00:00Z"
+        }, {
+          "id" : "b8bf1e7136932934c173831eb64d3af4",
+          "kind" : 3,
+          "params" : "01813116acd673e3cfd3b2d0f0eab0691217245ac62a44051448af3ba4eac27e1700100000020400000001",
+          "created" : "2026-12-01T09:00:00Z"
+        } ],
+        "keyring" : [ ],
+        "state" : "{\"browserAccess\":false,\"rotation\":{\"since\":\"2026-12-19T08:00:00Z\",\"entries\":[]},\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\"]},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"b8bf1e7136932934c173831eb64d3af4\",\"f0014a45623d2ad11509a63e6f77f517\"],\"removedSlots\":[\"0837fead6fbbcf0671b1e47f214e7629\"],\"lww\":{\"browserAccess\":{\"n\":5,\"dev\":\"a07e55d2\",\"v\":\"fcbcf165908dd18a\",\"at\":\"2026-12-05T08:00:00Z\"}},\"merge\":{},\"forgot\":\"2026-12-18T08:00:00Z\",\"pub\":{\"dev\":\"3f9c01ab\",\"epoch\":\"648644fbaf9bf90f\",\"seq\":0,\"seen\":{\"a07e55d2\":{\"seq\":40,\"ident\":\"de53b8d7f1c28ed3\"}}}}}"
+      },
+      "peers" : [ ]
+    },
+    "result" : {
+      "refused" : null,
+      "excluded" : [ ],
+      "entries" : { },
+      "tombstones" : { },
+      "secrets" : { },
+      "attachments" : { },
+      "copies" : [ ],
+      "keyring" : [ ],
+      "state" : "{\"browserAccess\":false,\"rotation\":{\"since\":\"2026-12-19T08:00:00Z\",\"entries\":[]},\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\",\"a2dbd41771f6d0c6\"],\"since\":\"2026-12-19T08:00:00Z\"},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"b8bf1e7136932934c173831eb64d3af4\",\"f0014a45623d2ad11509a63e6f77f517\"],\"removedSlots\":[],\"lww\":{\"browserAccess\":{\"n\":0,\"dev\":\"a07e55d2\",\"v\":\"fcbcf165908dd18a\",\"at\":\"2026-12-05T08:00:00Z\"}},\"merge\":{},\"forgot\":\"2026-12-18T08:00:00Z\",\"pub\":{\"dev\":\"3f9c01ab\",\"epoch\":\"a2dbd41771f6d0c6\",\"seq\":0,\"seen\":{}}}}",
+      "slots" : {
+        "live" : [ "b8bf1e7136932934c173831eb64d3af4", "f0014a45623d2ad11509a63e6f77f517" ],
+        "candidate" : [ "b8bf1e7136932934c173831eb64d3af4", "f0014a45623d2ad11509a63e6f77f517" ],
+        "removedSlots" : [ ],
+        "pending" : [ ],
+        "decision" : null
+      },
+      "notices" : [ ]
+    }
+  }, {
     "name" : "MAT4 the forget step by a writer without sync sets forgot",
     "input" : {
       "kSync" : "2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958",
@@ -7413,6 +7525,22 @@
       "slots" : [ "17718516819f4d14e2b9c50ac66954f0", "7f13c3e852e4a8b6c6c96f185f33dd7b" ],
       "since" : "2026-12-20T08:00:00Z",
       "result" : "{\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\",\"a2dbd41771f6d0c6\"],\"since\":\"2026-12-20T08:00:00Z\"},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"17718516819f4d14e2b9c50ac66954f0\",\"7f13c3e852e4a8b6c6c96f185f33dd7b\"],\"removedSlots\":[],\"lww\":{\"cardNumberHint\":{\"n\":0,\"dev\":\"a07e55d2\",\"v\":\"b5bea41b6c623f7c\",\"at\":\"2026-12-05T08:00:00Z\"}},\"merge\":{},\"forgot\":null,\"pub\":{\"dev\":\"3f9c01ab\",\"epoch\":\"a2dbd41771f6d0c6\",\"seq\":0,\"seen\":{}}},\"rotation\":{\"since\":\"2026-12-20T08:00:00Z\",\"entries\":[]}}"
+    }, {
+      "name" : "a forget step that is not before the re-key goes",
+      "state" : "{\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\"]},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"b8bf1e7136932934c173831eb64d3af4\",\"f0014a45623d2ad11509a63e6f77f517\"],\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":\"2026-12-20T08:00:00Z\",\"pub\":{\"dev\":\"3f9c01ab\",\"epoch\":\"648644fbaf9bf90f\",\"seq\":0,\"seen\":{}}}}",
+      "localDevice" : "3f9c01ab",
+      "epoch" : "a2dbd41771f6d0c6",
+      "slots" : [ "17718516819f4d14e2b9c50ac66954f0", "7f13c3e852e4a8b6c6c96f185f33dd7b" ],
+      "since" : "2026-12-20T08:00:00Z",
+      "result" : "{\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\",\"a2dbd41771f6d0c6\"],\"since\":\"2026-12-20T08:00:00Z\"},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"17718516819f4d14e2b9c50ac66954f0\",\"7f13c3e852e4a8b6c6c96f185f33dd7b\"],\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":null,\"pub\":{\"dev\":\"3f9c01ab\",\"epoch\":\"a2dbd41771f6d0c6\",\"seq\":0,\"seen\":{}}},\"rotation\":{\"since\":\"2026-12-20T08:00:00Z\",\"entries\":[]}}"
+    }, {
+      "name" : "an earlier forget step stays",
+      "state" : "{\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\"]},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"b8bf1e7136932934c173831eb64d3af4\",\"f0014a45623d2ad11509a63e6f77f517\"],\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":\"2026-12-20T07:59:59Z\",\"pub\":{\"dev\":\"3f9c01ab\",\"epoch\":\"648644fbaf9bf90f\",\"seq\":0,\"seen\":{}}}}",
+      "localDevice" : "3f9c01ab",
+      "epoch" : "a2dbd41771f6d0c6",
+      "slots" : [ "17718516819f4d14e2b9c50ac66954f0", "7f13c3e852e4a8b6c6c96f185f33dd7b" ],
+      "since" : "2026-12-20T08:00:00Z",
+      "result" : "{\"sync\":{\"vault\":\"2ce04f0517d2df1ff3c24937793781eeda8dba5f2d3ca6af361b13fc4f725958\",\"epoch\":{\"chain\":[\"648644fbaf9bf90f\",\"a2dbd41771f6d0c6\"],\"since\":\"2026-12-20T08:00:00Z\"},\"devices\":{\"3f9c01ab\":{\"label\":\"dev-3f9c01ab\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"77c0de11\":{\"label\":\"dev-77c0de11\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"},\"a07e55d2\":{\"label\":\"dev-a07e55d2\",\"labelAt\":\"2026-12-01T09:00:00Z\",\"added\":\"2026-12-01T09:00:00Z\"}},\"slots\":[\"17718516819f4d14e2b9c50ac66954f0\",\"7f13c3e852e4a8b6c6c96f185f33dd7b\"],\"removedSlots\":[],\"lww\":{},\"merge\":{},\"forgot\":\"2026-12-20T07:59:59Z\",\"pub\":{\"dev\":\"3f9c01ab\",\"epoch\":\"a2dbd41771f6d0c6\",\"seq\":0,\"seen\":{}}},\"rotation\":{\"since\":\"2026-12-20T08:00:00Z\",\"entries\":[]}}"
     } ]
   },
   "envelope" : [ {

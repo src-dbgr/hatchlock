@@ -490,6 +490,8 @@ def materialise(inp):
     rotation = state.get("rotation")
     if rotation is not None:
         s.since = rotation.get("since")
+        if rekeyed:
+            s.forgot = forgot_after_rekey(s.forgot, s.since)
     elif s.since is not None and (s.forgot is None or instant(s.forgot) < instant(s.since)):
         s.forgot = s.since
     s.slots = live_ids
@@ -1124,10 +1126,15 @@ def confirm(live, removed, change, slot):
     return sorted(s["id"] for s in nxt), sorted(set(rem))
 
 
+def forgot_after_rekey(forgot, since):
+    return None if forgot is not None and since is not None and instant(forgot) >= instant(since) else forgot
+
+
 def rekey_state(state, local, epoch, slots, since):
     s = Sync(state)
     s.chain = append_epoch(s.chain, epoch)
     s.since = since
+    s.forgot = forgot_after_rekey(s.forgot, since)
     s.slots = list(slots)
     s.removed = set()
     s.lww = {k: with_(v, "n", num(0)) for k, v in s.lww.items()}

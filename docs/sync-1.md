@@ -566,14 +566,17 @@ Merged as 8.3. A device that finds itself a removed stub stops syncing (notice `
 The state after a re-key: `epoch.chain` with the new epoch appended (the oldest dropped while more than
 16), `epoch.since` and `rotation.since` the re-key's time (`rotation.entries` `[]`), `removedSlots` empty,
 `slots` the new slot ids, every `lww.<key>.n` 0, `pub = {"dev": this device, "epoch": the new epoch,
-"seq": 0, "seen": {}}`. Never refused for `removedSlots` (FS 5.8 step 7).
+"seq": 0, "seen": {}}`; `forgot` `null` unless it is before the re-key's time (a later one would end
+the new rotation list by 9.4). A former re-key that the chain lacks is recorded first (13.2). Never refused for
+`removedSlots` (FS 5.8 step 7).
 
 ### 13.2 Materialisation of a re-key
 
 If the live vault's epoch is not the last element of `epoch.chain` (a re-key by a writer without sync),
 materialisation appends it (dropping the oldest beyond 16), sets `pub` as in 13.1, empties
-`removedSlots`, sets every `lww.<key>.n` to 0 and `slots` to the live slot ids, and then applies 9.3 and
-9.4. 10.1 does not record removals then, and the sync index does not apply (7.4).
+`removedSlots`, sets every `lww.<key>.n` to 0 and `slots` to the live slot ids, sets `forgot` to `null` unless it
+is before `rotation.since` (if the vault has one), and then applies 9.3 and 9.4. 10.1 does not record removals
+then, and the sync index does not apply (7.4).
 
 ### 13.3 Classifying a peer's chain
 

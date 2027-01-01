@@ -591,7 +591,7 @@ An optional key of the entry's and the tombstone's `ext`, never named in `crit`:
 | `removedSlots` | union | hex ids of slots removed while sync was on (5.8), at most 64; never shortened before phase 4 (5.8) |
 | `lww` | per key, the largest `(n, dev, v)` | the last change of each setting merged as last writer wins (5.9): `n` a counter (one more than the largest `n` the writer has seen for the key), `v` the first 8 bytes of SHA-256 of the setting's canonical JSON value, `at` the writer's clock, shown only and never compared |
 | `merge` | union; a key declared with two classes counts as `local` | merge classes of state keys of later versions (5.9) |
-| `forgot` | the later instant | the `since` of the rotation whose forget step ran (5.9) |
+| `forgot` | the later instant | the `since` of the rotation whose forget step ran (5.9); a re-key clears one that is not before it (7.2) |
 | `pub` | **never merged**: each device keeps its own; **reset at every re-key and catch-up** (7.2) | the publisher block: this device, the epoch, the sequence number of its last snapshot in that epoch, when, and per peer the sequence number and `ident` (first 8 bytes) of the last snapshot it merged in that epoch (section 6). The `ident` of a device's own published file is kept in the configuration (3.3) |
 
 **Size.** The state record must fit into one record plaintext (16 320 bytes, F7 §16). The canonical
@@ -1101,7 +1101,7 @@ a device recognises a former or unknown epoch without reading the payload.
 there are 16 already), resets `sync.pub` (sequence numbers and `seen` start anew, 6.2), empties
 `removedSlots` (every slot is new; 5.8 step 7), sets every `lww.<key>.n` to 0 (so that a counter
 pushed up under the former key wins nothing in the new epoch), sets `epoch.since` to the new
-`rotation.since`, and from then on:
+`rotation.since`, clears `forgot` unless it is before that (it would end the new rotation list), and from then on:
 
 * publishes under the new key;
 * **never merges a snapshot of a former epoch.** Whoever holds the former `DK` is exactly whom the
@@ -1114,8 +1114,8 @@ pushed up under the former key wins nothing in the new epoch), sets `epoch.since
 **A re-key by a writer without sync** (an older version on this device) leaves the chain's last
 element unequal to the hash of the vault's `token_salt`. Materialisation (5.2) notices it, appends
 the hash, and treats it as a re-key of this device: `sync.pub` reset, `removedSlots` emptied and
-`sync.slots` set to the new slots, `lww` counters reset, `epoch.since` set, and the rules above
-from then on.
+`sync.slots` set to the new slots, `lww` counters reset, `epoch.since` set, `forgot` cleared
+as above, and the rules above from then on.
 
 **While the re-key has not arrived.** A device that has not seen A's new epoch keeps working, and
 publishing, under the former `DK`: whatever the user writes there is readable by whoever holds that
@@ -1850,8 +1850,8 @@ refusal rather than a lost edit or an applied change):
   the first merge wrote `sync.slots`).
 * *Decided (2026-12-30):* a changed setting is recorded in `sync.lww` as docs/sync-1.md 9.2 says, once the vault has
   the key `sync` (from its first merge or the set-up of folder sync on). Switching on what is on by default and was never switched off is no
-  change. If the record has no room, the setting changes without it. A re-key does not write the epoch chain, so a
-  change after one does it first; and the manual merge counts what is not recorded in the copy as it does in the
+  change. If the record has no room, the setting changes without it. A re-key by a version without sync does not write the epoch
+  chain, so a change after one does it first; and the manual merge counts what is not recorded in the copy as it does in the
   live vault, a setting changed by an older version included.
 * *Decided (2026-12-15):* the manual merge (8.4) refuses a copy made under another key with
   "re-keyed since, or another vault" instead of asking for the copy's master passphrase: the

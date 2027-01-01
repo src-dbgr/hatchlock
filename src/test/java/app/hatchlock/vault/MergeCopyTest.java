@@ -460,8 +460,9 @@ class MergeCopyTest {
         }
     }
 
-    @Test
-    void everyKindOfCommitReachesTheHighWaterFileAndKeepsTheId() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void everyKindOfCommitReachesTheHighWaterFileAndKeepsTheId(boolean rekeyedByAnOlderVersion) throws Exception {
         Path file = syncedVault();
         Path config = configOf(file);
         Path high = config.resolveSibling(config.getFileName().toString().replace(".json", ".hw"));
@@ -471,7 +472,11 @@ class MergeCopyTest {
                 v -> v.update(idOf(v, "a.example"), draft("a.example", "three")),
                 v -> v.setBrowserAccess(false),
                 v -> {
-                    v.allowRekeyWhileSyncingForTest();
+                    if (rekeyedByAnOlderVersion) {
+                        v.rekeyLikeAnOldVersionForTest();
+                    } else {
+                        v.allowRekeyWhileSyncingForTest();
+                    }
                     RekeyTest.rekey(v, master, RekeyTest.NEW, null, null, false);
                 })) {
             with(file, v -> {
@@ -481,9 +486,10 @@ class MergeCopyTest {
                 assertEquals(device, v.identityForTest().device());
             });
         }
-        // the new epoch is not in the vault's chain yet: that alone costs no id
+        // after an older version's, the new epoch is not in the vault's chain yet: that alone costs no id
         try (SqliteVault vault = SqliteVault.open(file, new FastTestKdf(), RANDOM)) {
             vault.unlockVault(RekeyTest.master(RekeyTest.NEW));
+            assertEquals(rekeyedByAnOlderVersion ? 1 : 2, app.hatchlock.sync.LocalMerge.epochs(vault.stateForTest().json()).size());
             vault.update(idOf(vault, "a.example"), draft("a.example", "four"));
             assertEquals(device, vault.identityForTest().device());
         }
