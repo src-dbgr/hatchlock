@@ -1,3 +1,4 @@
+Approved: 2027-01-02 (reviewer)
 # Plan: take over a later epoch (the write of the catch-up)
 
 ## Task
