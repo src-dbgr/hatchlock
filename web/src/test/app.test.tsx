@@ -25,6 +25,23 @@ describe("session token", () => {
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
   });
 
+  it("begins anew in a tab that had stopped, also with the same #token", async () => {
+    const mock = installMock();
+    renderApp();
+    await waitForVault();
+    await startedUp(mock);
+    let stopping = true;
+    mock.overrides.push((method, url) =>
+      stopping && method === "GET" && url === "/api/state" ? new Response(JSON.stringify({ error: "Shutting down" }), { status: 503 }) : null);
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await screen.findByRole("heading", { name: "The app has stopped" });
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+    stopping = false;
+    window.location.hash = "#token=test-token";
+    await waitForVault();
+    expect(window.sessionStorage.getItem(TOKEN_KEY)).toBe("test-token");
+  });
+
   it("explains how to get a session without command line hints", async () => {
     installMock();
     renderApp("");
@@ -568,12 +585,13 @@ async function secondStart(mock: ReturnType<typeof installMock>, method: string,
   let answer: (response: Response) => void = () => undefined;
   let fail: (reason: unknown) => void = () => undefined;
   let held = false;
-  mock.overrides.push((m, url) => {
+  mock.overrides.push((m, url, signal) => {
     if (held || m !== method || url !== path) return null;
     held = true;
     return new Promise((resolve, reject) => {
       answer = resolve;
       fail = reject;
+      signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
     });
   });
   await ask();
@@ -638,6 +656,55 @@ describe("an answer to a request of an earlier session", () => {
     expect(document.title).not.toContain("another");
   });
 
+  it("neither shows the vault of then after an action that reads the state again", async () => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await startedUp(mock);
+    const then = { ...mock.server.dir.info(), sync: null };
+    const late = await secondStart(mock, "GET", "/api/state", async () => {
+      await user.click(screen.getByRole("button", { name: "Browsers" }));
+      const hosts = await within(await screen.findByRole("dialog", { name: "Browsers" })).findByRole("region", { name: "Browser connection" });
+      await user.click(within(hosts).getByRole("button", { name: "Set up browsers" }));
+    });
+    await late.answers(answer(200, { ...then, vault: { ...then.vault, name: "another" } }));
+    expect(document.title).not.toContain("another");
+  });
+
+  it.each([
+    [400, { error: "Refused then", reason: "UNKNOWN_THEN" }],
+    [404, { error: "Refused then" }],
+    [409, { error: "Refused then", reason: "VAULT_READ_ONLY" }],
+    [409, { error: "Refused then", reason: "ENTRY_CHANGED" }],
+  ])("does not show its text in the dialog that is open: %s %o", async (status, body) => {
+    const mock = installMock();
+    const user = userEvent.setup();
+    renderApp();
+    await waitForVault();
+    await screen.findByText("github.com");
+    let dialog!: HTMLElement;
+    const late = await secondStart(mock, "POST", "/api/entries/login", async () => {
+      await user.click(screen.getAllByRole("button", { name: /New entry/ })[0]!);
+      dialog = await screen.findByRole("dialog", { name: "New entry" });
+      await user.type(within(dialog).getByLabelText("Site"), "example.com");
+      await user.click(within(dialog).getByRole("button", { name: "Create entry" }));
+    });
+    await late.answers(answer(status, body));
+    expect(dialog.isConnected).toBe(true);
+    expect(within(dialog).queryAllByRole("alert").map((alert) => alert.textContent).join("")).toBe("");
+    await user.click(within(dialog).getByRole("button", { name: "Create entry" })); // it may simply be sent again
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
+  });
+
+  it("does not leave the list empty: it is asked for again", async () => {
+    const mock = installMock();
+    const late = await secondStart(mock, "GET", "/api/entries", renderApp);
+    await late.answers(answer(423, { error: "Locked", state: "LOCKED" }));
+    await screen.findByText("github.com");
+    expect(mock.callsTo("GET", "/api/entries")).toHaveLength(2);
+  });
+
   it("does not say that the passphrase typed now is wrong", async () => {
     const mock = installMock({ initial: "locked" });
     const user = userEvent.setup();
@@ -684,7 +751,7 @@ describe("an answer to a request of an earlier session", () => {
     expect(window.sessionStorage.getItem(TOKEN_KEY)).toBeNull();
   });
 
-  it.each(["answers", "is locked", "is lost"])("does not count as the lock of this one, which is asked for again: %s", async (how) => {
+  it.each(["answers", "is locked", "is lost", "never comes"])("does not count as the lock of this one, which is asked for again: %s", async (how) => {
     const mock = installMock();
     const user = userEvent.setup();
     renderApp();
@@ -692,8 +759,8 @@ describe("an answer to a request of an earlier session", () => {
     const late = await secondStart(mock, "POST", "/api/lock", () => user.click(screen.getByRole("button", { name: /^Lock/ })));
     // the app that answers is not the one that runs now
     if (how === "is lost") await late.fails();
-    else await late.answers(how === "answers" ? new Response(null, { status: 204 }) : answer(423, { error: "Locked", state: "LOCKED" }));
-    await screen.findByLabelText("Master passphrase");
+    else if (how !== "never comes") await late.answers(how === "answers" ? new Response(null, { status: 204 }) : answer(423, { error: "Locked", state: "LOCKED" }));
+    await screen.findByLabelText("Master passphrase", {}, { timeout: 4000 }); // without an answer: with the next tick
     expect(mock.callsTo("POST", "/api/lock")).toHaveLength(2);
     expect(mock.server.dir.info().state).toBe("LOCKED");
   });

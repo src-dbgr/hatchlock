@@ -285,21 +285,30 @@ function superseded(): ApiError {
   return err;
 }
 
-/** `err` as the failure of a request that was sent with `token`, which a second start may have replaced since. */
+/** True if a second start has handed over another token than `token` since. */
+const replaced = (token: string): boolean => sessionToken !== null && sessionToken !== token;
+
+/**
+ * `err` as the failure of a request that was sent with `token`. If that one was replaced since, only this is said:
+ * whoever looks at the status, the kind or the reason would take an answer of the app that ran before for one of now.
+ */
 function ofSession(token: string, err: ApiError): ApiError {
-  err.superseded = sessionToken !== null && sessionToken !== token;
-  return err;
+  if (!replaced(token)) return err;
+  const late = new ApiError(0, fallbackMessage(0));
+  late.superseded = true;
+  return late;
 }
 
 /**
- * Aborts `signal` after `limit` seconds, or when `end` is called. The limit counts ticks of a timer, which
- * stand still while the computer sleeps, so a tab that wakes up does not find it over.
+ * Aborts `signal` after `limit` seconds, when `end` is called, or with the next tick once `over` is true. The
+ * limit counts ticks of a timer, which stand still while the computer sleeps, so a tab that wakes up does not
+ * find it over.
  */
-function timeLimit(limit: number): { signal: AbortSignal; end: () => void } {
+function timeLimit(limit: number, over: () => boolean = () => false): { signal: AbortSignal; end: () => void } {
   const abort = new AbortController();
   let seconds = 0;
   const timer = setInterval(() => {
-    if (++seconds >= limit) abort.abort();
+    if (++seconds >= limit || over()) abort.abort();
   }, 1000);
   return {
     signal: abort.signal,
@@ -770,10 +779,11 @@ export const api = {
 
   /**
    * Locks the vault; not sent if `wanted` says after the server's proof that it is out of date. Without an
-   * answer it fails after LOCK_TIMEOUT_SECONDS.
+   * answer it fails after LOCK_TIMEOUT_SECONDS, or soon after a second start: the app that runs now is to be asked.
    */
   lock: async (wanted?: () => boolean): Promise<void> => {
-    const limit = timeLimit(LOCK_TIMEOUT_SECONDS);
+    const token = sessionToken;
+    const limit = timeLimit(LOCK_TIMEOUT_SECONDS, () => token !== null && replaced(token));
     try {
       await request("POST", "/api/lock", { kind: "none" }, {}, wanted, limit.signal);
     } finally {
