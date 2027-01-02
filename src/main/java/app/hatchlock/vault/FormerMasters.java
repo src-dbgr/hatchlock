@@ -17,7 +17,8 @@ import java.util.List;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
 /**
- * The master slots that the vault had in its former epochs, or that waited there for the user: whoever has the former key may
+ * The master slots that the vault had in its former epochs, or that waited there for the user, and those of re-keys that the user decided
+ * against: whoever has the former key may
  * know their passphrases, so none of them may open what is taken for a re-key (concept folder-sync 7.2 step 3). They wrap former data
  * keys, so they are kept only sealed under the vault's present key.
  */
@@ -38,7 +39,7 @@ final class FormerMasters {
     }
 
     /**
-     * With those of the epoch that ends. If there are too many, those that waited go first, for other computers can bring any number of
+     * With those of an epoch that ends, or that is given up. If there are too many, those that waited go first, for other computers can bring any number of
      * them; then the oldest.
      *
      * @param complete whether {@code waiting} is all that waited
@@ -46,7 +47,11 @@ final class FormerMasters {
     static List<Former> and(List<Former> before, String epoch, Envelope.UnlockSlot own, List<Envelope.UnlockSlot> waiting,
                             boolean complete) {
         List<Former> next = new ArrayList<>(before);
-        next.removeIf(one -> one.epoch().equals(epoch));
+        List<Envelope.UnlockSlot> now = new ArrayList<>(waiting);
+        now.add(own);
+        next.removeIf(one -> one.epoch().equals(epoch) && now.stream().anyMatch(slot -> SyncJoin.isSame(slot, one.slot())));
+        // from when this vault was in the epoch before, or kept its own beside it: the passphrase was changed there since
+        next.replaceAll(one -> one.epoch().equals(epoch) ? new Former(epoch, one.slot(), false, false) : one);
         next.add(new Former(epoch, own, true, complete));
         waiting.forEach(slot -> next.add(new Former(epoch, slot, false, false)));
         while (next.size() > MAX) {

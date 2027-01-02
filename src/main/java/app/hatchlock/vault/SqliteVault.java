@@ -7008,7 +7008,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             throw new CatchUpRefusedException(CatchUpRefusedException.Reason.ANOTHER_SNAPSHOT, verified.file());
         }
         // not those before it that it names: nothing but its own word says that they are re-keys of this vault
-        identity.keep(record -> record.givingUp(List.of(verified.epoch())));
+        LiveState live = liveState();
+        List<FormerMasters.Former> former = FormerMasters.and(formerMasters(live), verified.epoch(),
+                unlockSlotOf(masterSlotOf(verified.rows.slots())), List.of(), true);
+        String sealed = FormerMasters.seal(former, recordKey, live.syncId(), live.epoch(), random);
+        identity.keep(record -> record.remembering(List.of(sealed)).givingUp(List.of(verified.epoch())));
     }
 
     /** After the commit of {@link #takeOverEpoch}: the open vault and this computer's files follow the vault file. */

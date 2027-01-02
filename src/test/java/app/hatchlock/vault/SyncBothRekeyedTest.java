@@ -254,6 +254,33 @@ class SyncBothRekeyedTest extends HeldSlots {
         }
     }
 
+    /** The same for the one that the user decided against without ever being in it. */
+    @Test
+    void whatWasDecidedAgainstIsNoPassEither() throws Exception {
+        rekeyBoth();
+        Slot theirs = slot(pc, SlotKind.MASTER);
+        String epoch = pc.liveStateForTest().epoch();
+        keepOwn(mac, null, PCS);
+        SqliteVault.CatchUpStart start = mac.startCatchUp();
+        try {
+            FormerMasters.Former last = start.former().getLast();
+            assertEquals(epoch, last.epoch());
+            assertArrayEquals(theirs.wrapped(), last.slot().wrapped());
+            rules(start, PCS).opened(epoch, last.slot());
+            refused(Reason.FORMER_MASTER, () -> rules(start, PCS).opened("0123456789abcdef", last.slot()));
+            refused(Reason.FORMER_MASTER, () -> rules(start, MASTER).opened("0123456789abcdef", last.slot()));
+        } finally {
+            mac.endCatchUp(start);
+        }
+        try (SqliteVault thief = thiefWith("mac", MACS)) {
+            forge(thief, MACS, PCS);
+            refused(Reason.FORMER_MASTER, () -> preview(mac, fileOf(thief), PCS));
+        }
+        CatchUpPreview real = preview(mac, fileOf(pc), PCS);
+        assertTrue(real.givenUp());
+        assertFalse(real.formerUnknown());
+    }
+
     private static SyncCatchUp rules(SqliteVault.CatchUpStart start, String master) {
         return new SyncCatchUp(start, false, secret(master), null, null, () -> {
         });
@@ -532,6 +559,17 @@ class SyncBothRekeyedTest extends HeldSlots {
             all = FormerMasters.and(all, epoch, slots(1).getFirst(), List.of(), true);
         }
         assertEquals("[b true false, c true false, d true true, e true true, f true true, g true true]", text(all));
+    }
+
+    @Test
+    void anEarlierPassphraseOfTheSameEpochStays() {
+        Envelope.UnlockSlot first = slots(1).getFirst();
+        Envelope.UnlockSlot second = new Envelope.UnlockSlot(new byte[16], 1, new byte[4], new byte[161]);
+        List<FormerMasters.Former> all = FormerMasters.and(List.of(), "a", first, List.of(), true);
+        assertEquals("[a true true]", text(FormerMasters.and(all, "a", first, List.of(), true)));
+        all = FormerMasters.and(all, "a", second, List.of(), true);
+        assertEquals("[a false false, a true true]", text(all));
+        assertTrue(SyncJoin.isSame(first, all.getFirst().slot()) && SyncJoin.isSame(second, all.getLast().slot()));
     }
 
     private static String text(List<FormerMasters.Former> all) {
