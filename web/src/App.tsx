@@ -2,14 +2,16 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, ApiError, forgetProof, isFatal, setSessionToken } from "./api/client";
 import type { StateInfo } from "./api/types";
 import { JoinRunningDialog, joinRuns } from "./components/JoinVaultDialog";
+import { OtherRekeyOutcome } from "./components/OtherRekeyView";
 import { AlertIcon, PowerIcon } from "./components/Icons";
 import { ToastRegion, useToasts } from "./components/Toasts";
-import { AppContext, type AppServices } from "./context";
+import { AppContext, type AppServices, type WatchedRekey } from "./context";
 import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
 import { useI18n } from "./i18n";
 import { awayNotice, lockedMessage } from "./lib/format";
 import { RepromptCancelled } from "./lib/reprompt";
 import { forgetToken, goneReason, leaveAfterStop, RETRY_DELAY_MS, type GoneReason } from "./lib/stopped";
+import { loadRekeyRecords, saveRekeyRecords, withEvent, type RekeyEvent } from "./lib/rekeyRecord";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
@@ -374,12 +376,35 @@ export function App() {
     }
   }, [clipboard, handleError]);
 
+  // A decision on another computer's re-key (components/OtherRekeyView): followed here, since a lock or a reload of the page
+  // takes the dialog away while the vault may be getting another master passphrase.
+  const [rekeys, setRekeys] = useState(loadRekeyRecords);
+  const [watched, setWatched] = useState<WatchedRekey | null>(() => {
+    const running = Object.entries(rekeys).find(([, record]) => record.job !== null);
+    if (running === undefined) return null;
+    const [vault, { decision, job }] = running;
+    return { vault, decision, first: { result: "RUNNING", job: job!, found: null, taken: null } };
+  });
+  /** Raised after a take-over that this page did not see: the list of entries is another one. */
+  const [vaultChanges, setVaultChanges] = useState(0);
+  useLayoutEffect(() => saveRekeyRecords(rekeys), [rekeys]);
+  const trackRekey = useCallback((vault: string, event: RekeyEvent) => setRekeys((records) => withEvent(records, vault, event)), []);
+  // From the lock screen into the vault, by whatever way: whoever is in knows what opens it.
+  const lockedOut = useRef(false);
+  const openVault = info?.state === "UNLOCKED" ? info.vault.name : null;
+  useEffect(() => {
+    if (screen.kind === "locked" || screen.kind === "recover") lockedOut.current = true;
+    if (screen.kind !== "vault" || openVault === null || !lockedOut.current) return;
+    lockedOut.current = false;
+    setRekeys((records) => (Object.hasOwn(records, openVault) && records[openVault]!.changed !== null ? withEvent(records, openVault, { kind: "over" }) : records));
+  }, [screen.kind, openVault]);
+
   const services = useMemo<AppServices | null>(
     () =>
       info === null
         ? null
-        : { info, clipboard, notify, handleError, lock, quit, refreshInfo, waitForJoin: () => setJoins(true), reload: () => refresh() },
-    [info, clipboard, notify, handleError, lock, quit, refreshInfo, refresh],
+        : { info, clipboard, notify, handleError, lock, quit, refreshInfo, waitForJoin: () => setJoins(true), trackRekey, waitForRekey: setWatched, reload: () => refresh() },
+    [info, clipboard, notify, handleError, lock, quit, refreshInfo, trackRekey, refresh],
   );
 
   const vaultName = info?.vault.name;
@@ -435,11 +460,21 @@ export function App() {
     if (services === null) return <LoadingScreen />;
     return (
       <AppContext.Provider value={services}>
+        {watched !== null ? (
+          <OtherRekeyOutcome
+            key={watched.first.job}
+            watched={watched}
+            shows={screen.kind === "vault" && openVault === watched.vault}
+            onVaultChanged={() => setVaultChanges((n) => n + 1)}
+            onDone={() => setWatched(null)}
+          />
+        ) : null}
         {joins ? <JoinRunningDialog onClose={() => setJoins(false)} /> : null}
         {screen.kind === "create" ? <CreateVault key={info?.vault.name} onCreated={() => void refresh()} /> : null}
         {screen.kind === "locked" ? (
           <Unlock
             notice={screen.notice}
+            rekeyed={info !== null && Object.hasOwn(rekeys, info.vault.name) ? rekeys[info.vault.name]!.changed : null}
             onUnlocked={() => {
               unlockedRef.current = true;
               void refresh();
@@ -456,7 +491,7 @@ export function App() {
           />
         ) : null}
         {screen.kind === "tooNew" ? <TooNew /> : null}
-        {screen.kind === "vault" ? <Vault key={info?.vault.name} /> : null}
+        {screen.kind === "vault" ? <Vault key={info?.vault.name} changes={vaultChanges} /> : null}
       </AppContext.Provider>
     );
   }

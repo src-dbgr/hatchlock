@@ -143,7 +143,7 @@ describe("a file with an unknown key", () => {
     const { user, dialog } = await openSync();
     expect(await within(dialog).findByText(/made with a key that this vault does not know/)).toBeTruthy();
     expect(within(dialog).getByText("under the name of iMac")).toBeTruthy();
-    expect(within(dialog).getByText(/Keep this vault until/)).toBeTruthy();
+    expect(within(dialog).getByText(/take the re-keyed vault over/)).toBeTruthy();
     expect(within(dialog).queryByText(/The folder also holds files/)).toBeNull();
     expect(dialog.textContent).not.toContain("\u202E");
     expect({ violations: await axeViolations() }).toEqual({ violations: [] });

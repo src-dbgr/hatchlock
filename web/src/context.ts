@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
-import type { StateInfo } from "./api/types";
+import type { RekeyAnswer, StateInfo } from "./api/types";
 import type { SecretClipboard } from "./lib/clipboard";
+import type { RekeyEvent } from "./lib/rekeyRecord";
 
 export type ToastTone = "info" | "success" | "error";
 
@@ -8,6 +9,13 @@ export type ToastTone = "info" | "success" | "error";
 export interface ToastAction {
   label: string;
   onSelect: () => void;
+}
+
+/** A decision on another computer's re-key that the app waits for. */
+export interface WatchedRekey {
+  vault: string;
+  decision: "take" | "keep";
+  first: RekeyAnswer;
 }
 
 export interface AppServices {
@@ -22,6 +30,10 @@ export interface AppServices {
   refreshInfo: () => Promise<void>;
   /** A join of a synced vault goes on, and the dialog that waited for it is gone: the app waits for it instead. */
   waitForJoin: () => void;
+  /** Follows a decision on another computer's re-key, which outlives its dialog and the page. */
+  trackRekey: (vault: string, event: RekeyEvent) => void;
+  /** The dialog of a decision is gone: the app waits for the outcome and tells it. */
+  waitForRekey: (decision: WatchedRekey) => void;
   /** Re-reads GET /api/state and shows the matching screen (after switching vaults). */
   reload: () => Promise<void>;
 }

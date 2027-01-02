@@ -37,7 +37,7 @@ export function RekeyDialog({
   onNewRecoveryCode: () => void;
   onOpenRotation: () => void;
 }) {
-  const { info, notify, handleError, refreshInfo } = useApp();
+  const { info, notify, handleError, refreshInfo, trackRekey } = useApp();
   const { t, rich } = useI18n();
   const ro = useReadOnlyControl();
   const [step, setStep] = useState<Step>("known");
@@ -178,6 +178,7 @@ export function RekeyDialog({
     setBusy(true);
     try {
       const done = await api.rekey({ master: form.master, keyFile: form.bytes }, form.choice, form.next, consent, groups);
+      trackRekey(info.vault.name, { kind: "over" }); // what the lock screen was to say of the passphrase is outdated
       clearAll();
       setOffer(null);
       setOutcome(done);

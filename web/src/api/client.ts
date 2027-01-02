@@ -36,6 +36,7 @@ import type {
   PolicyStrength,
   ReEntry,
   RecoveryOffer,
+  RekeyAnswer,
   RekeyOutcome,
   RotationList,
   ForgetOutcome,
@@ -715,6 +716,20 @@ export const api = {
   joinVault: async (join: JoinRequest, keyFile: Uint8Array | null, master: string): Promise<JoinResult> =>
     json<JoinResult>(await sendSecret("POST", "/api/sync/join",
       buildSecretFrame([join.name, join.folder, join.file, join.epoch, join.label, keyFile, master]))),
+
+  /**
+   * Looks at the re-key of another computer and changes nothing. `file`: its name, or "". `keyFile` and `master`: those chosen
+   * at the re-key; `ownKeyFile`: that of this vault. RUNNING: ask rekeyResult.
+   */
+  previewRekey: async (file: string, keyFile: Uint8Array | null, ownKeyFile: Uint8Array | null, master: string): Promise<RekeyAnswer> =>
+    json<RekeyAnswer>(await sendSecret("POST", "/api/sync/rekey/preview", buildSecretFrame([file, keyFile, ownKeyFile, master]))),
+
+  /** Takes over what previewRekey found, or keeps this computer's own re-key. RUNNING: ask rekeyResult. */
+  decideRekey: async (decision: "take" | "keep", reEntry: ReEntry, id: string, keyFile: Uint8Array | null, master: string): Promise<RekeyAnswer> =>
+    json<RekeyAnswer>(await sendSecret("POST", `/api/sync/rekey/${decision}`, buildSecretFrame([...reEntryFields(reEntry), id, keyFile, master]))),
+
+  /** What became of one of the two; an error if it failed. No activity for the auto-lock. */
+  rekeyResult: async (job: string): Promise<RekeyAnswer> => json<RekeyAnswer>(await request("GET", `/api/sync/rekey/${encodeURIComponent(job)}`)),
 
   /** What became of the last join; an error if it failed. No activity for the auto-lock. */
   joinResult: async (): Promise<JoinResult> => json<JoinResult>(await request("GET", "/api/sync/join")),

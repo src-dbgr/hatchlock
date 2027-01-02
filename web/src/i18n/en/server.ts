@@ -167,6 +167,7 @@ export const server = {
   "server.SYNC_SETUP_REFUSED.NAME_A_FILE": "Hatchlock could not decide which file to open. Choose the file of one of your computers.",
   "server.SYNC_SETUP_REFUSED.NOT_ALL_TRIED":
     "No file opened, but not all could be tried. Check the master passphrase and the key file, wait until your sync service has finished, or choose a file.",
+  "server.SYNC_SETUP_REFUSED.REMOVED": "This computer was removed from the sync on another computer. Nothing was changed.",
   "server.SYNC_REKEY_REFUSED": "This file cannot be taken over. Nothing was changed.",
   "server.SYNC_REKEY_REFUSED.FORMER_MASTER":
     "This master passphrase is from before the re-key. Type the one that was chosen for it. If the former one really opens the file, somebody may have forged it. Nothing was changed.",

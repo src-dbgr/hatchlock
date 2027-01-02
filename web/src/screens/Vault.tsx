@@ -54,7 +54,8 @@ type DialogState =
   | { kind: EntryAction; entry: Entry }
   | null;
 
-export function Vault() {
+/** `changes`: another number than before says that the entries were replaced without this screen. */
+export function Vault({ changes }: { changes: number }) {
   const { info, notify, handleError, lock, quit, refreshInfo } = useApp();
   const { t, language } = useI18n();
   // A read-only vault: reading, copying and export stay; every writing action is disabled up front.
@@ -98,7 +99,7 @@ export function Vault() {
     return () => {
       cancelled = true;
     };
-  }, [handleError, loadCount, info.merges]);
+  }, [handleError, loadCount, info.merges, changes]);
 
   const held = useHeldSlots();
 
@@ -707,7 +708,7 @@ export function Vault() {
         ) : null}
         {dialog?.kind === "rotation" ? <RotationDialog onClose={closeDialog} entries={entries} onEntriesChanged={reloadEntries} /> : null}
         {dialog?.kind === "browsers" ? <BrowsersDialog onClose={closeDialog} /> : null}
-        {dialog?.kind === "sync" ? <SyncDialog held={held} onClose={closeDialog} /> : null}
+        {dialog?.kind === "sync" ? <SyncDialog held={held} onClose={closeDialog} onEntriesChanged={reloadEntries} onOpenRotation={() => setDialog({ kind: "rotation" })} /> : null}
         {dialog?.kind === "health" ? <HealthDialog focus={dialog.focus} onClose={closeDialog} onShow={showEntry} onTrashed={(trashed) => changeEntries((list) => list.filter((e) => e.id !== trashed.id))} /> : null}
         {dialog?.kind === "renameTag" ? <RenameTagDialog tag={dialog.tag} count={dialog.count} onClose={closeDialog} onRenamed={tagRenamed} /> : null}
         {dialog?.kind === "quit" ? (

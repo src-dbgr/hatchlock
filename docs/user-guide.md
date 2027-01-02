@@ -432,9 +432,15 @@ if it has one).
   [the command line](cli.md). There a vault syncs only while such a command runs.
 - A vault that syncs cannot be re-keyed: stop syncing on all computers first.
 - **"Was this vault re-keyed on another computer?"** A file in the folder is made with a key that this vault does not know. Until you decide, changes
-  of the other computers are not taken in; those made here still go into the folder. If you re-keyed the vault elsewhere, they do not reach the re-keyed
-  one: stop syncing here, add the synced vault anew with its new master passphrase, and keep this vault until you have carried its changes over by
-  hand. If nobody re-keyed it, someone else put the file there: choose *Ignore…* beside it in the **Sync** dialog of the app (the command line only tells).
+  of the other computers are not taken in; those made here still go into the folder.
+  - If you re-keyed the vault elsewhere: choose *Look at the re-keyed vault…* in the **Sync** dialog of the app and enter the master passphrase that you chose
+    at the re-key. Hatchlock shows what the file says and what would change here. *Take over* asks for the master passphrase of this computer. Afterwards only the
+    master passphrase and the recovery code from the re-key are valid here. Entries that only this computer has, or that differ, are added for
+    review: change their passwords, since they were protected by the former key until now.
+  - If you re-keyed the vault on both computers, only one of the two can stay, and you choose which.
+  - If nobody re-keyed it, someone else put the file there: choose *Ignore…* beside it.
+
+  The command line only tells about such files.
 
 ## Share some logins with someone
 
