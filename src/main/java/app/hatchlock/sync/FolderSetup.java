@@ -33,10 +33,15 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
  * @param heard     the latest snapshot of each other device that this computer merged
  * @param ignored   SHA-256 of files with an unknown epoch that the user ignores, 64 hex digits each, the latest last
  * @param strangers the files of an unknown epoch that pause the sync until the user decides, one per name
+ * @param givenUp   epochs of re-keys that the user decided against on this computer, the latest last: their files do not pause
+ *                  the sync. Only here: in the vault, whoever has its key could end the pause that a later re-key causes
+ * @param former    the master slots of the vault's former epochs, sealed under its present key, in hex; around a change of the key a
+ *                  second one, sealed under the next key
  */
 public record FolderSetup(String vault, String folder, String exchange, String label, String epoch,
                           List<Publish> publishes, List<String> retire, WaitingMaster waiting, List<String> known,
-                          SortedMap<String, Heard> heard, List<String> ignored, List<Stranger> strangers) {
+                          SortedMap<String, Heard> heard, List<String> ignored, List<Stranger> strangers,
+                          List<String> givenUp, List<String> former) {
 
     /**
      * A merged snapshot of another device. Only for the user, and only as long as the vault says the same of that device.
@@ -53,12 +58,15 @@ public record FolderSetup(String vault, String folder, String exchange, String l
     static final int MAX_PUBLISHES = 16;
     static final int MAX_IGNORED = 64;
     static final int MAX_STRANGERS = 16;
+    static final int MAX_GIVEN_UP = 64;
+    private static final int MAX_FORMER = 16 * 1024;
     private static final List<String> KEYS =
             List.of("vault", "folder", "exchange", "label", "epoch", "publishes", "retire");
     private static final Pattern DEVICE = Pattern.compile("[0-9a-f]{8}");
     private static final Pattern EPOCH = Pattern.compile("[0-9a-f]{16}");
     private static final Pattern MARK = Pattern.compile("[0-9a-f]{32}");
     private static final Pattern IDENT = Pattern.compile("[0-9a-f]{64}");
+    private static final Pattern SEALED = Pattern.compile("([0-9a-f]{2})+");
 
     public FolderSetup {
         publishes = List.copyOf(publishes);
@@ -66,6 +74,8 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         known = List.copyOf(known);
         ignored = List.copyOf(ignored);
         strangers = List.copyOf(strangers);
+        givenUp = List.copyOf(givenUp);
+        former = List.copyOf(former);
         heard = Collections.unmodifiableSortedMap(new TreeMap<>(heard));
     }
 
@@ -85,7 +95,7 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         if (next.size() > MAX_PUBLISHES) {
             next.removeFirst();
         }
-        return new FolderSetup(vault, folder, exchange, label, inEpoch, next, retire, waiting, known, heard, ignored, strangers);
+        return new FolderSetup(vault, folder, exchange, label, inEpoch, next, retire, waiting, known, heard, ignored, strangers, givenUp, former);
     }
 
     /** For a new device id in the place of {@code old}. */
@@ -97,19 +107,19 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         if (ids.size() > SyncMerge.MAX_DEVICES) { // more than a registry holds
             ids.removeFirst();
         }
-        return new FolderSetup(vault, folder, exchange, label, live.epoch(), List.of(), ids, waiting, known, heard, ignored, strangers);
+        return new FolderSetup(vault, folder, exchange, label, live.epoch(), List.of(), ids, waiting, known, heard, ignored, strangers, givenUp, former);
     }
 
     FolderSetup waitingFor(WaitingMaster master) {
-        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, master, known, heard, ignored, strangers);
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, master, known, heard, ignored, strangers, givenUp, former);
     }
 
     FolderSetup knowing(List<String> devices) {
-        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, devices, heard, ignored, strangers);
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, devices, heard, ignored, strangers, givenUp, former);
     }
 
     FolderSetup hearing(SortedMap<String, Heard> devices) {
-        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, known, devices, ignored, strangers);
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, known, devices, ignored, strangers, givenUp, former);
     }
 
     /** Without this file, its content ignored if it is known; the one that was ignored first gives way if there are too many. */
@@ -123,7 +133,7 @@ public record FolderSetup(String vault, String folder, String exchange, String l
             next.removeFirst();
         }
         return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, known, heard, next,
-                strangers.stream().filter(one -> !one.equals(file)).toList());
+                strangers.stream().filter(one -> !one.equals(file)).toList(), givenUp, former);
     }
 
     /**
@@ -131,13 +141,14 @@ public record FolderSetup(String vault, String folder, String exchange, String l
      * it is found once they are ignored. One under the name of a computer takes the place of one that is not.
      *
      * @param computers the names that the files of the registered computers have
+     * @param chain     the vault's epochs: a file of one of them pauses no more, and takes no room
      */
-    FolderSetup pausedBy(Stranger file, java.util.Set<String> computers) {
+    FolderSetup pausedBy(Stranger file, java.util.Set<String> computers, List<String> chain) {
         if (strangers.contains(file)) {
             return this;
         }
         List<Stranger> next = new ArrayList<>(strangers);
-        next.removeIf(one -> one.file().equals(file.file()));
+        next.removeIf(one -> one.file().equals(file.file()) || chain.contains(one.epoch()));
         if (next.size() == MAX_STRANGERS && computers.contains(file.file())) {
             next.stream().filter(one -> !computers.contains(one.file())).reduce((a, b) -> b).ifPresent(next::remove);
         }
@@ -145,7 +156,22 @@ public record FolderSetup(String vault, String folder, String exchange, String l
             return this;
         }
         next.add(file);
-        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, known, heard, ignored, next);
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, known, heard, ignored, next, givenUp, former);
+    }
+
+    /** With these epochs given up, and without the files of them that pause the sync. The ones given up first give way. */
+    FolderSetup givingUp(List<String> epochs) {
+        List<String> next = new ArrayList<>(givenUp);
+        next.removeAll(epochs);
+        next.addAll(epochs);
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, known, heard, ignored,
+                strangers.stream().filter(one -> !epochs.contains(one.epoch())).toList(),
+                next.subList(Math.max(0, next.size() - MAX_GIVEN_UP), next.size()), former);
+    }
+
+    FolderSetup remembering(List<String> sealed) {
+        return new FolderSetup(vault, folder, exchange, label, epoch, publishes, retire, waiting, known, heard, ignored, strangers,
+                givenUp, sealed);
     }
 
     Obj toJson() {
@@ -167,6 +193,12 @@ public record FolderSetup(String vault, String folder, String exchange, String l
         }
         if (!strangers.isEmpty()) {
             json = Json.with(json, "strangers", new JsonValue.Arr(strangers.stream().map(one -> (JsonValue) one.toJson()).toList()));
+        }
+        if (!givenUp.isEmpty()) {
+            json = Json.with(json, "givenUp", SyncState.strArray(givenUp));
+        }
+        if (!former.isEmpty()) {
+            json = Json.with(json, "former", SyncState.strArray(former));
         }
         if (heard.isEmpty()) {
             return json;
@@ -215,14 +247,30 @@ public record FolderSetup(String vault, String folder, String exchange, String l
             }
             require(!strangers.isEmpty() && strangers.size() <= MAX_STRANGERS);
         }
+        List<String> givenUp = new ArrayList<>();
+        if (json.keys().contains("givenUp")) {
+            for (JsonValue item : ((JsonValue.Arr) json.get("givenUp")).items()) {
+                givenUp.add(text(EPOCH, item));
+            }
+            require(!givenUp.isEmpty() && givenUp.size() <= MAX_GIVEN_UP);
+        }
+        List<String> former = new ArrayList<>();
+        if (json.keys().contains("former")) {
+            for (JsonValue item : ((JsonValue.Arr) json.get("former")).items()) {
+                require(((Str) item).value().length() <= MAX_FORMER);
+                former.add(text(SEALED, item));
+            }
+            require(!former.isEmpty() && former.size() <= 2);
+        }
         WaitingMaster waiting = json.keys().contains("waiting") ? WaitingMaster.of((Obj) json.get("waiting")) : null;
         require(json.members().size() == KEYS.size() + (waiting == null ? 0 : 1) + (known.isEmpty() ? 0 : 1)
                 + (heard.isEmpty() ? 0 : 1) + (ignored.isEmpty() ? 0 : 1) + (strangers.isEmpty() ? 0 : 1)
+                + (givenUp.isEmpty() ? 0 : 1) + (former.isEmpty() ? 0 : 1)
                 && json.keys().containsAll(KEYS)
                 && publishes.size() <= MAX_PUBLISHES);
         return new FolderSetup(text(MARK, json.get("vault")), ((Str) json.get("folder")).value(),
                 ((Str) json.get("exchange")).value(), ((Str) json.get("label")).value(),
-                text(EPOCH, json.get("epoch")), publishes, retire, waiting, known, heard, ignored, strangers);
+                text(EPOCH, json.get("epoch")), publishes, retire, waiting, known, heard, ignored, strangers, givenUp, former);
     }
 
     private static List<String> devices(JsonValue value) {

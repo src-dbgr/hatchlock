@@ -179,7 +179,7 @@ class SyncCatchUpTest extends HeldSlots {
         assertFalse(found.concurrent() || found.fromRemoved() || found.thisComputerRemoved() || found.needsKeyFile() || found.tooMany());
         assertEquals(List.of(), found.others());
         assertEquals(List.of(), found.unread());
-        assertFalse(found.waitingUnknown());
+        assertFalse(found.formerUnknown());
         assertEquals(SyncCycle.Problem.OTHER_KEY, new SyncCycle(pc, InstantSource.system()).run().problem(), "the pause goes on");
     }
 
@@ -367,7 +367,7 @@ class SyncCatchUpTest extends HeldSlots {
     void aMissingIndexIsTold() throws Exception {
         rekeyTheMac();
         Files.delete(DeviceIdentity.indexFile(pc.syncConfigForTest()));
-        assertTrue(preview(NEW).waitingUnknown());
+        assertTrue(preview(NEW).formerUnknown());
     }
 
     // ---- other files

@@ -441,14 +441,6 @@ class SyncTakeOverTest extends HeldSlots {
         assertEquals(mac.slotsForTest(), pc.slotsForTest());
     }
 
-    @Test
-    void bothWereRekeyed() throws Exception {
-        rekey(pc, MASTER, "the one of the pc");
-        rekeyTheMac();
-        assertEquals(Reason.REKEYED_HERE, assertThrows(CatchUpRefusedException.class, this::take).reason());
-        reopenThePc("the one of the pc");
-    }
-
     /** Whoever had the former key gave the pc an entry with the id of a secret that the mac has. */
     @Test
     void anEntryWithARecordOfAnotherBecomesACopy() throws Exception {

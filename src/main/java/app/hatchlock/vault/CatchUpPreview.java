@@ -23,9 +23,10 @@ import java.util.List;
  * @param added               how many entries only this computer has: they are added
  * @param copies              how many entries differ here, or were deleted there: this computer's version is added as a copy
  * @param deletedHere         how many entries this computer deleted that are still there: they come back
- * @param waitingUnknown      whether nobody knows if other computers had set a master passphrase that this one has not taken over:
- *                            then the one typed may be a former one all the same. False is no proof: this computer may never have heard of one, or may
- *                            have lost its record of it earlier
+ * @param formerUnknown       whether this computer does not know every former master passphrase, or could not try one: of a former epoch of
+ *                            this vault, or one that other computers had set and that waits. Then the one typed may be a former one all the same, and
+ *                            only the user can tell. False is no proof: nobody remembers one that was changed without a re-key, and
+ *                            this computer may never have heard of one
  * @param others              other epochs in the folder that this vault never had and that the passphrase did not open, or that
  *                            were not tried: one of them may be the later one. {@code former} if this epoch replaced it
  * @param unread              files that could not be read
@@ -36,24 +37,28 @@ import java.util.List;
 public record CatchUpPreview(String epoch, String file, String deviceId, long seq, String ident, String device, String publishedAt, String rekeyedAt, boolean concurrent,
                              boolean fromRemoved, boolean thisComputerRemoved, boolean needsKeyFile,
                              RecoveryCodeInfo recoveryCode, List<SlotInfo> slots, int added, int copies, int deletedHere,
-                             boolean waitingUnknown, List<JoinChoiceException.Unopened> others, List<String> unread, boolean tooMany,
+                             boolean formerUnknown, List<JoinChoiceException.Unopened> others, List<String> unread, boolean tooMany,
                              List<String> earlier) {
 
     /**
      * Which snapshot the user said yes to.
      *
-     * @param file its name when it was shown, where it is looked for first
+     * @param file       its name when it was shown, where it is looked for first
+     * @param concurrent    whether the user was told that this computer re-keyed the vault as well
+     * @param formerUnknown whether the user was told that the passphrase may be a former one
      */
-    public record Shown(String file, String epoch, String deviceId, long seq, String ident, boolean fromRemoved) {
+    public record Shown(String file, String epoch, String deviceId, long seq, String ident, boolean fromRemoved, boolean concurrent,
+                        boolean formerUnknown) {
 
-        /** Whether this is the same one, whatever its file is called by now. */
-        boolean isSame(Shown other) {
+        /** Whether the user was shown this one with all its doubts, whatever its file is called by now. */
+        boolean isCoveredBy(Shown other) {
             return epoch.equals(other.epoch) && deviceId.equals(other.deviceId) && seq == other.seq && ident.equals(other.ident)
-                    && fromRemoved == other.fromRemoved;
+                    && fromRemoved == other.fromRemoved && concurrent == other.concurrent
+                    && (other.formerUnknown || !formerUnknown);
         }
     }
 
     public Shown shown() {
-        return new Shown(file, epoch, deviceId, seq, ident, fromRemoved);
+        return new Shown(file, epoch, deviceId, seq, ident, fromRemoved, concurrent, formerUnknown);
     }
 }

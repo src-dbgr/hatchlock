@@ -12,6 +12,8 @@ import app.hatchlock.vault.CatchUpRefusedException.Reason;
 import app.hatchlock.vault.SqliteVault.CatchUpStart;
 
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -38,11 +40,15 @@ final class SyncCatchUp implements SyncJoin.Rules {
     private Reason refused;
     private String refusedFile;
     private final Set<String> earlier = new TreeSet<>();
+    private final Set<String> doubtful = new HashSet<>();
+    private final List<Envelope.UnlockSlot> openedFormer = new ArrayList<>();
+    private final boolean named;
     private boolean idInUse;
 
-    private SyncCatchUp(CatchUpStart start, Secret master, KeyFile keyFile, KeyFile formerKeyFile, Runnable stillOpen) {
+    private SyncCatchUp(CatchUpStart start, boolean named, Secret master, KeyFile keyFile, KeyFile formerKeyFile, Runnable stillOpen) {
         this.stillOpen = stillOpen;
         this.start = start;
+        this.named = named;
         this.master = master;
         this.keyFile = keyFile;
         this.formerKeyFile = formerKeyFile;
@@ -56,7 +62,7 @@ final class SyncCatchUp implements SyncJoin.Rules {
 
     /**
      * @param file          the name of the file to try, or null. Needed if a {@link app.hatchlock.sync.SyncSetupException} says
-     *                      {@code NAME_A_FILE} or {@code NOT_ALL_TRIED}
+     *                      {@code NAME_A_FILE} or {@code NOT_ALL_TRIED}, or for one of an epoch that the user gave up here
      * @param keyFile       the key file of the new master passphrase, or null
      * @param formerKeyFile the key file of this vault's master passphrase, if that needs another one; else null
      * @throws CatchUpRefusedException  if the file is no re-key of this vault
@@ -92,12 +98,31 @@ final class SyncCatchUp implements SyncJoin.Rules {
     }
 
     /**
+     * Both computers re-keyed the vault, and the user keeps this one's (concept folder-sync 7.3): the other's files pause the sync no
+     * more. The vault does not change, and that one can still be taken over later. Everything is looked for and checked again.
+     *
+     * @param shown {@link CatchUpPreview#shown} of the preview that the user decided on. A later snapshot of that epoch will do
+     * @throws CatchUpRefusedException as for {@link #preview}, or if it is not that epoch any more
+     * @throws RefusedException        as for {@link #preview}
+     * @throws VaultStorageException   if it cannot be recorded; then nothing has changed
+     */
+    static void keepOwn(SqliteVault vault, CatchUpPreview.Shown shown, Secret master, KeyFile keyFile, KeyFile formerKeyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        find(vault, shown.file(), master, keyFile, formerKeyFile, name -> {
+        }, (start, found, hints) -> {
+            vault.keepOwnEpoch(start, found, hints, shown);
+            return null;
+        });
+    }
+
+    /**
      * What the headers in the folder say of this computer. Nothing vouches for them.
      *
      * @param earlier files with changes of this computer that the vault does not hold
      * @param idInUse whether a file of an epoch that this vault never had is under this computer's present id
+     * @param formerUnknown as in {@link CatchUpPreview#formerUnknown}
      */
-    record Hints(List<String> earlier, boolean idInUse) {
+    record Hints(List<String> earlier, boolean idInUse, boolean formerUnknown) {
     }
 
     private interface Then<T> {
@@ -107,10 +132,10 @@ final class SyncCatchUp implements SyncJoin.Rules {
     private static <T> T find(SqliteVault vault, String file, Secret master, KeyFile keyFile, KeyFile formerKeyFile,
                               Consumer<String> beforeRead, Then<T> then) throws WrongMasterException, WrongKeyFileException {
         CatchUpStart start = vault.startCatchUp();
-        SyncCatchUp rules = new SyncCatchUp(start, master, keyFile, formerKeyFile, () -> vault.requireSyncToken(start.token()));
+        SyncCatchUp rules = new SyncCatchUp(start, file != null, master, keyFile, formerKeyFile, () -> vault.requireSyncToken(start.token()));
         try (SyncJoin.One found = SyncJoin.findOne(rules, start.exchange(), file, master, keyFile, start.kdf(),
                 start.temporary(), beforeRead)) {
-            return then.run(start, found, new Hints(List.copyOf(rules.earlier), rules.idInUse));
+            return then.run(start, found, new Hints(List.copyOf(rules.earlier), rules.idInUse, rules.isFormerUnknown()));
         } finally {
             vault.endCatchUp(start);
         }
@@ -129,13 +154,14 @@ final class SyncCatchUp implements SyncJoin.Rules {
         }
         boolean unknown = !start.chain().contains(header.epochHex());
         idInUse |= unknown && header.devHex().equals(start.device());
-        return unknown;
+        return unknown && (named || !start.givenUp().contains(header.epochHex()));
     }
 
     /** Every doubt is a refusal: whoever has the former secrets chooses what the made-up snapshot asks for. */
     @Override
-    public void opened() {
+    public void opened(Envelope.UnlockSlot slot) {
         if (checked) {
+            requireNoneFormer(slot);
             return;
         }
         KeyFile own = keyFileFor(start.own());
@@ -146,21 +172,56 @@ final class SyncCatchUp implements SyncJoin.Rules {
             throw new CatchUpRefusedException(Reason.FORMER_MASTER, null);
         }
         boolean unsure = start.waiting().size() > MAX_WAITING;
-        for (Envelope.UnlockSlot slot : start.waiting().subList(0, Math.min(MAX_WAITING, start.waiting().size()))) {
-            SlotParams.Master params = SqliteVault.masterOf(slot);
-            KeyFile its = keyFileFor(slot);
+        for (Envelope.UnlockSlot waits : start.waiting().subList(0, Math.min(MAX_WAITING, start.waiting().size()))) {
+            SlotParams.Master params = SqliteVault.masterOf(waits);
+            KeyFile its = keyFileFor(waits);
             if (params == null || params.hasKeyFile() && its == null
                     || params.kdf().memoryKiB() > KdfParameters.DEFAULT.memoryKiB()) {
                 unsure = true;
-            } else if (opens(slot, its)) {
+            } else if (opens(waits, its)) {
                 throw new CatchUpRefusedException(Reason.FORMER_MASTER, null);
             }
         }
         if (unsure) {
             throw new CatchUpRefusedException(Reason.WAITING_MASTER, null);
         }
+        tryFormer();
         step(); // the last run may have taken long
         checked = true;
+        requireNoneFormer(slot);
+    }
+
+    /**
+     * But the very one that opened: an epoch that was given up here can still be taken over. Its id would not do, which anyone can copy
+     * onto a file with another key.
+     */
+    private void requireNoneFormer(Envelope.UnlockSlot slot) {
+        if (openedFormer.stream().anyMatch(former -> !SyncJoin.isSame(former, slot))) {
+            throw new CatchUpRefusedException(Reason.FORMER_MASTER, null);
+        }
+    }
+
+    /**
+     * Each is tried once. What cannot be tried is a doubt, and no refusal: whoever has the former key could bring a slot that nobody can
+     * try, and a computer that joined after a re-key never knew the former ones.
+     */
+    private void tryFormer() {
+        int most = Math.max(KdfParameters.DEFAULT.memoryKiB(), SqliteVault.masterOf(start.own()).kdf().memoryKiB());
+        for (FormerMasters.Former one : start.former()) {
+            SlotParams.Master params = SqliteVault.masterOf(one.slot());
+            KeyFile its = keyFileFor(one.slot());
+            if (params == null || params.hasKeyFile() && its == null || params.kdf().memoryKiB() > most) {
+                doubtful.add(one.epoch());
+            } else if (opens(one.slot(), its)) {
+                openedFormer.add(one.slot());
+            }
+        }
+    }
+
+    /** By this vault's chain alone, since the snapshot's says what its writer likes. */
+    private boolean isFormerUnknown() {
+        return !start.known() || !start.chain().subList(0, start.chain().size() - 1).stream().allMatch(epoch -> !doubtful.contains(epoch)
+                && start.former().stream().anyMatch(one -> one.epoch().equals(epoch) && one.own() && one.complete()));
     }
 
     private static boolean needsKeyFile(Envelope.UnlockSlot slot) {

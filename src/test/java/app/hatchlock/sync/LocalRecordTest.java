@@ -78,7 +78,8 @@ class LocalRecordTest {
             FolderSetup setup = record.folder();
             LocalRecord moved = new LocalRecord(record.counters(), new FolderSetup(setup.vault(), folder, setup.exchange(), setup.label(),
                     setup.epoch(), setup.publishes(), List.of(PEER, NEW), setup.waiting(), List.of("0000beef"), new java.util.TreeMap<>(java.util.Map.of(PEER, HEARD)),
-                    List.of("ab".repeat(32)), List.of(new Stranger("x \u2028\".hlsync", "ab".repeat(8), PEER, 3, "cd".repeat(32)))));
+                    List.of("ab".repeat(32)), List.of(new Stranger("x \u2028\".hlsync", "ab".repeat(8), PEER, 3, "cd".repeat(32))),
+                    List.of("ef".repeat(8)), List.of("00ff", "01")));
             LocalRecord read = LocalRecord.parse(moved.toText());
             assertEquals(moved.folder(), read.folder());
             assertEquals(moved.toText(), read.toText());
@@ -130,6 +131,41 @@ class LocalRecordTest {
         assertEquals(List.of(PEER, NEW), record.syncingThrough("0000beef", "/other", "vault", "Mac", live(ME, 7, 20)).folder().known());
         LiveState another = new LiveState("22".repeat(32), EPOCH, List.of(EPOCH), ME, 7, 20, Set.of(ME));
         assertEquals(List.of(), record.syncingThrough("0000beef", "/other", "vault", "Mac", another).folder().known());
+    }
+
+    @Test
+    void whatTheUserGaveUpAndTheFormerMastersStayWithTheSetupOfItsVault() {
+        Stranger one = new Stranger("one.hlsync", "ab".repeat(8), PEER, 3, "cd".repeat(32));
+        Stranger two = new Stranger("two.hlsync", "ef".repeat(8), PEER, 3, "cd".repeat(32));
+        LocalRecord record = syncing().pausedBy(one, Set.of(), List.of()).pausedBy(two, Set.of(), List.of()).remembering(List.of("00ff")).givingUp(List.of("ab".repeat(8)));
+        assertEquals(List.of(two), record.folder().strangers());
+        LiveState another = new LiveState("22".repeat(32), EPOCH, List.of(EPOCH), ME, 7, 20, Set.of(ME));
+        for (LocalRecord next : List.of(LocalRecord.parse(record.toText()), record.waitingFor(WAITING), record.knowing(List.of(PEER)),
+                record.hearing(new java.util.TreeMap<>()), record.ignoring(two, null), record.published(live(ME, 8, 21), IDENT),
+                record.renewed(NEW, live(ME, 7, 20)), record.pausedBy(one, Set.of(), List.of()),
+                record.syncingThrough(NEW, "/other", "vault", "Mac", live(ME, 7, 20)))) {
+            assertEquals(List.of("ab".repeat(8)), next.folder().givenUp());
+            assertEquals(List.of("00ff"), next.folder().former());
+        }
+        FolderSetup other = record.syncingThrough(NEW, "/other", "vault", "Mac", another).folder();
+        assertEquals(List.of(), other.givenUp());
+        assertEquals(List.of(), other.former());
+
+        LocalRecord full = syncing();
+        for (int i = 0; i < 16; i++) {
+            full = full.pausedBy(new Stranger(i + ".hlsync", "ab".repeat(8), PEER, 3, "cd".repeat(32)), Set.of(), List.of(EPOCH));
+        }
+        assertEquals(full, full.pausedBy(two, Set.of(), List.of(EPOCH)), "no room");
+        assertEquals(List.of(two), full.pausedBy(two, Set.of(), List.of("ab".repeat(8))).folder().strangers(), "those of a former epoch take none");
+
+        LocalRecord many = record;
+        for (int i = 0; i < 70; i++) {
+            many = many.givingUp(List.of(String.format("%016x", i)));
+        }
+        many = LocalRecord.parse(many.givingUp(List.of(String.format("%016x", 6))).toText());
+        assertEquals(64, many.folder().givenUp().size());
+        assertEquals(String.format("%016x", 7), many.folder().givenUp().getFirst());
+        assertEquals(String.format("%016x", 6), many.folder().givenUp().getLast());
     }
 
     private static final FolderSetup.Heard HEARD = new FolderSetup.Heard("c3a9000000000001", 7, java.time.Instant.parse("2026-12-14T10:02:00.123456789Z"));
