@@ -162,6 +162,8 @@ final class SyncCycle {
         private Key settled;
         private Instant readAt;
         private ExchangeFolder.Status status;
+        /** For {@code OTHER_EPOCH}: whether the header names a key that this vault had before. */
+        private boolean former;
         /** What the header says, of this device's own file only and only while files cannot be read in; anyone may have written it. */
         private Key claimed;
         private final Backoff failures = new Backoff();
@@ -186,9 +188,12 @@ final class SyncCycle {
             return now.equals(looked) && !at.isBefore(lookedAt) && at.isBefore(lookedAt.plus(HOUR));
         }
 
-        /** The time of a file may come from another computer: after an hour the header is read again all the same. */
+        /**
+         * One of a former key costs only a look at its header, and its computer may take the re-key over at any moment: if it changed, it is read at once.
+         * The time of a file may come from another computer: after an hour the header is read again all the same.
+         */
         boolean waits(ExchangeFolder.Entry now, Instant at) {
-            return settled == null ? failures.waits(at)
+            return settled == null && !former ? failures.waits(at)
                     : now.equals(file) && !at.isBefore(readAt) && at.isBefore(readAt.plus(HOUR));
         }
     }
@@ -345,7 +350,8 @@ final class SyncCycle {
      *
      * @param files    by the id of every other device in the registry, also of removed ones and of ids that this
      *                 computer used before
-     * @param otherKey whether a file under another name seems to be made with another key, by its header, which anyone can write
+     * @param otherKey whether a file under another name seems to be made with a key that this vault never had, or that the user gave
+     *                 up, by its header, which anyone can write
      * @param pausing  the files that keep the others' from being merged ({@link Problem#OTHER_KEY})
      */
     record Look(Map<String, DeviceFile> files, boolean otherKey, List<SyncDetails.Pausing> pausing) {
@@ -380,7 +386,7 @@ final class SyncCycle {
         boolean otherKey = pausing.stream().anyMatch(one -> one.device() == null);
         for (Map.Entry<String, Name> one : names.entrySet()) {
             otherKey |= one.getValue().settled == null && one.getValue().status == ExchangeFolder.Status.OTHER_EPOCH
-                    && !canonical.containsKey(one.getKey());
+                    && !one.getValue().former && !canonical.containsKey(one.getKey());
         }
         look = new Look(Map.copyOf(files), otherKey, pausing);
     }
@@ -415,7 +421,7 @@ final class SyncCycle {
             return DeviceFile.REFUSED;
         }
         return switch (name.status) {
-            case OTHER_EPOCH -> DeviceFile.OTHER_KEY;
+            case OTHER_EPOCH -> name.former ? DeviceFile.FORMER_KEY : DeviceFile.OTHER_KEY;
             case DAMAGED, TOO_LARGE, NOT_A_SNAPSHOT, NOT_REGULAR, UNREADABLE -> DeviceFile.UNREADABLE;
             case VERIFIED, KNOWN, CHANGING, GONE, NOT_DOWNLOADED -> DeviceFile.WAITING;
             case null -> DeviceFile.WAITING;
@@ -838,6 +844,7 @@ final class SyncCycle {
             name.file = file;
             name.readAt = now;
             name.status = one.status();
+            name.former = one.status() == ExchangeFolder.Status.OTHER_EPOCH && vault.isFormerEpoch(one.header());
             name.settled = null;
             name.refused = one.status() == ExchangeFolder.Status.KNOWN && waiting.containsKey(header[0]);
             name.claimed = null;
@@ -863,9 +870,11 @@ final class SyncCycle {
                 case GONE -> {
                 }
                 default -> {
-                    name.failures.failed(now);
+                    if (!name.former) { // a former one resets nothing either: it could be put between files that cost more
+                        name.failures.failed(now);
+                    }
                     wrongTagBytes += one.bytesRead(); // whatever was wrong: it was read for nothing
-                    report(progress, one, null, one.status(), one.reason());
+                    report(progress, one, null, name.former ? DeviceFile.FORMER_KEY : one.status(), one.reason());
                 }
             }
         }

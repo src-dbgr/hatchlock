@@ -27,7 +27,7 @@ const SERVICES = {
   NETWORK: "sync.service.NETWORK",
 } as const satisfies Record<string, MessageKey>;
 
-const PROBLEMS = {
+export const PROBLEMS = {
   NO_FOLDER: "sync.problem.NO_FOLDER",
   REMOVED: "sync.problem.REMOVED",
   LEAVING: "sync.problem.LEAVING",
@@ -51,6 +51,7 @@ const FILES = {
   UNREADABLE: "sync.file.UNREADABLE",
   NOT_ITS_OWN: "sync.file.NOT_ITS_OWN",
   OTHER_KEY: "sync.file.OTHER_KEY",
+  FORMER_KEY: "sync.file.FORMER_KEY",
   NEWER_VERSION: "sync.file.NEWER_VERSION",
   IMPLAUSIBLE: "sync.file.IMPLAUSIBLE",
   REFUSED: "sync.file.REFUSED",
@@ -64,7 +65,7 @@ const SILENT_MS = 14 * 86_400_000;
 const ASKED_MS = 60_000;
 
 /** The text of a code that the server may know better than this page: then the one for `fallback`. */
-function textOf<T extends Record<string, MessageKey>>(texts: T, code: string, fallback: keyof T): MessageKey {
+export function textOf<T extends Record<string, MessageKey>>(texts: T, code: string, fallback: keyof T): MessageKey {
   return Object.hasOwn(texts, code) ? texts[code]! : texts[fallback]!;
 }
 

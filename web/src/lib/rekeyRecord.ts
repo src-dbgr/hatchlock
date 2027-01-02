@@ -6,7 +6,7 @@ import { ApiError } from "../api/client";
  */
 export interface RekeyRecord {
   decision: "take" | "keep";
-  /** What GET /api/sync/rekey/<job> asks for; null while the request has no answer yet, or once the outcome is known. */
+  /** What GET /api/sync/rekey/<job> asks for; null while the request has no answer yet, or if nobody knows the outcome. */
   job: string | null;
   /** Another master passphrase opens the vault now ("taken"), or nobody knows whether ("unknown"). Until the user has read it, or unlocked the vault. */
   changed: "taken" | "unknown" | null;
@@ -25,6 +25,12 @@ export type RekeyEvent =
   /** The user knows the outcome, or nothing was changed. */
   | { kind: "over" };
 
+/** The vault has another name now, or is gone (null). */
+export function renamedRecord(records: RekeyRecords, from: string, to: string | null): RekeyRecords {
+  if (!Object.hasOwn(records, from)) return records;
+  return Object.fromEntries(Object.entries(records).flatMap(([name, record]) => (name !== from ? [[name, record]] : to === null ? [] : [[to, record]])));
+}
+
 export function withEvent(records: RekeyRecords, vault: string, event: RekeyEvent): RekeyRecords {
   const others = Object.fromEntries(Object.entries(records).filter(([name]) => name !== vault));
   const before = Object.hasOwn(records, vault) ? records[vault]! : null;
@@ -34,7 +40,8 @@ export function withEvent(records: RekeyRecords, vault: string, event: RekeyEven
     case "running":
       return before === null ? records : { ...others, [vault]: { ...before, job: event.job } };
     case "changed":
-      return { ...others, [vault]: { decision: "take", job: null, changed: event.changed } };
+      // the id stays: while the app runs it tells again what was taken over, should the page go before the user has read it
+      return { ...others, [vault]: { decision: "take", job: event.changed === "taken" ? (before?.job ?? null) : null, changed: event.changed } };
     case "over":
       return before === null ? records : others;
   }
@@ -49,7 +56,7 @@ export function loadRekeyRecords(): RekeyRecords {
     return Object.fromEntries(Object.entries(stored).flatMap(([vault, r]): [string, RekeyRecord][] => {
       const decision = r.decision === "keep" ? "keep" : "take";
       const job = typeof r.job === "string" ? r.job : null;
-      if (job !== null) return [[vault, { decision, job, changed: null }]];
+      if (job !== null) return [[vault, { decision, job, changed: r.changed === "taken" ? "taken" : null }]];
       return decision === "keep" ? [] : [[vault, { decision, job, changed: r.changed === "taken" ? "taken" : "unknown" }]];
     }));
   } catch {
@@ -73,8 +80,11 @@ export function saveRekeyRecords(records: RekeyRecords): void {
  * @param asked true for a question about a decision that runs: one that did not get through says nothing about it
  */
 export function isOutcome(err: unknown, asked: boolean): err is ApiError {
-  if (!(err instanceof ApiError) || err.superseded) return false;
+  if (!(err instanceof ApiError)) return false;
   if (!err.sent) return !asked;
+  if (err.superseded) return false;
   if (!asked && (err.status === 429 || err.status === 423)) return true;
+  // a browser repeats a request by itself whose connection was cut: then this one met its own first one, which goes on
+  if (err.reason === "SYNC_REKEY_RUNNING") return false;
   return err.reason !== null && err.reason !== "INTERNAL_ERROR" && [400, 401, 409, 500].includes(err.status);
 }

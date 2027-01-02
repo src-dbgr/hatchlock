@@ -475,7 +475,6 @@ class MergeCopyTest {
                     if (rekeyedByAnOlderVersion) {
                         v.rekeyLikeAnOldVersionForTest();
                     } else {
-                        v.allowRekeyWhileSyncingForTest();
                     }
                     RekeyTest.rekey(v, master, RekeyTest.NEW, null, null, false);
                 })) {
@@ -509,7 +508,6 @@ class MergeCopyTest {
             v.setBrowserAccess(true); // committed; what follows is refused
             String after = NewerFormats.sha256(file);
             assertThrows(VaultStorageException.class, () -> v.setBrowserAccess(false));
-            v.allowRekeyWhileSyncingForTest();
             assertThrows(RecoveryCodeNotSavedException.class,
                     () -> RekeyTest.rekey(v, "a long master passphrase", RekeyTest.NEW, null, null, false));
             assertEquals(after, NewerFormats.sha256(file));

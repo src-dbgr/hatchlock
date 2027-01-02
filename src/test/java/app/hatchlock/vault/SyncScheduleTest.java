@@ -1246,6 +1246,25 @@ class SyncScheduleTest {
             assertEquals(SyncSchedule.Leave.LEFT, schedule.leave(Duration.ofSeconds(20)));
         }
 
+        /** Until the folder has the new key, the app says that something waits: "synced" of before would hide that nobody knows of it. */
+        @Test
+        void aReKeyWaitsUntilTheFolderHasIt() throws Exception {
+            start(ONLY_ASKED);
+            schedule.syncNow();
+            until("synced", () -> schedule.overview().state() == SyncOverview.State.SYNCED && !schedule.overview().waiting());
+            Path away = dir.resolve("away");
+            Files.move(devices.exchange(), away);
+            RekeyTest.rekey(mac, "a long master passphrase", RekeyTest.NEW, null, null, false);
+            assertTrue(schedule.overview().waiting(), "at once");
+            schedule.syncNow();
+            until("the problem", () -> "NO_FOLDER".equals(schedule.overview().problem()));
+            assertTrue(schedule.overview().waiting());
+            Files.move(away, devices.exchange());
+            schedule.syncNow();
+            until("synced again", () -> schedule.overview().state() == SyncOverview.State.SYNCED && !schedule.overview().waiting());
+            assertEquals(mac.liveStateForTest().epoch(), devices.pull(mac, ExchangeFolder.nameOf(SyncedDevices.device(mac))).header().epochHex());
+        }
+
         /** The folder hangs, the user leaves all the same and sets the vault up elsewhere: the late cycle spoils nothing. */
         @Test
         void aLeaveThatHungTouchesNoLaterSetUp() throws Exception {

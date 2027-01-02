@@ -165,7 +165,7 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
 
     // ------------------------------------------------------------------ setting up the sync (concept folder-sync 8.1)
 
-    private static final java.time.Duration FOLDER_ANSWERS = java.time.Duration.ofSeconds(10);
+    static final java.time.Duration FOLDER_ANSWERS = java.time.Duration.ofSeconds(6); // less than the web server's 10 s for an answer
     /** Threads that wait for a folder: each may wait for ever. */
     static final int MAX_CHECKS = 3;
     final java.util.concurrent.Semaphore checks = new java.util.concurrent.Semaphore(MAX_CHECKS);
@@ -987,7 +987,9 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     public synchronized RekeyOutcome rekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile,
                                            boolean removeOtherSlots, RecoveryConfirmation confirmation)
             throws WrongMasterException, WrongKeyFileException {
-        return current.rekey(reEntry, newMaster, newKeyFile, removeOtherSlots, confirmation);
+        RekeyOutcome outcome = current.rekey(reEntry, newMaster, newKeyFile, removeOtherSlots, confirmation);
+        schedule.syncNow(); // until the folder has it, the other computers go on under the former key
+        return outcome;
     }
 
     @Override

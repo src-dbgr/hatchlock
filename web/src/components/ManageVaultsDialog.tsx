@@ -414,7 +414,7 @@ interface RenameFormProps {
 }
 
 function RenameForm({ name, existing, locksCurrent, unlocked, onCancel, onBusy, onRenamed, onFailed, onDirtyChange }: RenameFormProps) {
-  const { clipboard } = useApp();
+  const { clipboard, vaultRenamed } = useApp();
   const { t } = useI18n();
   const [to, setTo] = useState(name);
   const [busy, setBusy] = useState(false);
@@ -432,6 +432,7 @@ function RenameForm({ name, existing, locksCurrent, unlocked, onCancel, onBusy, 
     try {
       if (locksCurrent && unlocked) await clipboard.flush();
       await api.renameVault(name, to);
+      vaultRenamed(name, to);
       setBusy(false);
       onBusy(false);
       await onRenamed(to);
@@ -497,6 +498,7 @@ interface DeleteFormProps {
 }
 
 function DeleteForm({ name, directory, onCancel, onBusy, onDeleted, onFailed, onDirtyChange }: DeleteFormProps) {
+  const { vaultRenamed } = useApp();
   const { t, rich } = useI18n();
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -510,6 +512,7 @@ function DeleteForm({ name, directory, onCancel, onBusy, onDeleted, onFailed, on
     onBusy(true);
     try {
       const trashedTo = await api.deleteVault(name);
+      vaultRenamed(name, null);
       setBusy(false);
       onBusy(false);
       await onDeleted(trashedTo);

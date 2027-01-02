@@ -68,6 +68,10 @@ final class SlowJob<T> {
         return ended.getCount() > 0;
     }
 
+    boolean hasFailed() {
+        return !isRunning() && failure != null;
+    }
+
     /** Whether the app was locked since the user asked: an outcome that names computers of the vault is not told any more. */
     boolean isLockedSince() {
         return locks.getAsLong() != locksBefore;

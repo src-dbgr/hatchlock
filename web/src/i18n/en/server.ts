@@ -170,7 +170,7 @@ export const server = {
   "server.SYNC_SETUP_REFUSED.REMOVED": "This computer was removed from the sync on another computer. Nothing was changed.",
   "server.SYNC_REKEY_REFUSED": "This file cannot be taken over. Nothing was changed.",
   "server.SYNC_REKEY_REFUSED.FORMER_MASTER":
-    "This master passphrase is from before the re-key. Type the one that was chosen for it. If the former one really opens the file, somebody may have forged it. Nothing was changed.",
+    "This master passphrase is from before the re-key. Type the one that was chosen for it. If the former one really opens the file, somebody may have forged it. If you did choose this one at the re-key, change the master passphrase on the computer that re-keyed, let it sync, then look again. Nothing was changed.",
   "server.SYNC_REKEY_REFUSED.FORMER_KEY_FILE_NEEDED":
     "Also choose the key file that unlocks this vault on this computer. Without it, Hatchlock cannot check whether the file is genuine.",
   "server.SYNC_REKEY_REFUSED.WAITING_MASTER":
@@ -263,8 +263,9 @@ export const server = {
   "server.NO_ROTATION": "There is no rotation list: the vault has not been re-keyed, or its list was closed.",
   "server.REKEY_KEYRING_FULL":
     "The vault cannot keep the key of the passwords from before the re-key: its keyring is full ({max} keys). Finish the rotation of the previous re-key (“Forget passwords from before the re-key”), or delete entries with tokens made outside the vault, then re-key.",
-  "server.REKEY_WHILE_SYNCING":
-    "The vault syncs through a folder, and the other devices could not open it after a re-key. Stop syncing on every device, re-key, then set up the sync again.",
+  "server.REKEY_WHILE_SYNCING": "This vault syncs and cannot be re-keyed right now. Nothing was changed.",
+  "server.REKEY_WHILE_SYNCING.LOCAL_FILES": "Hatchlock cannot read or write its own file {file}. Without it, your other computers could not follow a re-key. Check the free space and your permissions. If that does not help, move the file away. Then lock the vault and unlock it again, re-key it, and set up the sync again through the same folder.",
+  "server.REKEY_FORMER_MASTER": "This master passphrase was used for this vault before, here or on another computer. Your other computers would refuse the re-key as a possible forgery. Choose one that you never used for it.",
   "server.REKEY_REMOVES_SLOTS":
     "A re-key removes the {passkeys} passkey(s) and {devices} device(s) that open this vault; this version cannot keep them. Confirm that they are removed (add them again afterwards).",
   "server.ROTATION_OPEN": "{open} entries are still on the rotation list: change their passwords at the sites and check them off first.",

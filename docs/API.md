@@ -382,7 +382,8 @@ below are all the server sends (a test checks this list against the server and t
 | `REKEY_KEYRING_FULL` | 409 | `max` | a re-key would need one key more in the keyring than it holds: finish the rotation of the previous re-key ("forget") or delete entries with foreign tokens first |
 | `REKEY_OFFER_MISMATCH` | 409 |  | `POST /api/vault/rekey` with another new master passphrase, key file or consent than `POST /api/vault/rekey/new` offered the code for; nothing changed |
 | `REKEY_REMOVES_SLOTS` | 409 | `passkeys`, `devices` | the vault has passkey or device slots, which a re-key of this version removes; the request did not consent |
-| `REKEY_WHILE_SYNCING` | 409 |  | the vault syncs through a folder: a re-key would shut the other devices out |
+| `REKEY_FORMER_MASTER` | 409 |  | the vault syncs, and the new master passphrase was used for it before, as far as this computer knows: the others would refuse the re-key as a possible forgery |
+| `REKEY_WHILE_SYNCING` | 409 | `problem`: `LOCAL_FILES`, `file` | the vault syncs through a folder, and this computer's own `file` about it cannot be read or written |
 | `RE_ENTRY_REQUIRED` | 400 | `purpose`: `reprompt` (`title`) · `recoveryCode` · `browser` (`title`) | a re-entry is needed: an entry with `reprompt` is not open (see `POST /api/reprompt`), or a new recovery code |
 | `ROTATION_OPEN` | 409 | `open` | the forget step while writable entries are still open on the rotation list |
 | `SAME_MASTER` | 400 |  | see `PUT /api/vault/master`; a re-key always needs a new master passphrase |
@@ -1049,7 +1050,8 @@ Checked in this order, nothing written: `minMasterLength` (`400`), the key file 
 that is the re-entry's after NFC (`400 SAME_MASTER`, before any Argon2id run), the leak check with
 `X-Breach-File` (`400 PASSPHRASE_BREACHED`, "Leak check of a new passphrase"), passkey or device slots without
 consent (`409 REKEY_REMOVES_SLOTS`), room in the keyring for the former data key (`409 REKEY_KEYRING_FULL`),
-no folder sync (`409 REKEY_WHILE_SYNCING`), then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). → `200` with a new
+for a vault that syncs also `409 REKEY_WHILE_SYNCING`, then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`),
+and for a vault that syncs `409 REKEY_FORMER_MASTER` (up to 9 more Argon2id runs, as many as fit into about 8 seconds). → `200` with a new
 recovery code exactly as `POST /api/slots/recovery/new` (the code as `text/plain`, `X-Recovery-Groups`,
 `X-Recovery-Sequence`); it replaces any code offered before. · `409 VAULT_READ_ONLY` · `423`.
 
@@ -1171,7 +1173,7 @@ another name, and that vault has one · `423`.
 ### Folder sync
 
 How far the sync is: `sync` in `GET /api/state`. The endpoints below need an unlocked vault (`423` otherwise). The folder may
-be a dead network share, so no request waits longer than about 10 seconds for it, and none keeps a lock waiting.
+be a dead network share, so no request waits longer than about 6 seconds for it, and none keeps a lock waiting.
 
 #### `GET /api/sync` – how this computer syncs the open vault
 → `200 { "folder": "/home/me/Dropbox", "exchange": "family", "label": "MacBook",
@@ -1184,9 +1186,10 @@ be a dead network share, so no request waits longer than about 10 seconds for it
     record (never merged, a restored vault, a re-key) and for `self`. A computer in use makes one every day.
   - `file`: what the last sync of this unlock found under its name in the folder; `null` if none got so far, and for `self`. `TAKEN_IN` (its latest state, and the vault
     holds it), `WAITING` (not downloaded, being written, or not looked at yet), `MISSING` (not found), `OLDER`, `UNREADABLE` (damaged, no file of this app, or it
-    cannot be read), `NOT_ITS_OWN` (the state of another computer), `OTHER_KEY` (seems to be made with another key), `NEWER_VERSION`, `IMPLAUSIBLE` (taken
+    cannot be read), `NOT_ITS_OWN` (the state of another computer), `OTHER_KEY` (seems to be made with a key that this vault never had, or that the user gave up), `FORMER_KEY` (with one that it had
+    before: that computer seems not to have taken over the re-key yet), `NEWER_VERSION`, `IMPLAUSIBLE` (taken
     in, but its number cannot be right) or `REFUSED` (the vault cannot take it in). Anyone who can write the folder can put a file there: say "the file under its name".
-- `otherKey`: files under other names seem to be made with another key, by their headers, which anyone can write.
+- `otherKey`: files under other names seem to be made with a key that this vault never had, or that the user gave up, by their headers, which anyone can write.
 - `pausing`: `[{ "id": "<32 hex digits>", "file": "a07e55d2.hlsync", "device": "a07e55d2" }]`, at most 16 files with a key that this vault never had: another
   computer may have re-keyed the vault, or someone who can write the folder made them. While there is one (`problem` `OTHER_KEY`), nothing of the other
   computers is merged; changes made here still go into the folder. Only the user ends it, for each file, also if the file is gone by now. `device`: the
@@ -1211,7 +1214,7 @@ paused with `REMOVED`, `LEAVING` or `SPLIT`. Every other set-up takes one of the
 · `400 VALUE_REQUIRED` (`what`: `folder` or `exchange`) · `400 VAULT_NAME_INVALID` the exchange name
 · `400 SYNC_FOLDER_INVALID` not a full path, or a network address (`\\host\share`, `//host/…`), which is never opened
 · `409 SYNC_SETUP_REFUSED` with `problem`: `LABEL` (empty or too long), `FOLDER` (missing or unreadable), `NO_ANSWER` (within
-10 seconds), `BUSY` (three folders are still being waited for), `VAULT_IN_FOLDER` (the vault or this computer's sync files lie in it, or it
+6 seconds), `BUSY` (three folders are still being waited for), `VAULT_IN_FOLDER` (the vault or this computer's sync files lie in it, or it
 among those), `EXCHANGE` (the vault's folder cannot be made or used), `EXCHANGE_TAKEN` (it holds another synced vault),
 `REGISTRY_FULL`, `NO_ROOM`, `DAMAGED_STATE`
 · `409 VAULT_READ_ONLY` · `423`, or `409 VAULT_STATE` if it is unlocked again: the vault was locked, switched or set up
@@ -1255,7 +1258,7 @@ For a vault that `pausing` holds up because another computer re-keyed it. Change
 - `unopened`, `unread`, `tooMany`: as in `SYNC_JOIN_CHOICE`: one of those may be a later re-key.
 - `earlier`: files of this computer with changes that this vault does not hold, as after a restored backup: they are left out.
 
-→ `202 { "result": "RUNNING", "job": "…", … }` after 15 seconds: ask `GET /api/sync/rekey/<job>`. A lock ends it, unless a `take` or `keep` is already writing (see there). If the folder never answers, no other one can start until the
+→ `202 { "result": "RUNNING", "job": "…", … }` after about 4 seconds: ask `GET /api/sync/rekey/<job>`. A lock ends it, unless a `take` or `keep` is already writing (see there). If the folder never answers, no other one can start until the
 app is started again.
 · `409 SYNC_REKEY_REFUSED` with `problem`: `FORMER_MASTER` (the passphrase is one from before the re-key: a mistake, or a forged file), `FORMER_KEY_FILE_NEEDED`
 (field 3 is missing or wrong), `WAITING_MASTER` (`GET /api/sync/slots` holds a master passphrase that has to be decided about first), `NOT_THIS_VAULT`,
@@ -1276,6 +1279,9 @@ passphrase**.
 · the errors of the preview (`WRONG_MASTER` and the like without `of` are about the re-entry), `SYNC_REKEY_REFUSED` with `ANOTHER_SNAPSHOT` (the folder holds something else
 by now, or there is a doubt that the preview did not tell: look again) or `GONE` (the `id` is not that of the last preview, or the app was locked since)
 · `409 MERGE_REFUSED` (with `title` if an entry is in the way) · `500 VAULT_STORAGE`. No error has changed anything.
+
+The same decision with the same `id` once more, while it runs or after it was carried out, gets the answer of the first one: a browser repeats a request by itself if its
+connection was cut.
 
 #### `POST /api/sync/rekey/keep` – keep this computer's own one
 The frame of `take`, with the re-entry, since somebody at an open app could otherwise end the pause that a real re-key causes; after a preview with `concurrent` or `givenUp`. The vault does not change; the other re-key pauses the sync no more. **The other computer has to take
@@ -1324,7 +1330,7 @@ current vault, unlocked, and the former one is locked. Needs no open vault. Secr
 → `200 { "result": "JOINED", "device": "MacBook", "publishedAt": "<ISO-8601>", "removed": false }`: the vault started from the state that this
 computer (`null` if unnamed) had put into the folder then; newer changes follow in the background. `removed`: another file says
 that this computer was removed from the sync.
-→ `202 { "result": "RUNNING", … }` after 15 seconds. The join goes on, and **may open the new vault later**, so a page must not let the
+→ `202 { "result": "RUNNING", … }` after about 4 seconds. The join goes on, and **may open the new vault later**, so a page must not let the
 user type into the present one meanwhile; ask `GET /api/sync/join`. A lock, quitting, or opening, creating, unlocking or recovering another vault
 ends it. If the folder never answers, no other join can start until the app is started again.
 · `409 SYNC_JOIN_CHOICE`: nothing was created, and the user has to choose, since the folder holds more than one state or files that could not

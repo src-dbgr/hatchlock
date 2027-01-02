@@ -369,10 +369,9 @@ class SyncPauseTest {
 
     @Test
     void aFormerKeyDoesNotPause() throws Exception {
-        mac.allowRekeyWhileSyncingForTest();
         RekeyTest.rekey(mac, "a long master passphrase", RekeyTest.NEW, null, null, false);
         assertNull(cycle.run().problem());
-        assertEquals(DeviceFile.OTHER_KEY, cycle.found().files().get(device(pc)));
+        assertEquals(DeviceFile.FORMER_KEY, cycle.found().files().get(device(pc)));
         assertEquals(List.of(), cycle.found().pausing());
         // the other one finds a key that it never had
         SyncCycle there = cycleOf(pc);

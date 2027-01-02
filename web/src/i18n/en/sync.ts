@@ -61,6 +61,7 @@ export const sync = {
   "sync.file.UNREADABLE": "The file under its name is damaged, cannot be read or was not made by Hatchlock. It was ignored.",
   "sync.file.NOT_ITS_OWN": "The file under its name holds the state of another computer.",
   "sync.file.OTHER_KEY": "The file under its name seems to be made with another key. It was not taken in.",
+  "sync.file.FORMER_KEY": "This computer seems not to have taken over the re-key yet: the file under its name is made with a former key. Open Sync there and look at the re-keyed vault. Until then, changes made there do not arrive here.",
   "sync.file.NEWER_VERSION": "The file under its name was made by a newer version. Update Hatchlock on this computer.",
   "sync.file.IMPLAUSIBLE": "The file under its name was taken in, but its number cannot be right.",
   "sync.file.REFUSED": "The file under its name could not be taken in: it does not fit this vault, or there is too little room or memory.",
@@ -229,7 +230,7 @@ export const sync = {
   "sync.remove.text":
     "{name} then stops syncing for good; it can only be set up again as a new computer. Its vault stays on it, and changes made there that have not arrived here yet are only there: if that computer is gone, they are lost.",
   "sync.remove.lost":
-    "Could someone else use that computer? They can still try to open the copies of the vault on it. Then also remove its Touch ID or Face ID under Security, stop syncing on all computers and choose “Something leaked?” under Security.",
+    "Could someone else use that computer? They can still try to open the copies of the vault on it. Then also remove its Touch ID or Face ID under Security, and choose “Something leaked?” there.",
   "sync.remove.confirm": "Remove",
   "sync.remove.anyway": "Remove anyway",
   "sync.remove.done": "The computer was removed from the sync.",
@@ -245,7 +246,7 @@ export const sync = {
   "sync.new.mine": "It is mine",
   "sync.new.mineLabel": "It is mine: {name}, {id}",
   "sync.new.notMine":
-    "Not yours? Then someone else can open this vault and read its changes. Stop syncing on all computers, then choose “Something leaked?” under Security.",
+    "Not yours? Then someone else can open this vault and read its changes. Choose “Something leaked?” under Security.",
 
   // Unlock methods of other computers
   "sync.held.banner": {
@@ -273,7 +274,7 @@ export const sync = {
   "sync.held.notPossible": "This cannot be taken over on this computer. A newer version may be able to, or change it here yourself under Security.",
   "sync.held.title": "Was this you?",
   "sync.held.notYou":
-    "Not you? Then take nothing over: someone else can open a copy of this vault. Stop syncing on all computers, then choose “Something leaked?” under Security.",
+    "Not you? Then take nothing over: someone else can open a copy of this vault. Choose “Something leaked?” under Security.",
   "sync.held.masterText": "Type the new master passphrase to use it here too. From then on the former one no longer opens the vault on this computer.",
   "sync.held.newMaster": "New master passphrase",
   "sync.held.newKeyFile": "Its key file",

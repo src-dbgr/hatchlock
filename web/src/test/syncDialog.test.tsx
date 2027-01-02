@@ -202,7 +202,7 @@ describe("a new computer", () => {
     await user.click(within(banner).getByRole("button", { name: "Review" }));
     const dialog = await screen.findByRole("dialog", { name: "Sync" });
     const mine = await within(dialog).findByRole("button", { name: "It is mine: PC?evil, 0b5e55ed" });
-    expect(within(dialog).getByText(/Not yours\?.*Stop syncing on all computers/)).toBeTruthy();
+    expect(within(dialog).getByText(/Not yours\?.*Choose “Something leaked\?”/)).toBeTruthy();
     expect({ violations: await axeViolations() }).toEqual({ violations: [] });
     expect(mock.callsTo("POST", "/api/sync/new-devices/seen"), "looking is no answer").toHaveLength(0);
     await user.click(mine);

@@ -2601,8 +2601,9 @@ T        = 1 ms after the latest of now, every entry's created and every rotatio
   master differs, passkey and device slots are removed only with consent (`REKEY_REMOVES_SLOTS`; this version cannot
   touch a passkey, and device slots enrol again, concept 17.11), and the keyring has room for the former `DK`
   (`REKEY_KEYRING_FULL`: imports stop at 159 keys, so a first re-key always fits; a further one needs a place, freed
-  by the forget step below). A vault that syncs through a folder is not re-keyed (`REKEY_WHILE_SYNCING`): the other
-  devices would not have the new key. In all three Argon2id runs: re-entry, new master, recovery code.
+  by the forget step below). A vault that syncs through a folder is re-keyed as well, and the other computers take that over when their
+  users say so (folder-sync 7.2). Only unreadable sync files of this computer stop it (`REKEY_WHILE_SYNCING`), and a new
+  master that this computer knows from before (`REKEY_FORMER_MASTER`), which the others would refuse. In all three Argon2id runs: re-entry, new master, recovery code.
 * **Atomic and crash safe.** One SQLite transaction (`BEGIN IMMEDIATE`, the manifest compared as in every write,
   journal mode `DELETE`, `synchronous = FULL`, `fullfsync`): every row is replaced in place and the manifest written
   last. The transaction sets `cache_size` to twice the file plus 8 MiB and `cache_spill = OFF`, so the re-sealed
@@ -2712,7 +2713,7 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   vault menu joins. Its dialog stays modal until the outcome is known, since the join may open the new vault at any moment; a folder that never
   answers is left by locking the app.
 * **Joining** (`POST /api/sync/join`). `JoinJob` runs `SwitchableVault.join` on a thread of its own, which owns the passphrase and the key
-  file and wipes them at the end; the request waits 15 s, and its outcome is told until the next lock.
+  file and wipes them at the end; the request waits 4 s, and its outcome is told until the next lock.
   One join at a time; it never switches away from a vault that the user went to after asking for it.
 * **Removing a computer** (`/api/sync/devices/remove`). `SqliteVault.removeDevice` marks another device in the registry after a re-entry;
   every device ignores its files from then on. Unless the user insists, that needs its file to be in the folder and taken in by the last

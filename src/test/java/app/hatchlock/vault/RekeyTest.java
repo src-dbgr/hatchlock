@@ -701,37 +701,20 @@ class RekeyTest {
         assertEquals(List.of(), list.items());
     }
 
-    /** The other devices would not have the new key. Without the sync, the same vault can be re-keyed. */
+    /** The offer binds the secrets of the re-key, not whether the vault syncs: the other computers take it over afterwards. */
     @Test
-    void aVaultThatSyncsIsNotRekeyed() throws Exception {
-        SyncedDevices devices = new SyncedDevices(dir.resolve("devices"));
-        String master = "a long master passphrase";
-        try (SqliteVault syncing = devices.first("mac", "a.example")) {
-            long generation = syncing.generationForTest();
-            // before the re-entry is checked, so before any key derivation
-            RefusedException refused = assertThrows(RefusedException.class,
-                    () -> rekey(syncing, "a wrong master passphrase", NEW, null, null, false));
-            assertEquals(Code.REKEY_WHILE_SYNCING, refused.code());
-            assertEquals(generation, syncing.generationForTest());
-        }
-        java.nio.file.Path copy = java.nio.file.Files.copy(devices.file("mac"), dir.resolve("copy.db"));
-        try (SqliteVault alone = SyncedDevices.open(copy)) {
-            rekey(alone, master, NEW, null, null, false);
-        }
-    }
-
-    @Test
-    void aSyncSetUpAfterTheOfferStopsTheRekey() throws Exception {
+    void aSyncSetUpAfterTheOfferDoesNotStopTheRekey() throws Exception {
         try (SqliteVault vault = SqliteVault.open(file(), new FastTestKdf(), RANDOM); // with a lock, so with an id
              Secret old = master(OLD); Secret fresh = master(NEW)) {
             TestVaults.create(vault, old);
             ReEntry.Master reEntry = new ReEntry.Master(old, null);
             try (RecoveryCodeOffer offer = vault.offerRekey(reEntry, fresh, null, false)) {
                 vault.setUpSync(java.nio.file.Files.createDirectories(dir.resolve("cloud")), "family", "Mac");
-                RefusedException refused = assertThrows(RefusedException.class,
-                        () -> vault.rekey(reEntry, fresh, null, false, TestVaults.confirm(offer)));
-                assertEquals(Code.REKEY_WHILE_SYNCING, refused.code());
+                vault.rekey(reEntry, fresh, null, false, TestVaults.confirm(offer));
             }
+            SyncCycle.Report report = new SyncCycle(vault, java.time.InstantSource.system()).run();
+            assertEquals(null, report.problem());
+            assertEquals(true, report.published());
         }
     }
 
@@ -770,8 +753,9 @@ class RekeyTest {
             java.nio.file.Files.createDirectories(config.resolve("in the way"));
         }
         try (SqliteVault syncing = SyncedDevices.open(devices.file("mac"))) {
-            assertEquals(Code.REKEY_WHILE_SYNCING, assertThrows(RefusedException.class,
-                    () -> rekey(syncing, master, NEW, null, null, false)).code());
+            RefusedException refused = assertThrows(RefusedException.class, () -> rekey(syncing, master, NEW, null, null, false));
+            assertEquals(Code.REKEY_WHILE_SYNCING, refused.code());
+            assertEquals("LOCAL_FILES", refused.data().get("problem"));
         }
         try (SqliteVault vault = SyncedDevices.open(alone)) {
             rekey(vault, master, NEW, null, null, false);

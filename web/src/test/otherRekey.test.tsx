@@ -3,7 +3,8 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../i18n";
-import { withEvent } from "../lib/rekeyRecord";
+import { ApiError } from "../api/client";
+import { isOutcome, renamedRecord, withEvent } from "../lib/rekeyRecord";
 import { parseSecretFrame } from "../lib/secretFrame";
 import { POLL_MS } from "../lib/slowRequest";
 import { error, MOCK_REKEY_JOB } from "../../mock/server.ts";
@@ -22,6 +23,7 @@ type Mock = ReturnType<typeof installMock>;
 const refused = (problem: string) => error(409, "x", "SYNC_REKEY_REFUSED", { problem });
 const answer = (result: string, taken: object | null = null) =>
   new Response(JSON.stringify({ result, job: MOCK_REKEY_JOB, found: null, taken }), { status: 200, headers: { "Content-Type": "application/json" } });
+const error404 = () => new Response('{"error":"Not found"}', { status: 404 });
 const error503 = () => new Response('{"error":"The app is shutting down"}', { status: 503 });
 const frames = (mock: Mock, what: string, fields: number) => mock.callsTo("POST", `/api/sync/rekey/${what}`).map((c) => parseSecretFrame(c.body, fields).map(text));
 
@@ -454,19 +456,77 @@ describe("deciding about another computer's re-key", () => {
     expect(withEvent(taken, "a", { kind: "over" })).toEqual({ b: { decision: "take", job: null, changed: null } });
   });
 
-  it("keeps what is being typed when a decision ends after a reload", async () => {
+  it.each(["keep", "take"])("keeps what is being typed when a decision ends after a reload: %s", async (decision) => {
     const mock = installMock();
-    window.sessionStorage.setItem("hatch-rekey", JSON.stringify({ vault: { decision: "keep", job: MOCK_REKEY_JOB, changed: null } }));
+    window.sessionStorage.setItem("hatch-rekey", JSON.stringify({ vault: { decision, job: MOCK_REKEY_JOB, changed: null } }));
     let ends = false;
-    mock.overrides.push((_, url) => (url === JOB ? answer(ends ? "KEPT" : "RUNNING") : null));
+    const taken = { added: [], copies: [], deletedHere: [], notAdded: [], droppedSlots: [], rotationList: true, earlier: [] };
+    mock.overrides.push((_, url) => (url === JOB ? answer(!ends ? "RUNNING" : decision === "keep" ? "KEPT" : "TAKEN", ends && decision === "take" ? taken : null) : null));
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     renderApp();
     await waitForVault();
-    await user.click(screen.getByRole("button", { name: /New entry/ }));
-    const dialog = await screen.findByRole("dialog");
+    const search = await screen.findByRole<HTMLInputElement>("searchbox");
+    await user.type(search, "git");
     ends = true;
-    await eventually(() => expect(toasts().join()).toMatch(/re-key stays/));
-    expect(screen.getByRole("dialog")).toBe(dialog);
+    if (decision === "keep") await eventually(() => expect(toasts().join()).toMatch(/re-key stays/));
+    else await user.click(within(await eventually(() => screen.getByRole("dialog", { name: "Re-keyed vault taken over" }))).getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("searchbox")).toBe(search);
+    expect(search.value).toBe("git");
+  });
+
+  it("shows the summary again after a reload before it was closed", async () => {
+    const mock = installMock();
+    const taken = { added: ["x"], copies: [], deletedHere: [], notAdded: [], droppedSlots: [], rotationList: false, earlier: [] };
+    window.sessionStorage.setItem("hatch-rekey", JSON.stringify({ vault: { decision: "take", job: MOCK_REKEY_JOB, changed: "taken" } }));
+    mock.overrides.push((_, url) => (url === JOB ? answer("TAKEN", taken) : null));
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderApp();
+    const dialog = await eventually(() => screen.getByRole("dialog", { name: "Re-keyed vault taken over" }));
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(window.sessionStorage.getItem("hatch-rekey")).toBeNull();
+  });
+
+  it("keeps the notice if the app was started anew since", async () => {
+    const mock = installMock({ initial: "locked" });
+    window.sessionStorage.setItem("hatch-rekey", JSON.stringify({ vault: { decision: "take", job: MOCK_REKEY_JOB, changed: "taken" } }));
+    mock.overrides.push((_, url) => (url === JOB ? error404() : null));
+    renderApp();
+    await eventually(() => expect(mock.callsTo("GET", JOB)).toHaveLength(1));
+    await act(() => vi.advanceTimersByTimeAsync(3 * POLL_MS));
+    expect(await screen.findByText(LOCKED_TAKEN)).toBeTruthy();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("does not take the user out of the recovery screen", async () => {
+    const mock = installMock({ initial: "locked" });
+    window.sessionStorage.setItem("hatch-rekey", JSON.stringify({ vault: { decision: "take", job: MOCK_REKEY_JOB, changed: null } }));
+    let ends = false;
+    mock.overrides.push((_, url) => (url === JOB ? answer(ends ? "TAKEN" : "RUNNING") : null));
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderApp();
+    await user.click(await screen.findByRole("button", { name: /Forgot/ }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Unlock" })).toBeNull());
+    ends = true;
+    await eventually(() => expect(JSON.parse(window.sessionStorage.getItem("hatch-rekey")!).vault.changed).toBe("taken"));
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+    expect(screen.queryByRole("button", { name: "Unlock" })).toBeNull();
+  });
+
+  it("knows a decision that was never sent", () => {
+    const late = new ApiError(0, "x");
+    late.superseded = true;
+    expect(isOutcome(late, false), "sent, then the app was started anew").toBe(false);
+    late.sent = false;
+    expect(isOutcome(late, false)).toBe(true);
+    expect(isOutcome(late, true), "a question that was not sent says nothing").toBe(false);
+    expect(isOutcome(new ApiError(409, "x", "SYNC_REKEY_RUNNING"), false), "the browser sent it twice: the first goes on").toBe(false);
+  });
+
+  it("follows a vault that is renamed, and ends with one that is deleted", () => {
+    const records = withEvent({}, "a", { kind: "changed", changed: "taken" });
+    expect(renamedRecord(records, "a", "b")).toEqual({ b: records.a });
+    expect(renamedRecord(records, "a", null)).toEqual({});
+    expect(renamedRecord(records, "c", null)).toBe(records);
   });
 
   it("works in German", async () => {

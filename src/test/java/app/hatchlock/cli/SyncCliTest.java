@@ -417,4 +417,61 @@ class SyncCliTest {
         assertTrue(SyncCli.joinRefusal(arguments("join", "x"), true).isPresent());
         assertTrue(SyncCli.joinRefusal(arguments("join", "x", "--file", "y"), false).isEmpty());
     }
+
+    /** The command line says before and after that the other computers have to take it over, and that nothing has gone out yet. */
+    @Test
+    void aVaultThatSyncsIsReKeyedAndTheOthersHearOfItWithTheNextSync() throws Exception {
+        sync("mac", "enable", cloud.toString(), "family", "--label", "mac", "--yes").ok();
+        join("pc", MASTER, List.of()).ok();
+        sync("mac", "now").ok();
+        String next = "a new master passphrase";
+        ScriptedTerminal terminal = new ScriptedTerminal("y", MASTER, next, next, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP, "n");
+        try (SqliteVault vault = SqliteVault.open(folder("mac").fileOf("vault"), new FastTestKdf(), RANDOM, true)) {
+            assertEquals(VaultCli.OK, new VaultCli(terminal, vault, RANDOM, new VaultHint(folder("mac"), "vault", false))
+                    .interactive(true).run(Arguments.parse(new String[] {"rekey"})), () -> String.join("\n", terminal.errors));
+        }
+        new Run(VaultCli.OK, terminal).says("This vault syncs. Changes of another computer").says("never used for this vault")
+                .says("Bring it into the sync folder now: hatch sync now").says("Look at the re-keyed vault");
+        sync("pc", "now").ok(); // nobody told it
+        ScriptedTerminal now = new ScriptedTerminal(next);
+        try (SqliteVault vault = SqliteVault.open(folder("mac").fileOf("vault"), new FastTestKdf(), RANDOM, true)) {
+            new Run(new VaultCli(now, vault, RANDOM, new VaultHint(folder("mac"), "vault", false)).interactive(true).run(arguments("now")), now)
+                    .failed("not everything there could be taken in"); // as what the pc changes does not arrive
+            assertTrue(String.join("\n", now.output).contains("seems not to have taken over the re-key yet"), now.output::toString);
+        }
+        sync("pc", "now").failed("take it over in the app");
+    }
+
+    private Run rekey(String computer) {
+        String next = "a new master passphrase";
+        ScriptedTerminal terminal = new ScriptedTerminal("y", MASTER, next, next, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP, "n");
+        try (SqliteVault vault = SqliteVault.open(folder(computer).fileOf("vault"), new FastTestKdf(), RANDOM, true)) {
+            return new Run(new VaultCli(terminal, vault, RANDOM, new VaultHint(folder(computer), "vault", false)).interactive(true)
+                    .run(Arguments.parse(new String[] {"rekey"})), terminal);
+        }
+    }
+
+    /** hatch sync now would not help it: what does is said instead. */
+    @Test
+    void aRemovedComputerIsToldHowTheOthersHearOfItsReKey() throws Exception {
+        twoComputers();
+        sync("mac", List.of("y"), "devices", "remove", "pc").ok();
+        sync("pc", "now").failed("was removed from the sync");
+        Run run = rekey("pc").ok().says("the others will not hear of this re-key").says("hatch sync leave --at-once");
+        assertFalse(run.text().contains("sync folder now: hatch sync now"), run::text);
+    }
+
+    /** Both computers re-keyed would leave the user with a choice: that is told before. */
+    @Test
+    void aReKeyThatWaitsIsToldBeforeAnother() throws Exception {
+        twoComputers();
+        sync("mac", "now").ok();
+        assertFalse(rekey("mac").ok().text().contains("already has another key"));
+        ScriptedTerminal terminal = new ScriptedTerminal("a new master passphrase");
+        try (SqliteVault vault = SqliteVault.open(folder("mac").fileOf("vault"), new FastTestKdf(), RANDOM, true)) {
+            new VaultCli(terminal, vault, RANDOM, new VaultHint(folder("mac"), "vault", false)).interactive(true).run(arguments("now"));
+        }
+        sync("pc", "now").failed("take it over in the app");
+        rekey("pc").ok().says("already has another key").says("sync folder now: hatch sync now");
+    }
 }

@@ -203,7 +203,9 @@ app, or `hatch rekey` in a terminal.
    cards and other entries: change their secrets (security answers, other recovery codes, one-time
    code keys) at their source, then check them off. *No longer used* deletes an entry for good. Until
    every site has a new password, whoever has an old copy can still log in there.
-5. **Forget the old passwords.** When the list is empty, *Forget passwords from before the re-key*
+5. **If the vault syncs between your computers**, take it over on each of the others; see
+   [Sync a vault between your computers](#sync-a-vault-between-your-computers).
+6. **Forget the old passwords.** When the list is empty, *Forget passwords from before the re-key*
    removes the previous passwords of those entries for good (it asks for the master passphrase again). The vault file then holds nothing
    derived from the former key, unless an entry still uses a password from before.
 
@@ -417,9 +419,9 @@ if it has one).
 - **Unlock methods are asked about.** If a master passphrase, recovery code, passkey or device was changed, added or removed on another
   computer, that applies on this one only after you say that it was you. Typing the new master passphrase at the unlock says so too: from
   then on the former one no longer opens the vault here. If it was **not** you, take nothing
-  over, stop syncing on all computers, and see "Something leaked?" above.
+  over, and see "Something leaked?" above.
 - **Other computers are announced.** Each computer asks you once about every other one that syncs the vault, until you choose *It is mine*
-  there. One of your own is announced again if its vault was restored from a backup, or its sync was set up anew or moved to another folder. If it is **not** yours, stop syncing on all computers, and see
+  there. One of your own is announced again if its vault was restored from a backup, or its sync was set up anew or moved to another folder. If it is **not** yours, see
   "Something leaked?" above.
 - **Remove…** beside another computer in the same dialog takes it out of the sync for good, for example when it is sold, broken or lost. Its
   vault stays on it. Changes made there that have not arrived here yet are only there, and lost if that computer is gone. Whoever has that computer can still try to open the copies on it: if that may be someone else, also see "Something
@@ -430,7 +432,10 @@ if it has one).
 - **Stop syncing here…** in the same dialog ends it on this computer. The vault stays, and the other computers go on.
 - **On the command line:** `hatch sync enable`, `join`, `now`, `status`, `devices`, `conflicts` and `leave` do the same; see
   [the command line](cli.md). There a vault syncs only while such a command runs.
-- A vault that syncs cannot be re-keyed: stop syncing on all computers first.
+- **If something leaked**, re-key the vault on one computer (see above). Run a sync first: what another computer changed and this one has not got yet is lost if
+  that computer is gone. Choose a master passphrase that you never used for this vault; the other computers refuse an earlier one. Then open *Sync* on **each** other computer and
+  take the re-keyed vault over, as the next point says. Until then that computer takes in nothing new, and what you change there is protected by the former key only. *Sync* on
+  the first computer shows which ones have not done it yet. Remove a lost computer there.
 - **"Was this vault re-keyed on another computer?"** A file in the folder is made with a key that this vault does not know. Until you decide, changes
   of the other computers are not taken in; those made here still go into the folder.
   - If you re-keyed the vault elsewhere: choose *Look at the re-keyed vault…* in the **Sync** dialog of the app and enter the master passphrase that you chose

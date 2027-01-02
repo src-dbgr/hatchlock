@@ -2234,6 +2234,8 @@ public final class VaultCli {
                     + " recovery-code new.");
             return;
         }
+        SyncCli sync = new SyncCli(terminal, interactive, hint);
+        Boolean heard;
         try (Secret current = unlockWithMaster("Current master passphrase:");
              KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null;
              KeyFile newKeyFile = newKeyFilePath != null ? KeyFile.read(newKeyFilePath)
@@ -2242,6 +2244,8 @@ public final class VaultCli {
                 terminal.warning("The key file is removed: a stolen vault file can then be attacked by guessing the"
                         + " master passphrase.");
             }
+            heard = vault instanceof app.hatchlock.vault.SqliteVault file
+                    ? sync.beforeRekey(new app.hatchlock.vault.FolderSync(file)) : null;
             terminal.info("Choose a new master passphrase: the current one may have leaked too. Several random words"
                     + " are best. For a suggestion: hatch passphrase");
             try (Secret next = Prompts.newMaster(terminal, "New master passphrase:", "Repeat new master passphrase:", breaches)) {
@@ -2270,6 +2274,9 @@ public final class VaultCli {
         terminal.warning("Backups of the vault from before the re-key still open with the old master passphrase and"
                 + " recovery code, and give everything they held. Make a new backup now: hatch vaults backup "
                 + Printable.of(hint.name()));
+        if (heard != null) {
+            sync.afterRekey(heard);
+        }
         offerToTrashOldCopies();
     }
 
@@ -2283,6 +2290,8 @@ public final class VaultCli {
             "What it does not: a copy from before (backup, sync history, a lost laptop) still opens with the secrets of",
             "its time, and the passwords in it stay valid at the sites until you change them there. The leak is closed",
             "only when every site has a new password: work through the list with hatch rotation.",
+            "If the vault syncs: run hatch sync now first. Afterwards your other computers take in no more changes until you",
+            "take the re-keyed vault over on each of them, in the app (Sync).",
             "");
 
     /**

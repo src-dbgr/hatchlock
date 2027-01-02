@@ -34,7 +34,7 @@ export const rekey = {
   "rekey.explain.notProtected":
     "Not protected: a copy from before (a backup, sync history, a lost laptop) still opens with the secrets of its time, and the passwords in it stay valid at the sites until you change them there.",
   "rekey.explain.sync":
-    "If the vault folder is in a cloud drive (iCloud, Dropbox, OneDrive …), pause its syncing now and resume it after the re-key. Its version history keeps copies from before in any case.",
+    "If the folder of the vault file itself is in a cloud drive (iCloud, Dropbox, OneDrive …), pause its syncing now and resume it after the re-key. Its version history keeps copies from before in any case.",
   "rekey.explain.rotate":
     "The leak is closed only when every site has a new password. After the re-key, every entry is on a rotation list that you work through.",
   "rekey.form.keyFileStays": "The key file stays the same.",
@@ -50,6 +50,21 @@ export const rekey = {
   "rekey.code.busy": "Re-keying…",
   "rekey.code.back": "Back",
   "rekey.code.slow": "Every record of the vault is sealed under the new key. This can take a while for a large vault.",
+
+  // A vault that syncs
+  "rekey.sync.heading": "Your other computers",
+  "rekey.sync.before": "This vault syncs. Your other computers take in no more changes until you take the re-keyed vault over on each of them, with the new master passphrase. What is changed there until then is protected by the former key only; it is added for review.",
+  "rekey.sync.first": "Sync first. Changes of another computer that have not arrived here are lost if that computer is gone.",
+  "rekey.sync.missing": "Not everything of these computers has been taken in: {names}",
+  "rekey.sync.otherKey": "A file in the sync folder already has another key. If you re-keyed this vault on another computer, close this and take that one over under Sync. If you re-key here as well, only one of the two can stay.",
+  "rekey.sync.removed": "This computer was removed from the sync, or is about to stop syncing, so the others will not hear of this re-key. If another computer of yours still syncs, re-key there. Otherwise re-key here, then stop syncing and set it up again through the same folder.",
+  "rekey.sync.removedAfter": "Your other computers do not hear of it and go on with the former key, since this computer does not sync with them. Under Sync, stop syncing and set it up again through the same folder.",
+  "rekey.sync.neverUsed": "Choose a master passphrase that you never used for this vault, on any computer. Your other computers refuse an earlier one.",
+  "rekey.sync.inFolder": "The re-keyed vault is in the sync folder. Your sync service still has to bring it to the other computers.",
+  "rekey.sync.notYet": "The re-keyed vault is not in the sync folder yet. Until it is, your other computers do not hear of it and go on with the former key.",
+  "rekey.sync.after": "On each other computer, open Sync and choose “Look at the re-keyed vault…”. It asks for the new master passphrase. Under Sync on this computer you see which ones have not taken it over yet.",
+  "rekey.sync.lost": "Is one of them lost? Then remove it from the sync.",
+  "rekey.sync.copies": "Your sync service may keep earlier files of the sync folder. They still open with the former secrets.",
 
   // Step 3: done
   "rekey.done.title": "Vault re-keyed",

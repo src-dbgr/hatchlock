@@ -2,7 +2,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { PUBLISHED_POLL_MS } from "../components/RekeyDialog";
 import { parseSecretFrame } from "../lib/secretFrame";
+import { axeViolations } from "./axe";
 import { confirmRecoveryCode, formError, installMock, renderApp, SAMPLE_MASTER, text, waitForVault } from "./harness";
 
 const NEW_MASTER = "a much better passphrase";
@@ -100,6 +102,85 @@ describe("re-key", () => {
     await fillForm(user, dialog, "not the master");
     await waitFor(() => expect(formError()).toBe("The master passphrase is wrong."));
     expect(screen.queryByRole("button", { name: "I have written it down" })).toBeNull();
+  });
+});
+
+describe("re-key of a vault that syncs", () => {
+  const SYNCED = { state: "SYNCED", problem: null, complete: "2026-12-31T10:00:00Z", waiting: false } as const;
+
+  async function openForm(mock: ReturnType<typeof installMock>) {
+    const { user, dialog } = await openRekey();
+    await user.click(within(dialog).getByRole("radio", { name: /A copy of the vault file may be elsewhere/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(mock.callsTo("GET", "/api/sync")).toHaveLength(1));
+    return { user, dialog };
+  }
+
+  it("says what it means for the other computers, and whose changes may be missing", async () => {
+    const mock = installMock();
+    mock.server.sync = SYNCED;
+    mock.server.syncDevices = [{ ...mock.server.syncDevices[0]! }, { ...mock.server.syncDevices[0]!, id: "5c10d2e4", label: "Old\u202Elaptop", file: "MISSING" }];
+    const { dialog } = await openForm(mock);
+    expect(within(dialog).getByText(/take in no more changes until you take the re-keyed vault over/)).toBeTruthy();
+    expect(await within(dialog).findByText("Not everything of these computers has been taken in: Old?laptop")).toBeTruthy();
+    expect(within(dialog).getByText(/never used for this vault, on any computer/)).toBeTruthy();
+    expect(within(dialog).queryByText(/already has another key/)).toBeNull();
+    expect({ violations: await axeViolations() }).toEqual({ violations: [] });
+  });
+
+  it.each([["OTHER_KEY", /already has another key/], ["REMOVED", /the others will not hear of this re-key/], ["LEAVING", /the others will not hear of this re-key/]])("warns before when the sync is paused: %s", async (problem, text) => {
+    const mock = installMock();
+    mock.server.sync = { ...SYNCED, state: "PAUSED", problem };
+    const { dialog } = await openForm(mock);
+    expect(within(dialog).getByText(text)).toBeTruthy();
+  });
+
+  it("says that the folder does not have it yet, why, and when it has", async () => {
+    const mock = installMock();
+    mock.server.sync = SYNCED;
+    const { user, dialog } = await openForm(mock);
+    await fillForm(user, dialog);
+    mock.server.sync = { ...SYNCED, state: "PAUSED", problem: "NO_FOLDER", waiting: true };
+    await confirmRecoveryCode(user);
+    const done = await screen.findByRole("dialog", { name: "Vault re-keyed" });
+    expect(await within(done).findByText(/is not in the sync folder yet.*The sync folder cannot be opened/)).toBeTruthy();
+    expect(within(done).getByText(/On each other computer, open Sync/)).toBeTruthy();
+    expect({ violations: await axeViolations() }).toEqual({ violations: [] });
+    mock.server.sync = SYNCED;
+    expect(await within(done).findByText(/^The re-keyed vault is in the sync folder/, {}, { timeout: 3 * PUBLISHED_POLL_MS })).toBeTruthy();
+  }, 20_000);
+
+  it("does not call it in the folder by what it knew from before", async () => {
+    const mock = installMock();
+    mock.server.sync = SYNCED;
+    const { user, dialog } = await openForm(mock);
+    await fillForm(user, dialog);
+    let refused = 0;
+    mock.overrides.push((_, url) => (url === "/api/state" && mock.callsTo("POST", "/api/vault/rekey").length > 0 && refused++ < 1 ? new Response("{}", { status: 429 }) : null));
+    await confirmRecoveryCode(user);
+    const done = await screen.findByRole("dialog", { name: "Vault re-keyed" });
+    await waitFor(() => expect(refused).toBe(1));
+    expect(within(done).getByText(/is not in the sync folder yet/)).toBeTruthy();
+    expect(within(done).queryByText(/is in the sync folder\./)).toBeNull();
+    expect(await within(done).findByText(/^The re-keyed vault is in the sync folder/, {}, { timeout: 3 * PUBLISHED_POLL_MS })).toBeTruthy();
+  }, 20_000);
+
+  it("shows a master passphrase that was used before at its field", async () => {
+    const mock = installMock();
+    mock.server.sync = SYNCED;
+    mock.overrides.push((_, url) => (url === "/api/vault/rekey/new" ? new Response('{"error":"x","reason":"REKEY_FORMER_MASTER"}', { status: 409 }) : null));
+    const { user, dialog } = await openForm(mock);
+    await fillForm(user, dialog);
+    await waitFor(() => expect(formError()).toMatch(/used for this vault before/));
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByLabelText("New master passphrase")));
+  });
+
+  it("says nothing of it for a vault that does not sync", async () => {
+    installMock();
+    const { user, dialog } = await openRekey();
+    await user.click(within(dialog).getByRole("radio", { name: /A copy of the vault file may be elsewhere/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Continue" }));
+    expect(within(dialog).queryByText("Your other computers")).toBeNull();
   });
 });
 

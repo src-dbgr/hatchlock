@@ -63,9 +63,8 @@ public final class SyncCli {
             Map.entry("CANNOT_PUBLISH", "Hatchlock cannot write into the sync folder. Check its free space and your permissions."),
             Map.entry("OTHER_KEY", "A file in the sync folder is made with a key that this vault does not know, as after a re-key on"
                     + " another computer. The changes of the other computers are not taken in; those of this one still go into the folder."
-                    + " If you re-keyed the vault there, those changes do not reach it: stop syncing here, add the synced vault anew"
-                    + " and keep this one until you have carried its changes over by hand. If nobody did, have the file ignored in the app"
-                    + " (Sync)."),
+                    + " If you re-keyed the vault there, take it over in the app (Sync, \"Look at the re-keyed vault\"). If nobody did, have the"
+                    + " file ignored there."),
             Map.entry("LOCAL_FILES", "Hatchlock cannot read or write its own files on this computer. Check the free space and"
                     + " your permissions."),
             Map.entry("READ_ONLY", "The vault is read-only here, so nothing is synced."));
@@ -78,6 +77,7 @@ public final class SyncCli {
             Map.entry("NOT_DOWNLOADED", "not downloaded yet"),
             Map.entry("UNREADABLE", "cannot be read"),
             Map.entry("OTHER_EPOCH", "made with another key (after a re-key)"),
+            Map.entry("FORMER_KEY", "made with a former key: that computer seems not to have taken over the re-key yet. Do that there in the app (Sync)"),
             Map.entry("NEWER_FORMAT", "made by a newer version of Hatchlock: update this one"),
             Map.entry("OLDER", "an older state than the one merged before"),
             Map.entry("OWN_OLDER", "an older state of this computer"),
@@ -170,6 +170,43 @@ public final class SyncCli {
             terminal.error(setUpProblem(e));
             return VaultCli.FAILED;
         }
+    }
+
+    // ---- a re-key of a vault that syncs (concept folder-sync 7.2)
+
+    /** @return what {@link #afterRekey} needs: null if this computer does not sync the vault, else whether the others will hear of a re-key */
+    Boolean beforeRekey(FolderSync sync) {
+        if (sync.details().folder() == null) {
+            return null;
+        }
+        String problem = sync.standing().problem();
+        boolean heard = !"REMOVED".equals(problem) && !"LEAVING".equals(problem);
+        if (!heard) {
+            terminal.warning("This computer was removed from the sync, or is about to stop syncing, so the others will not hear of this re-key. If"
+                    + " another computer of yours still syncs, re-key there.");
+        } else {
+            if (problem != null) {
+                terminal.warning(problem(problem, null));
+            }
+            if (sync.isPausedByAnotherKey()) {
+                terminal.warning("A file in the sync folder already has another key. If you re-keyed this vault on another computer, press Ctrl+C and take"
+                        + " that one over in the app (Sync). If you re-key here as well, only one of the two can stay.");
+            }
+            terminal.warning("This vault syncs. Changes of another computer that have not arrived here are lost if that computer is gone: Ctrl+C,"
+                    + " then hatch sync now" + hint.option() + ", brings them first. What is changed there until it takes the re-key over is protected by"
+                    + " the former key only.");
+        }
+        terminal.info("Choose a master passphrase that you never used for this vault, on any computer: the others refuse an earlier one.");
+        return heard;
+    }
+
+    /** Nothing syncs by itself here, so nobody else knows of the re-key yet. */
+    void afterRekey(boolean heard) {
+        terminal.warning("Your other computers do not know of the re-key yet and go on with the former key. Bring it into the sync folder now: "
+                + (heard ? "hatch sync now" + hint.option() : "hatch sync leave --at-once" + hint.option() + ", then set the sync up again through the"
+                        + " same folder: hatch sync enable <folder> <name>" + hint.option()));
+        terminal.info("Then take it over on each of them in the app: Sync, \"Look at the re-keyed vault\", with the new master passphrase. Your sync"
+                + " service may keep earlier files of the folder; they still open with the former secrets.");
     }
 
     // ---- what only reads
@@ -277,7 +314,7 @@ public final class SyncCli {
         if (devices > 0) {
             terminal.warning((devices == 1 ? "1 other computer syncs" : devices + " other computers sync") + " this vault, or did,"
                     + " and you have not confirmed " + (devices == 1 ? "it" : "them") + " here yet: see the app (Sync). Not yours?"
-                    + " Then stop syncing on all computers and re-key the vault.");
+                    + " Then re-key the vault: hatch rekey" + hint.option() + ".");
         }
     }
 
@@ -485,7 +522,7 @@ public final class SyncCli {
                     + " computers, and missing on them.");
         }
         terminal.warning("It can still open every copy of the vault that it has. Could someone else use it? Then also remove its"
-                + " Touch ID or Face ID (hatch slots" + hint.option() + ") and re-key the vault: stop syncing on all computers, then hatch rekey" + hint.option() + ".");
+                + " Touch ID or Face ID (hatch slots" + hint.option() + ") and re-key the vault: hatch rekey" + hint.option() + ".");
         if (!args.flag("--yes") && !terminal.readLine("Remove " + shown + " from the sync? [y/N]:").equalsIgnoreCase("y")) {
             terminal.info("Nothing changed.");
             return VaultCli.OK;
