@@ -10,7 +10,7 @@ export const saysNothing = (err: unknown): boolean => err instanceof ApiError &&
  * Asks for the outcome of a request that answered RUNNING until there is one (or the error that ended it, which is thrown);
  * a question without an answer is none. Null once `ended` says that nobody waits any more.
  */
-export async function slowOutcome<T extends { result: string }>(
+export async function slowOutcome<T extends { result?: string }>(
   first: T,
   ask: () => Promise<T>,
   ended: () => boolean,

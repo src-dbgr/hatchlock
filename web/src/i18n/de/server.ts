@@ -112,7 +112,7 @@ export const server: Translation<typeof source> = {
   "server.WRONG_RECOVERY_CODE": "Dieser Wiederherstellungscode öffnet diesen Tresor nicht. Wenn Sie mehrere Blätter haben, verwenden Sie das neueste.",
   "server.NO_RECOVERY_CODE": "Dieser Tresor hat keinen Wiederherstellungscode und kann darum nicht damit wiederhergestellt werden. Öffnen Sie ihn mit dem Master-Passwort und erstellen Sie unter Sicherheit einen Wiederherstellungscode.",
   "server.RECOVERY_CODE_EXPIRED":
-    "Der angezeigte Wiederherstellungscode ist nicht mehr gültig (der Tresor wurde inzwischen gesperrt). Es wurde nichts gespeichert. Vernichten Sie das eben beschriebene Blatt; es öffnet den Tresor nicht. Beginnen Sie von vorn, um einen neuen Code zu erhalten.",
+    "Der angezeigte Wiederherstellungscode wartet nicht mehr auf die Bestätigung: Der Tresor wurde inzwischen gesperrt, oder der Code ist schon gespeichert. Vernichten Sie noch kein Blatt. Sehen Sie unter «Sicherheit» nach, welche Nummer der gültige Wiederherstellungscode hat, und vernichten Sie nur das andere Blatt.",
   "server.RECOVERY_CODE_NOT_SAVED":
     "Der neue Wiederherstellungscode konnte nicht gespeichert werden. Der angezeigte Code wurde nicht abgelegt und öffnet nichts: Vernichten Sie das eben beschriebene Blatt. Ihr bisheriger Wiederherstellungscode bleibt gültig.",
   "server.RECOVERY_CODE_EXHAUSTED": "Der Wiederherstellungscode kann nicht mehr ersetzt werden.",

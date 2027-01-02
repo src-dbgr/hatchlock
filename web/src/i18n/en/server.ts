@@ -110,7 +110,7 @@ export const server = {
   "server.WRONG_RECOVERY_CODE": "This recovery code does not open this vault. If you have several sheets, use the newest one.",
   "server.NO_RECOVERY_CODE": "This vault has no recovery code, so it cannot be recovered with one. Open it with the master passphrase and create a recovery code under Security.",
   "server.RECOVERY_CODE_EXPIRED":
-    "The recovery code shown is no longer valid (the vault was locked meanwhile). Nothing was saved. Destroy the sheet you just wrote; it does not open the vault. Start again to get a new code.",
+    "The recovery code shown is no longer waiting to be confirmed: the vault was locked meanwhile, or the code was saved already. Destroy no sheet yet. Look under Security which number the valid recovery code has, and destroy only the other sheet.",
   "server.RECOVERY_CODE_NOT_SAVED":
     "The new recovery code could not be saved. The code shown was not stored and opens nothing: destroy the sheet you just wrote. Your previous recovery code stays valid.",
   "server.RECOVERY_CODE_EXHAUSTED": "The recovery code cannot be replaced any more.",

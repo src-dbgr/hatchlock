@@ -497,8 +497,15 @@ export interface SlotInfo {
   removable: boolean;
 }
 
+/** A re-key that takes longer than a request may: ask for it by its id. */
+export interface RekeyRunning {
+  result: "RUNNING";
+  job: string;
+}
+
 /** What a re-key did (POST /api/vault/rekey). */
 export interface RekeyOutcome {
+  result?: never;
   since: string;
   open: number;
   removedPasskeys: number;
