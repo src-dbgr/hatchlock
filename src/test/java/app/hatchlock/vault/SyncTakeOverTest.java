@@ -39,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -320,6 +321,23 @@ class SyncTakeOverTest extends HeldSlots {
         reopenThePc(master);
     }
 
+    /** Removing an id drops what its file holds: it is only named if that is known to be nothing new. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theFormerIdIsNamedIfItsFileCouldBeRead(boolean readable) throws Exception {
+        rekeyTheMac();
+        String id = device(pc);
+        edit(pc, "a.example", "only here");
+        devices.publish(pc);
+        if (!readable) {
+            Files.write(fileOf(id), java.util.Arrays.copyOf(Files.readAllBytes(fileOf(id)), 20));
+        }
+        CatchUpOutcome outcome = SyncCatchUp.take(pc, SyncCatchUp.preview(pc, ExchangeFolder.nameOf(device(mac)), secret(NEW), null, null).shown(),
+                secret(NEW), null, null);
+        assertNotEquals(id, device(pc));
+        assertEquals(readable ? id : null, outcome.formerId());
+    }
+
     /** Its own file of the new epoch is there as well, and may be the one that is taken over. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -335,7 +353,7 @@ class SyncTakeOverTest extends HeldSlots {
         CatchUpPreview.Shown shown = SyncCatchUp.preview(pc, ExchangeFolder.nameOf(fromItsOwn ? id : device(mac)), secret(NEW), null, null)
                 .shown();
         assertEquals(fromItsOwn ? id : device(mac), shown.deviceId());
-        SyncCatchUp.take(pc, shown, secret(NEW), null, null);
+        assertNull(SyncCatchUp.take(pc, shown, secret(NEW), null, null).formerId(), "its file holds an edit: nobody may remove that id");
         assertEquals(fromItsOwn ? "[before the restore]" : "[one]", notes(pc, "a.example"));
         assertNotEquals(id, device(pc), "a file of the new epoch has this id");
         edit(pc, "a.example", "after the restore");

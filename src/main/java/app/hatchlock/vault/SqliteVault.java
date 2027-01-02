@@ -6991,6 +6991,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         String formerId = deviceId;
         boolean inUse = hints.idInUse() || deviceId.equals(verified.device())
                 || LocalMerge.seenIn(verified.rows.state().json(), verified.epoch()).containsKey(deviceId);
+        boolean unsure = !hints.earlier().isEmpty() || found.tooMany() || found.unread().contains(app.hatchlock.sync.ExchangeFolder.nameOf(deviceId));
         if (inUse) {
             // the id is in use in that epoch already: its numbers and counters would stand for two things
             use(identity.renewed(heldVersions(entries.values(), tombstoneRecords), liveState(), random));
@@ -7056,7 +7057,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 result.listedTombstones().stream().map(UUID::fromString).toList(),
                 result.notAdded().stream().map(UUID::fromString).toList(),
                 formerSlots.stream().filter(slot -> dropped.contains(slot.id())).toList(), state.rotation().isPresent(),
-                hints.earlier(), inUse || !hints.earlier().isEmpty() || formerId.equals(deviceId) ? null : formerId);
+                hints.earlier(), inUse || unsure || formerId.equals(deviceId) ? null : formerId);
     }
 
     /**

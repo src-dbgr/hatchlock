@@ -863,7 +863,7 @@ class SyncCliTest {
         sync("pc", "now").ok().says("copy.hlsync: made with another key").says("up to date");
         Files.copy(cloud.resolve("family").resolve(deviceOf("pc", "pc", MASTER) + ".hlsync"), cloud.resolve("family").resolve("conflict.hlsync"));
         rekey("pc", PCS).ok(); // a copy that the sync service left of a file with the former key
-        sync("pc", PCS, true, List.of(), "now"); // replaces this computer's own file from before
+        sync("pc", PCS, true, List.of(), "now").failed("not everything").says("own file from before the vault got another key. Sync once more"); // replaces this computer's own file from before
         sync("pc", PCS, true, List.of(), "now").ok().says("conflict.hlsync: made with a former key").says("up to date");
     }
 

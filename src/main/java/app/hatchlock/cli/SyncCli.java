@@ -87,6 +87,7 @@ public final class SyncCli {
             Map.entry("OTHER_EPOCH", "made with another key (after a re-key)"),
             Map.entry("FORMER_KEY", "made with a former key: that computer seems not to have taken over the re-key yet. Do that there: hatch sync rekeyed, or in the"
                     + " app (Sync). If it has and is listed twice, remove the one with these 8 digits: hatch sync devices remove"),
+            Map.entry(FolderSync.OWN_REPLACED, "this computer's own file from before the vault got another key. Sync once more to see whether it is replaced"),
             Map.entry(FolderSync.OWN_FORMER_KEY, "made with another key, under an id that this computer used before. If no other computer uses that id, remove it on"
                     + " another one: hatch sync devices remove <these 8 digits> --at-once"),
             Map.entry("NEWER_FORMAT", "made by a newer version of Hatchlock: update this one"),
@@ -857,7 +858,7 @@ public final class SyncCli {
         if (taken.formerId() != null && !found.thisComputerRemoved()) {
             String id = taken.formerId();
             terminal.info("This computer now syncs under a new id. Your other computers go on listing the former one, " + id + ". When they show the new one as"
-                    + " well, remove it on one of them: hatch sync devices remove " + id + " --at-once." + (found.concurrent() || found.givenUp()
+                    + " well, and if no other computer uses the former one, remove it on one of them: hatch sync devices remove " + id + " --at-once." + (found.concurrent() || found.givenUp()
                             ? " If one of them asks about the file " + id + ".hlsync, it is this computer's re-key that you gave up: have it ignored there." : ""));
         }
     }

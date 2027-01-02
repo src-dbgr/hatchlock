@@ -65,7 +65,7 @@ public final class FolderSync {
 
     /**
      * @param file the name in the folder, which anyone who can write there chose
-     * @param why      a name of {@code ExchangeFolder.Status} or {@code SnapshotsOutcome.Verdict}, {@code FORMER_KEY}, or {@link #OWN_FORMER_KEY}
+     * @param why      a name of {@code ExchangeFolder.Status} or {@code SnapshotsOutcome.Verdict}, {@code FORMER_KEY}, {@link #OWN_FORMER_KEY} or {@link #OWN_REPLACED}
      * @param harmless whether the vault misses nothing because of it
      */
     public record Refused(String file, String why, boolean harmless) {
@@ -73,6 +73,9 @@ public final class FolderSync {
 
     /** A file with another key under an id that this computer used before. Not harmless: a copy of this computer may go on using that id. */
     public static final String OWN_FORMER_KEY = "OWN_FORMER_KEY";
+
+    /** This computer's present file, with the key that the vault had before: the sync that finds it replaces it. */
+    public static final String OWN_REPLACED = "OWN_REPLACED";
 
     /** Waits between two looks at the folder; tests move their clock instead. */
     interface Pause {
@@ -399,6 +402,7 @@ public final class FolderSync {
         List<Refused> refused = new ArrayList<>();
         Set<String> removed = filesOfRemoved();
         Set<String> former = vault.formerOwnFiles();
+        String present = vault.ownFile();
         for (SyncCycle.Report report : reports) {
             if (report.merged() != null) {
                 merged = merged == null ? report.merged() : merged.and(report.merged());
@@ -406,7 +410,8 @@ public final class FolderSync {
             published |= report.published();
             report.refused().stream().filter(file -> !removed.contains(file.name())
                     && !(carriedOver.contains(file.name()) && isOfAnotherKey(file))).forEach(file -> refused.add(
-                    former.contains(file.name()) && isOfAnotherKey(file) ? new Refused(file.name(), OWN_FORMER_KEY, false)
+                    isOfAnotherKey(file) && file.name().equals(present) ? new Refused(file.name(), OWN_REPLACED, false)
+                            : former.contains(file.name()) && isOfAnotherKey(file) ? new Refused(file.name(), OWN_FORMER_KEY, false)
                             : new Refused(file.name(), file.why().name(), isHarmless(file))));
         }
         SyncCycle.Report last = reports.getLast();

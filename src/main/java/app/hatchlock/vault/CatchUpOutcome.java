@@ -17,7 +17,7 @@ import java.util.UUID;
  *                     then only this tells that their passwords have to be changed as well
  * @param earlier      as in {@link CatchUpPreview#earlier}
  * @param formerId     the id that this computer gave up, so that the others go on listing it until the user removes it. Null if it kept its id,
- *                     and if that must not be removed: somebody uses it in the later epoch, or its file holds changes that the vault lacks
+ *                     and if that must not be removed: somebody uses it in the later epoch, or its file holds changes that the vault lacks, or could not be read
  */
 public record CatchUpOutcome(List<UUID> added, List<UUID> copies, List<UUID> deletedHere, List<UUID> notAdded,
                              List<SlotInfo> droppedSlots, boolean rotationList, List<String> earlier, String formerId) {
