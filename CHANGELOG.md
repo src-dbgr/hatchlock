@@ -1,5 +1,73 @@
 # Changelog
 
+## [2.5.0](https://github.com/src-dbgr/hatchlock/compare/v2.4.1...v2.5.0) (2027-01-02)
+
+
+### Features
+
+* **sync:** add one sync cycle through the exchange folder ([#183](https://github.com/src-dbgr/hatchlock/issues/183)) ([95c07b5](https://github.com/src-dbgr/hatchlock/commit/95c07b545993f25eabc9a33337c4d0c092dacf39))
+* **sync:** ask about every new computer that syncs the vault ([#204](https://github.com/src-dbgr/hatchlock/issues/204)) ([7556a24](https://github.com/src-dbgr/hatchlock/commit/7556a24a1996b234218fc9bf9359c1d772dd5c47))
+* **sync:** confirm unlock methods that other devices changed ([#188](https://github.com/src-dbgr/hatchlock/issues/188)) ([b2e0e18](https://github.com/src-dbgr/hatchlock/commit/b2e0e18b8ecfa7fe6e51e16ed9f8bb9049a5281a))
+* **sync:** decide about another computer's re-key in the web app ([#221](https://github.com/src-dbgr/hatchlock/issues/221)) ([639dd13](https://github.com/src-dbgr/hatchlock/commit/639dd13bfe32819f9ed38dd11d4db3592bbf0388))
+* **sync:** decide about the re-key of another computer over the API ([#220](https://github.com/src-dbgr/hatchlock/issues/220)) ([e3072ed](https://github.com/src-dbgr/hatchlock/commit/e3072ed14eaf1e9247156c4ad6c483035dfd6523))
+* **sync:** decide over the API on unlock methods from other computers ([#201](https://github.com/src-dbgr/hatchlock/issues/201)) ([0b88260](https://github.com/src-dbgr/hatchlock/commit/0b88260514e1d0349ec1d3e6eccbdd91ca0a490e))
+* **sync:** join a synced vault from its folder ([#194](https://github.com/src-dbgr/hatchlock/issues/194)) ([a2227c7](https://github.com/src-dbgr/hatchlock/commit/a2227c7660dc4de9a64c5c52293cd364017f98e3))
+* **sync:** join a synced vault over the API ([#200](https://github.com/src-dbgr/hatchlock/issues/200)) ([600861c](https://github.com/src-dbgr/hatchlock/commit/600861caf0cb4a76aaeb438427b18a39f89c063f))
+* **sync:** keep the sync index beside the local configuration ([#180](https://github.com/src-dbgr/hatchlock/issues/180)) ([d65b069](https://github.com/src-dbgr/hatchlock/commit/d65b06941e6c76b3d179f34fb04b85644a9cae9b))
+* **sync:** let the user pick one of two re-keys ([#219](https://github.com/src-dbgr/hatchlock/issues/219)) ([e896301](https://github.com/src-dbgr/hatchlock/commit/e896301c1aa8870050428d92acabf8b357632c81))
+* **sync:** look at the sync folder without holding the vault ([#198](https://github.com/src-dbgr/hatchlock/issues/198)) ([24b3bbe](https://github.com/src-dbgr/hatchlock/commit/24b3bbeeafab6ea32834a5e153ba88572d772d15))
+* **sync:** make this device's snapshot ([#175](https://github.com/src-dbgr/hatchlock/issues/175)) ([d84e29b](https://github.com/src-dbgr/hatchlock/commit/d84e29bdd748a87c0053b649b4923cf193cb1246))
+* **sync:** merge the snapshots of the other devices ([#178](https://github.com/src-dbgr/hatchlock/issues/178)) ([6482fe7](https://github.com/src-dbgr/hatchlock/commit/6482fe7ec5da67fae4b56dc8488fb4c60a82acec))
+* **sync:** notice a vault folder that is synced already ([#191](https://github.com/src-dbgr/hatchlock/issues/191)) ([294ee87](https://github.com/src-dbgr/hatchlock/commit/294ee87ac06f9ef405def54a7aa1e08958072b7d))
+* **sync:** open a re-keyed snapshot and preview what taking it over would do ([#215](https://github.com/src-dbgr/hatchlock/issues/215)) ([b0d5195](https://github.com/src-dbgr/hatchlock/commit/b0d5195990b6c47b68c883048ed1fb8953f1db48))
+* **sync:** pause while another computer seems to have re-keyed the vault ([#214](https://github.com/src-dbgr/hatchlock/issues/214)) ([9b092ee](https://github.com/src-dbgr/hatchlock/commit/9b092ee20748f03e6dc8a6c5a7dc22098670fd6c))
+* **sync:** re-key a vault that syncs ([#222](https://github.com/src-dbgr/hatchlock/issues/222)) ([82a5cff](https://github.com/src-dbgr/hatchlock/commit/82a5cfffd481fcb16e13c8ff1e4a14e2d5b47e02))
+* **sync:** read and write the exchange folder ([#170](https://github.com/src-dbgr/hatchlock/issues/170)) ([d1758d1](https://github.com/src-dbgr/hatchlock/commit/d1758d18ed4617d52cc1f6a796ebeca4af26ee9d))
+* **sync:** record a re-key in the sync state of the vault ([#211](https://github.com/src-dbgr/hatchlock/issues/211)) ([e7a1a18](https://github.com/src-dbgr/hatchlock/commit/e7a1a18e0c265e0a385b4cadfcb5d0484327a3f4))
+* **sync:** refuse a re-key while the vault syncs ([#181](https://github.com/src-dbgr/hatchlock/issues/181)) ([bfc4385](https://github.com/src-dbgr/hatchlock/commit/bfc4385df61ec8699312f9cca12b70376bf5fd36))
+* **sync:** remember locally how far a synced vault got ([#173](https://github.com/src-dbgr/hatchlock/issues/173)) ([27a25af](https://github.com/src-dbgr/hatchlock/commit/27a25af5f012504274150fa18e521eadc450fe7c))
+* **sync:** remove another computer from the sync ([#206](https://github.com/src-dbgr/hatchlock/issues/206)) ([9b99c37](https://github.com/src-dbgr/hatchlock/commit/9b99c37ed927f099db50582a152530f77a2d3e8c))
+* **sync:** run sync cycles by themselves while a vault is open ([#184](https://github.com/src-dbgr/hatchlock/issues/184)) ([0a2f9fc](https://github.com/src-dbgr/hatchlock/commit/0a2f9fcaf8f4bcb64a61550f46cc532592df035a))
+* **sync:** set folder sync up and keep the device registry ([#176](https://github.com/src-dbgr/hatchlock/issues/176)) ([d14146f](https://github.com/src-dbgr/hatchlock/commit/d14146f451f70042a050098975b0db8632b0cebc))
+* **sync:** set up, join and look after the folder sync in the web app ([#202](https://github.com/src-dbgr/hatchlock/issues/202)) ([5184bb6](https://github.com/src-dbgr/hatchlock/commit/5184bb6b271dc6e5b32152d6e636ee2e57dc1d3f))
+* **sync:** set up, run and stop the folder sync over the API ([#199](https://github.com/src-dbgr/hatchlock/issues/199)) ([f333ab3](https://github.com/src-dbgr/hatchlock/commit/f333ab38c8269bf9a9d1d01ebec33aaf08ef3eec))
+* **sync:** show how the other computers are doing ([#208](https://github.com/src-dbgr/hatchlock/issues/208)) ([4ba23c1](https://github.com/src-dbgr/hatchlock/commit/4ba23c1042e5f11d08fede6d68fe9b77f722e6aa))
+* **sync:** show the sync state and refresh lists after a merge ([#197](https://github.com/src-dbgr/hatchlock/issues/197)) ([d155a2c](https://github.com/src-dbgr/hatchlock/commit/d155a2c06b25ea8caf8b8ac7d824704bbec45636))
+* **sync:** stop syncing on this computer ([#192](https://github.com/src-dbgr/hatchlock/issues/192)) ([2ff1165](https://github.com/src-dbgr/hatchlock/commit/2ff1165c92175c032a7a75c49db5916dc620f7ed))
+* **sync:** sync a vault from the command line ([#205](https://github.com/src-dbgr/hatchlock/issues/205)) ([f268ea2](https://github.com/src-dbgr/hatchlock/commit/f268ea29eafaf0704ae469c73f629155a46bd2a8))
+* **sync:** take over the re-key of another computer ([#217](https://github.com/src-dbgr/hatchlock/issues/217)) ([f052215](https://github.com/src-dbgr/hatchlock/commit/f052215e079c9f023148aea655afc0c7d2ac1a58))
+* **sync:** unlock with a new master passphrase that another device set ([#190](https://github.com/src-dbgr/hatchlock/issues/190)) ([2bae326](https://github.com/src-dbgr/hatchlock/commit/2bae326a501377671946e92a2a16e69ad9c62033))
+
+
+### Bug Fixes
+
+* **rekey:** tell the outcome of a re-key that takes longer than a request ([#223](https://github.com/src-dbgr/hatchlock/issues/223)) ([9fdc974](https://github.com/src-dbgr/hatchlock/commit/9fdc974c9556dc025228ca7de4e135538f52d53a))
+* say what the leak check covers and print the address on a terminal ([#169](https://github.com/src-dbgr/hatchlock/issues/169)) ([575fcce](https://github.com/src-dbgr/hatchlock/commit/575fcce14331a9503e698408a72c6c3f69dfe313))
+* **sync:** derive the snapshot key only after a file is copied ([#196](https://github.com/src-dbgr/hatchlock/issues/196)) ([73c9d2f](https://github.com/src-dbgr/hatchlock/commit/73c9d2faa3ab2480976128b58a30c2496f508251))
+* **sync:** keep this computer's sync files when a vault is renamed ([#174](https://github.com/src-dbgr/hatchlock/issues/174)) ([fdb0e69](https://github.com/src-dbgr/hatchlock/commit/fdb0e6938f619268795254d9acfb51ed8add7ee5))
+* **sync:** let a lock end the wait for a join, and other computers not delay the auto-lock ([#203](https://github.com/src-dbgr/hatchlock/issues/203)) ([f555765](https://github.com/src-dbgr/hatchlock/commit/f55576515edd4e397919ab238ff412004600b6c3))
+* **sync:** wait longer after a cycle that ended with an error ([#189](https://github.com/src-dbgr/hatchlock/issues/189)) ([a8f9ad2](https://github.com/src-dbgr/hatchlock/commit/a8f9ad20cbd1d80b8cdbdd563d4926fecff22877))
+* **vault:** fill the card hint of an entry merged from a copy without hints ([#179](https://github.com/src-dbgr/hatchlock/issues/179)) ([10e5f21](https://github.com/src-dbgr/hatchlock/commit/10e5f21511a77796c213c1f44d493519d871f25a))
+* **vault:** keep a changed setting when a conflict copy is merged ([#177](https://github.com/src-dbgr/hatchlock/issues/177)) ([0f0bed5](https://github.com/src-dbgr/hatchlock/commit/0f0bed5991bae2b20dec1ac5c0277e1289b51497))
+* **vault:** keep a vault openable when it is re-keyed with an entry from the end of time ([#210](https://github.com/src-dbgr/hatchlock/issues/210)) ([7f4726f](https://github.com/src-dbgr/hatchlock/commit/7f4726f221eedfcee26030f7efd6f1e57daac768))
+* **vault:** move only the merged conflict copy to the trash ([#168](https://github.com/src-dbgr/hatchlock/issues/168)) ([5ba3c6b](https://github.com/src-dbgr/hatchlock/commit/5ba3c6b46b40c41765a6791bce0e779a0e9b5ebf))
+* **web:** ask for the text of a new secret note ([#193](https://github.com/src-dbgr/hatchlock/issues/193)) ([b133f33](https://github.com/src-dbgr/hatchlock/commit/b133f33da4ac81d7dc7957876bc27d5d33132752))
+* **web:** do not overwrite a field that was changed elsewhere meanwhile ([#195](https://github.com/src-dbgr/hatchlock/issues/195)) ([c08edde](https://github.com/src-dbgr/hatchlock/commit/c08edde54840960d66fc53e023f4b789e9deae41))
+* **web:** do not overwrite an entry that was changed elsewhere meanwhile ([#185](https://github.com/src-dbgr/hatchlock/issues/185)) ([73b7867](https://github.com/src-dbgr/hatchlock/commit/73b7867361645960588261b8a3452efefe547401))
+* **web:** finish ignoring answers of an earlier session ([#213](https://github.com/src-dbgr/hatchlock/issues/213)) ([c1911c3](https://github.com/src-dbgr/hatchlock/commit/c1911c32f7e81b8be63606778a291eaa44b8a5d2))
+* **web:** ignore answers to requests of an earlier session ([#212](https://github.com/src-dbgr/hatchlock/issues/212)) ([4e3232a](https://github.com/src-dbgr/hatchlock/commit/4e3232a9df6d9bc5b2852393138b4d4c9990ecdb))
+* **web:** keep all of a long new note that is no longer to be secret ([#187](https://github.com/src-dbgr/hatchlock/issues/187)) ([fd3619b](https://github.com/src-dbgr/hatchlock/commit/fd3619b8dd90c1e75d992fad4628bff96ff65fcc))
+* **web:** keep the message that the app stopped when an answer arrives late ([#209](https://github.com/src-dbgr/hatchlock/issues/209)) ([df782de](https://github.com/src-dbgr/hatchlock/commit/df782deb46459025e0b78a3ed5fb31dbe7dcfa28))
+* **web:** keep the visible notes when a secret note is unmarked ([#186](https://github.com/src-dbgr/hatchlock/issues/186)) ([19d4cc0](https://github.com/src-dbgr/hatchlock/commit/19d4cc0836e37da344b8162d2c1b145eb09ec31f))
+* **web:** load the trash and the list of vaults again after a second start ([#216](https://github.com/src-dbgr/hatchlock/issues/216)) ([eb49abf](https://github.com/src-dbgr/hatchlock/commit/eb49abf9bebd76c90c5d2208e00c888030b68260))
+* **web:** say in the user's language that a copy to merge is unfinished ([#172](https://github.com/src-dbgr/hatchlock/issues/172)) ([7c5af7d](https://github.com/src-dbgr/hatchlock/commit/7c5af7d37e7e57754064df88d70b2e7638e76712))
+* **web:** try the keep-alive again soon after it failed ([#207](https://github.com/src-dbgr/hatchlock/issues/207)) ([cee9b95](https://github.com/src-dbgr/hatchlock/commit/cee9b95dbde92b8063eb5f441339306193b16f51))
+
+
+### Performance
+
+* **sync:** find the source of a copied attachment without trying all others ([#218](https://github.com/src-dbgr/hatchlock/issues/218)) ([8ba00dd](https://github.com/src-dbgr/hatchlock/commit/8ba00ddfe1747d59cc221749782bafddb1104c62))
+
 ## [2.4.1](https://github.com/src-dbgr/hatchlock/compare/v2.4.0...v2.4.1) (2026-12-29)
 
 
