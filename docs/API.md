@@ -104,7 +104,7 @@ It serves the frontend (static files) and this JSON API under `/api`.
   HTML, `eval` or external resources (no CDN, no web fonts from elsewhere).
 - **Auto-lock.** After `idleLockSeconds` (default 300) without activity the
   vault locks itself. Entry endpoints then answer `423`. Every authenticated
-  request counts as activity except those that a page makes without its user: `GET /api/state`, `GET /api/sync/join`,
+  request counts as activity except those that a page makes without its user: `GET /api/state`, `GET /api/sync/join`, `GET /api/sync/rekey/<job>`,
   `GET /api/entries/{id}/fields/{field}/code` (a one-time code, which an open code view asks for once per period), and
   `GET /api/entries`, `GET /api/trash`, `GET /api/sync/slots` and `GET /api/sync/new-devices`, which it asks for again when the folder sync took something in.
   What counts includes
@@ -397,6 +397,8 @@ below are all the server sends (a test checks this list against the server and t
 | `SYNC_JOINING` | 409 |  | `POST /api/sync/join` while another join runs |
 | `SYNC_JOIN_CHOICE` | 409 | `choices`, `unopened`, `unread`, `tooMany` | see `POST /api/sync/join`; nothing was created |
 | `SYNC_OFF` | 409 |  | `POST /api/sync/now`, `/api/sync/ignore`, `/api/sync/slots…` or `/api/sync/new-devices…` for a vault that this computer does not sync |
+| `SYNC_REKEY_REFUSED` | 409 | `problem`: `FORMER_MASTER` · `FORMER_KEY_FILE_NEEDED` · `WAITING_MASTER` · `NOT_THIS_VAULT` · `TOO_FAR_BEHIND` · `CHANGED_MEANWHILE` · `ANOTHER_SNAPSHOT` · `GONE`; `file`, `partly` | `/api/sync/rekey…`; nothing changed |
+| `SYNC_REKEY_RUNNING` | 409 |  | `/api/sync/rekey…` while another such request runs |
 | `SYNC_SETUP_REFUSED` | 409 | `problem`: `LABEL` · `FOLDER` · `NO_ANSWER` · `BUSY` · `VAULT_IN_FOLDER` · `EXCHANGE` · `EXCHANGE_TAKEN` · `REGISTRY_FULL` · `NO_ROOM` · `DAMAGED_STATE` · `NO_SNAPSHOT` · `NOT_DOWNLOADED` · `DAMAGED_SNAPSHOT` · `NAME_A_FILE` · `NOT_ALL_TRIED` | see `POST /api/sync` and, for the last five, `POST /api/sync/join`; nothing was changed |
 | `TAG_EMPTY` | 400 | `what`: `tag` · `newName` | `POST /api/tags/rename` with an empty tag |
 | `TAG_INVALID_CHARACTER` | 400 |  | a tag with a comma, control or format character, or not in NFC |
@@ -1231,6 +1233,57 @@ sync again. Ask first: after a re-key elsewhere, whoever has the former key coul
 - `RUNNING`: no result within 3 seconds. The next sync that gets to look into the folder does it, unless the vault is locked before. Also while the folder cannot be opened.
 
 · `409 SYNC_OFF` · `423`.
+
+#### `POST /api/sync/rekey/preview` – look at another computer's re-key
+For a vault that `pausing` holds up because another computer re-keyed it. Changes nothing. Secret frame with 4 fields:
+1. the name of the file to try, or empty. Name it after `NAME_A_FILE` or `NOT_ALL_TRIED`, and for a re-key that the user decided against here,
+2. the key file text of the **other** master passphrase, or empty (then the one given at the start with `--keyfile`, if any),
+3. the key file text of **this** vault's master passphrase, or empty (the same),
+4. the master passphrase that was chosen at the re-key.
+
+→ `200 { "result": "FOUND", "job": "<32 hex digits>", "found": { … }, "taken": null }`. Names and times in it are what the file says; nobody vouches for them:
+- `id`: for `take` and `keep`, until one of them succeeded, the next preview, a lock, or another vault. After a wrong passphrase it can be used again.
+- `file`, `device` (`null` if unnamed; the computer that made the file, which need not be the one that re-keyed), `publishedAt`, `rekeyedAt`, `needsKeyFile`, `recoveryCode`, `slots`: as in
+  `SYNC_JOIN_CHOICE`.
+- `concurrent`: this computer re-keyed the vault as well, so one of the two has to be given up: offer both `take` and `keep`.
+- `givenUp`: the user decided against this very one before, or this computer left it for another one.
+- `formerUnknown`: this computer cannot rule out that the passphrase is a former one. Whoever knows the former secrets can make such a file. So **ask** whether it is
+  really the one chosen at the re-key.
+- `fromRemoved`: another file says that the computer that made it was removed from the sync. `thisComputerRemoved`: this computer was: it can take the vault over, but does not sync.
+- `added`, `copies`, `deletedHere`: how many entries only this computer has (they are added); differ, or were deleted there (this computer's version is
+  added as a copy); were deleted here and come back.
+- `unopened`, `unread`, `tooMany`: as in `SYNC_JOIN_CHOICE`: one of those may be a later re-key.
+- `earlier`: files of this computer with changes that this vault does not hold, as after a restored backup: they are left out.
+
+→ `202 { "result": "RUNNING", "job": "…", … }` after 15 seconds: ask `GET /api/sync/rekey/<job>`. A lock ends it. If the folder never answers, no other one can start until the
+app is started again.
+· `409 SYNC_REKEY_REFUSED` with `problem`: `FORMER_MASTER` (the passphrase is one from before the re-key: a mistake, or a forged file), `FORMER_KEY_FILE_NEEDED`
+(field 3 is missing or wrong), `WAITING_MASTER` (`GET /api/sync/slots` holds a master passphrase that has to be decided about first), `NOT_THIS_VAULT`,
+`TOO_FAR_BEHIND` (join again), `CHANGED_MEANWHILE`. `file`: which one, or `null`; `partly`: other files were not tried
+· `409 SYNC_SETUP_REFUSED` with `EXCHANGE`, `BUSY`, `REMOVED`, `NO_SNAPSHOT`, `NOT_DOWNLOADED`, `DAMAGED_SNAPSHOT`, `NAME_A_FILE` or `NOT_ALL_TRIED`, as for a join
+· `401 WRONG_MASTER` / `WRONG_KEY_FILE` · `400 KEY_FILE_REQUIRED`, all three with `of`: `rekey` · `400 VALUE_REQUIRED` · `409 SYNC_OFF` / `SYNC_REKEY_RUNNING` / `KDF_MEMORY_LOW` / `MEMORY_LOW` / `VAULT_READ_ONLY`
+· `423`, or `409 VAULT_STATE`: it was locked meanwhile · `500 VAULT_STORAGE`
+
+#### `POST /api/sync/rekey/take` – take it over
+Secret frame with 6 fields: a re-entry (three fields) with the master passphrase that this vault has, since the vault gets another key as by a re-key; the `id` of the preview; then
+fields 2 and 4 of the preview. The vault becomes that of the other computer: its keys, master passphrase, recovery code,
+unlock methods and settings. What only this computer has is added for review. It stays unlocked, a backup is not made, and the sync goes on.
+→ `200 { "result": "TAKEN", "job": "…", "found": null, "taken": { "added": ["<id>"], "copies": ["<id>"], "deletedHere": ["<id>"], "notAdded": ["<id>"], "droppedSlots": [ … ],
+"rotationList": true, "earlier": [] } }`: the ids of the entries (`notAdded`: the other vault had such a copy already); `droppedSlots`: what opens this vault no more;
+`rotationList` `false`: the added entries are on no rotation list, so say that their passwords have to be changed. `202`: as above.
+· `taken` is `null` if it was taken over, but this computer could not go on with it, or the app was locked right after: the vault is locked, and **opens only with the new master
+passphrase**.
+· the errors of the preview (`WRONG_MASTER` and the like without `of` are about the re-entry), `SYNC_REKEY_REFUSED` with `ANOTHER_SNAPSHOT` (the folder holds something else
+by now, or there is a doubt that the preview did not tell: look again) or `GONE` (the `id` is not that of the last preview, or the app was locked since)
+· `409 MERGE_REFUSED` (with `title` if an entry is in the way) · `500 VAULT_STORAGE`. No error has changed anything.
+
+#### `POST /api/sync/rekey/keep` – keep this computer's own one
+The frame of the preview, with the `id` in the place of the file name, after a preview with `concurrent` or `givenUp`. The vault does not change; the other re-key pauses the sync no more. **The other computer has to take
+this one over**, or the two do not sync. → `200 { "result": "KEPT", … }`; the errors of `take`.
+
+#### `GET /api/sync/rekey/<job>` – what became of one of the three
+→ `RUNNING`, or what the request would have answered, also as an error, until the next one starts. After a lock, or in another vault, `409 VAULT_STATE`; but `TAKEN` with `taken` `null`
+if the vault was taken over. `404`: not the last one. Does not count as activity for the auto-lock.
 
 #### `POST /api/sync/leave` – stop syncing on this computer
 Body `{ "tellOthers": true }`: brings the last changes to the others, marks this computer as removed for them, then forgets the folder. `false`

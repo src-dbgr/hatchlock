@@ -264,6 +264,91 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         return its.ignore(id, LEAVE_ANSWERS);
     }
 
+    // ------------------------------------------------------------------ the re-key of another computer (concept folder-sync 7.2, 7.3)
+
+    /** The vault that the user asked about, as it was then: a lock, another vault or another set-up since then ends what is done with it. */
+    public static final class Rekeyed {
+        private final SqliteVault vault;
+        private final SyncSchedule schedule;
+        private final long token;
+
+        private Rekeyed(SqliteVault vault, SyncSchedule schedule) {
+            this.vault = vault;
+            this.schedule = schedule;
+            this.token = vault.syncToken();
+        }
+    }
+
+    /**
+     * For {@link #previewRekey} and what follows it.
+     *
+     * @param asked {@link #moment} when the user asked for it
+     * @throws RefusedException {@link Code#SYNC_OFF} if this computer does not sync the vault, {@link Code#VAULT_STATE} if the app was locked
+     *                          since, or the user went to another vault
+     */
+    public synchronized Rekeyed rekeyed(Moment asked) {
+        requireNoLockSince(asked.locks());
+        if (visits.get() != asked.visits()) {
+            throw new RefusedException(Code.VAULT_STATE, "Another vault was opened meanwhile", java.util.Map.of("state", State.LOCKED.name()));
+        }
+        current.requireSynced();
+        return new Rekeyed(current, schedule);
+    }
+
+    /**
+     * What another computer's re-key is, and what taking it over would do here; nothing changes. Slow, for the key derivation and since
+     * the folder may hang: the caller must not hold this object's monitor, and a lock ends it.
+     *
+     * @param file          the name of the file to try, or null; needed for a re-key that the user decided against here
+     * @param master        the master passphrase chosen at that re-key
+     * @param keyFile       its key file, or null
+     * @param formerKeyFile the key file of this vault's master passphrase, or null
+     * @throws CatchUpRefusedException  if it is none of this vault, or somebody with former secrets may have made it
+     * @throws WrongMasterException     if the passphrase opens none of the (at most three) unlock methods tried
+     * @throws WrongKeyFileException    if they need another key file
+     * @throws KeyFileRequiredException if they need one
+     * @throws SyncSetupException       if there is nothing to open, for a reason that the user can act on
+     * @throws RefusedException         {@link Code#VAULT_STATE} if the vault was locked meanwhile; or for want of memory
+     */
+    public CatchUpPreview previewRekey(Rekeyed rekeyed, String file, Secret master, KeyFile keyFile, KeyFile formerKeyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        return SyncCatchUp.preview(rekeyed.vault, rekeyed.token, file, master, keyFile, formerKeyFile, name -> {
+        });
+    }
+
+    /** Before {@link #takeOverRekey}, which gives the vault another key as a re-key does: the same proof. */
+    public void verifyForTakeOver(Rekeyed rekeyed, ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        rekeyed.vault.verifyForTakeOver(rekeyed.token, reEntry);
+    }
+
+    /**
+     * This vault becomes that of the other computer's re-key, and what only this computer has is added for review. It stays open.
+     *
+     * @param shown {@link CatchUpPreview#shown} of the preview that the user said yes to
+     * @throws CatchUpRefusedException as {@link #previewRekey}, or if it is not that one any more; nothing has changed
+     * @throws RefusedException        as {@link #previewRekey}, or {@link Code#MERGE_REFUSED}; nothing has changed
+     * @throws TakenOverException      if it was taken over, and this computer cannot go on with it: then it is locked
+     * @throws VaultStorageException   if it cannot be written; nothing has changed
+     */
+    public CatchUpOutcome takeOverRekey(Rekeyed rekeyed, CatchUpPreview.Shown shown, Secret master, KeyFile keyFile, KeyFile formerKeyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        CatchUpOutcome outcome = SyncCatchUp.take(rekeyed.vault, rekeyed.token, shown, master, keyFile, formerKeyFile, name -> {
+        });
+        rekeyed.schedule.syncNow(); // does nothing after a lock
+        return outcome;
+    }
+
+    /**
+     * Both computers re-keyed the vault, and the user keeps this one's: the other's files pause the sync no more.
+     *
+     * @throws CatchUpRefusedException as {@link #takeOverRekey}
+     */
+    public void keepOwnRekey(Rekeyed rekeyed, CatchUpPreview.Shown shown, Secret master, KeyFile keyFile, KeyFile formerKeyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        SyncCatchUp.keepOwn(rekeyed.vault, rekeyed.token, shown, master, keyFile, formerKeyFile);
+        rekeyed.schedule.syncNow();
+    }
+
     /**
      * Stops the sync on this computer (concept folder-sync 8.3); the vault stays as it is. The caller must not hold this
      * object's monitor: a last cycle runs, for which this waits up to 3 s.

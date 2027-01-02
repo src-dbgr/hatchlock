@@ -167,6 +167,21 @@ export const server = {
   "server.SYNC_SETUP_REFUSED.NAME_A_FILE": "Hatchlock could not decide which file to open. Choose the file of one of your computers.",
   "server.SYNC_SETUP_REFUSED.NOT_ALL_TRIED":
     "No file opened, but not all could be tried. Check the master passphrase and the key file, wait until your sync service has finished, or choose a file.",
+  "server.SYNC_REKEY_REFUSED": "This file cannot be taken over. Nothing was changed.",
+  "server.SYNC_REKEY_REFUSED.FORMER_MASTER":
+    "This master passphrase is from before the re-key. Type the one that was chosen for it. If the former one really opens the file, somebody may have forged it. Nothing was changed.",
+  "server.SYNC_REKEY_REFUSED.FORMER_KEY_FILE_NEEDED":
+    "Also choose the key file that unlocks this vault on this computer. Without it, Hatchlock cannot check whether the file is genuine.",
+  "server.SYNC_REKEY_REFUSED.WAITING_MASTER":
+    "Another computer changed the master passphrase before, and you have not decided about that here yet. Do that first. If that is not possible, add the synced vault anew.",
+  "server.SYNC_REKEY_REFUSED.NOT_THIS_VAULT": "The file belongs to another vault. Nothing was changed.",
+  "server.SYNC_REKEY_REFUSED.TOO_FAR_BEHIND":
+    "The vault was re-keyed too often since this computer last synced. Add the synced vault anew.",
+  "server.SYNC_REKEY_REFUSED.CHANGED_MEANWHILE": "This vault has changed meanwhile. Try again.",
+  "server.SYNC_REKEY_REFUSED.ANOTHER_SNAPSHOT": "The folder holds another state by now. Look at that one first. Nothing was changed.",
+  "server.SYNC_REKEY_REFUSED.GONE": "This is no longer up to date. Look at the file again.",
+  "server.SYNC_REKEY_RUNNING":
+    "Hatchlock is still checking a file in the sync folder, or waiting for the folder. Try again later, or restart Hatchlock.",
   "server.SYNC_JOINING": "Hatchlock is still adding another synced vault, or waiting for its folder. Try again later, or restart Hatchlock.",
   "server.SYNC_JOIN_CHOICE": "The folder may hold more than one state of the vault. Choose the one to continue with.",
   "server.FILE_EXISTS": "The file {file} already exists.",

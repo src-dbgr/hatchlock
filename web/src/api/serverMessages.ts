@@ -67,6 +67,18 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
   NEWER_SLOT: { slot: ["master", "recovery"] },
   KEY_FILE_INVALID: { problem: ["notKeyFile", "characters", "incomplete", "checksum"] },
   SLOT_POLICY: { problem: ["unknownSlot", "tooMany", "noRecovery", "noMaster"] },
+  SYNC_REKEY_REFUSED: {
+    problem: [
+      "FORMER_MASTER",
+      "FORMER_KEY_FILE_NEEDED",
+      "WAITING_MASTER",
+      "NOT_THIS_VAULT",
+      "TOO_FAR_BEHIND",
+      "CHANGED_MEANWHILE",
+      "ANOTHER_SNAPSHOT",
+      "GONE",
+    ],
+  },
   SYNC_DEVICE_REFUSED: { problem: ["NOT_SYNCED", "GONE", "REMOVED", "LEAVING", "REMOVED_FULL"] },
   SLOT_CHANGE_REFUSED: { problem: ["GONE", "NOT_POSSIBLE", "REMOVED_FULL", "REMOVED", "LEAVING"] },
   SLOT_NOT_REMOVABLE: { kind: ["master", "recovery", "passkey", "newer"] },

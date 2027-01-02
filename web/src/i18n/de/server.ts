@@ -180,6 +180,21 @@ export const server: Translation<typeof source> = {
     "Hatchlock konnte nicht entscheiden, welche Datei es öffnen soll. Wählen Sie die Datei eines Ihrer Computer.",
   "server.SYNC_SETUP_REFUSED.NOT_ALL_TRIED":
     "Keine Datei liess sich öffnen, es konnten aber nicht alle versucht werden. Prüfen Sie Master-Passwort und Schlüsseldatei, warten Sie, bis Ihr Synchronisationsdienst fertig ist, oder wählen Sie eine Datei.",
+  "server.SYNC_REKEY_REFUSED": "Diese Datei kann nicht übernommen werden. Nichts wurde geändert.",
+  "server.SYNC_REKEY_REFUSED.FORMER_MASTER":
+    "Dieses Master-Passwort galt schon vor dem Neuverschlüsseln. Geben Sie das ein, das dabei neu gewählt wurde. Öffnet wirklich das bisherige die Datei, hat sie vielleicht jemand gefälscht. Nichts wurde geändert.",
+  "server.SYNC_REKEY_REFUSED.FORMER_KEY_FILE_NEEDED":
+    "Wählen Sie auch die Schlüsseldatei, mit der Sie diesen Tresor auf diesem Computer entsperren. Ohne sie lässt sich nicht prüfen, ob die Datei echt ist.",
+  "server.SYNC_REKEY_REFUSED.WAITING_MASTER":
+    "Ein anderer Computer hat vorher das Master-Passwort geändert, und hier wurde noch nicht darüber entschieden. Entscheiden Sie zuerst darüber. Geht das nicht, fügen Sie den synchronisierten Tresor neu hinzu.",
+  "server.SYNC_REKEY_REFUSED.NOT_THIS_VAULT": "Die Datei gehört zu einem anderen Tresor. Nichts wurde geändert.",
+  "server.SYNC_REKEY_REFUSED.TOO_FAR_BEHIND":
+    "Der Tresor wurde zu oft neu verschlüsselt, seit dieser Computer zuletzt synchronisiert hat. Fügen Sie den synchronisierten Tresor neu hinzu.",
+  "server.SYNC_REKEY_REFUSED.CHANGED_MEANWHILE": "Dieser Tresor hat sich inzwischen geändert. Versuchen Sie es nochmals.",
+  "server.SYNC_REKEY_REFUSED.ANOTHER_SNAPSHOT": "Im Ordner liegt inzwischen ein anderer Stand. Sehen Sie ihn zuerst an. Nichts wurde geändert.",
+  "server.SYNC_REKEY_REFUSED.GONE": "Diese Angaben sind nicht mehr aktuell. Sehen Sie die Datei nochmals an.",
+  "server.SYNC_REKEY_RUNNING":
+    "Hatchlock prüft noch eine Datei im Synchronisationsordner oder wartet auf den Ordner. Versuchen Sie es später nochmals, oder starten Sie Hatchlock neu.",
   "server.SYNC_JOINING":
     "Hatchlock fügt noch einen anderen synchronisierten Tresor hinzu oder wartet auf dessen Ordner. Versuchen Sie es später nochmals, oder starten Sie Hatchlock neu.",
   "server.SYNC_JOIN_CHOICE": "Der Ordner enthält möglicherweise mehr als einen Stand des Tresors. Wählen Sie, mit welchem Sie weiterarbeiten.",

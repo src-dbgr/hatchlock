@@ -36,6 +36,26 @@ public final class TestVaults {
         vault.setUpSync(cloud, exchange, label);
     }
 
+    /** Re-keys a vault that syncs, which no user can do yet. */
+    public static void rekey(SqliteVault vault, String from, String to) throws Exception {
+        vault.allowRekeyWhileSyncingForTest();
+        RekeyTest.rekey(vault, from, to, null, null, false);
+    }
+
+    public static void changeMaster(SqliteVault vault, String from, String to) throws Exception {
+        vault.setMaster(new ReEntry.Master(app.hatchlock.crypto.Secret.fromPassphrase(from.toCharArray()), null),
+                app.hatchlock.crypto.Secret.fromPassphrase(to.toCharArray()), null);
+    }
+
+    /** Puts a snapshot into the folder without looking at the files of the others. */
+    public static void publish(SqliteVault vault) throws Exception {
+        SqliteVault.SnapshotFile snapshot = vault.makeSnapshot();
+        try (app.hatchlock.sync.ExchangeFolder folder = app.hatchlock.sync.ExchangeFolder.open(
+                java.nio.file.Path.of(vault.syncDetails().folder()).resolve(vault.syncDetails().exchange()))) {
+            folder.publish(snapshot.device(), snapshot.file());
+        }
+    }
+
     /** The names of the computers that sync the vault. */
     public static java.util.List<String> syncDevices(SqliteVault vault) {
         return vault.syncDetails().devices().stream().map(SyncDetails.Device::label).toList();

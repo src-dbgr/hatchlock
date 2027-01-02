@@ -74,7 +74,13 @@ final class SyncCatchUp implements SyncJoin.Rules {
      */
     static CatchUpPreview preview(SqliteVault vault, String file, Secret master, KeyFile keyFile, KeyFile formerKeyFile,
                                   Consumer<String> beforeRead) throws WrongMasterException, WrongKeyFileException {
-        return find(vault, file, master, keyFile, formerKeyFile, beforeRead, vault::previewCatchUp);
+        return preview(vault, vault.syncToken(), file, master, keyFile, formerKeyFile, beforeRead);
+    }
+
+    /** @param token {@link SqliteVault#syncToken} when the user asked for it: a lock since then ends it */
+    static CatchUpPreview preview(SqliteVault vault, long token, String file, Secret master, KeyFile keyFile, KeyFile formerKeyFile,
+                                  Consumer<String> beforeRead) throws WrongMasterException, WrongKeyFileException {
+        return find(vault, token, file, master, keyFile, formerKeyFile, beforeRead, vault::previewCatchUp);
     }
 
     /**
@@ -93,7 +99,13 @@ final class SyncCatchUp implements SyncJoin.Rules {
 
     static CatchUpOutcome take(SqliteVault vault, CatchUpPreview.Shown shown, Secret master, KeyFile keyFile, KeyFile formerKeyFile,
                                Consumer<String> beforeRead) throws WrongMasterException, WrongKeyFileException {
-        return find(vault, shown.file(), master, keyFile, formerKeyFile, beforeRead,
+        return take(vault, vault.syncToken(), shown, master, keyFile, formerKeyFile, beforeRead);
+    }
+
+    /** @param token as for {@link #preview(SqliteVault, long, String, Secret, KeyFile, KeyFile, Consumer)} */
+    static CatchUpOutcome take(SqliteVault vault, long token, CatchUpPreview.Shown shown, Secret master, KeyFile keyFile, KeyFile formerKeyFile,
+                               Consumer<String> beforeRead) throws WrongMasterException, WrongKeyFileException {
+        return find(vault, token, shown.file(), master, keyFile, formerKeyFile, beforeRead,
                 (start, found, hints) -> vault.takeOverEpoch(start, found, hints, shown));
     }
 
@@ -108,7 +120,13 @@ final class SyncCatchUp implements SyncJoin.Rules {
      */
     static void keepOwn(SqliteVault vault, CatchUpPreview.Shown shown, Secret master, KeyFile keyFile, KeyFile formerKeyFile)
             throws WrongMasterException, WrongKeyFileException {
-        find(vault, shown.file(), master, keyFile, formerKeyFile, name -> {
+        keepOwn(vault, vault.syncToken(), shown, master, keyFile, formerKeyFile);
+    }
+
+    /** @param token as for {@link #preview(SqliteVault, long, String, Secret, KeyFile, KeyFile, Consumer)} */
+    static void keepOwn(SqliteVault vault, long token, CatchUpPreview.Shown shown, Secret master, KeyFile keyFile, KeyFile formerKeyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        find(vault, token, shown.file(), master, keyFile, formerKeyFile, name -> {
         }, (start, found, hints) -> {
             vault.keepOwnEpoch(start, found, hints, shown);
             return null;
@@ -129,9 +147,9 @@ final class SyncCatchUp implements SyncJoin.Rules {
         T run(CatchUpStart start, SyncJoin.One found, Hints hints);
     }
 
-    private static <T> T find(SqliteVault vault, String file, Secret master, KeyFile keyFile, KeyFile formerKeyFile,
+    private static <T> T find(SqliteVault vault, long token, String file, Secret master, KeyFile keyFile, KeyFile formerKeyFile,
                               Consumer<String> beforeRead, Then<T> then) throws WrongMasterException, WrongKeyFileException {
-        CatchUpStart start = vault.startCatchUp();
+        CatchUpStart start = vault.startCatchUp(token);
         SyncCatchUp rules = new SyncCatchUp(start, file != null, master, keyFile, formerKeyFile, () -> vault.requireSyncToken(start.token()));
         try (SyncJoin.One found = SyncJoin.findOne(rules, start.exchange(), file, master, keyFile, start.kdf(),
                 start.temporary(), beforeRead)) {

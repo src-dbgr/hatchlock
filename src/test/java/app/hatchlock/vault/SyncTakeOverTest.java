@@ -695,7 +695,7 @@ class SyncTakeOverTest extends HeldSlots {
             public void locked() {
             }
         });
-        VaultStorageException e = assertThrows(VaultStorageException.class, this::take);
+        VaultStorageException e = assertThrows(TakenOverException.class, this::take);
         assertTrue(e.getMessage().contains("was taken over"), e.getMessage());
         assertEquals(VaultService.State.LOCKED, pc.state());
         reopenThePc(NEW);

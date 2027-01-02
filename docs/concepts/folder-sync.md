@@ -1286,6 +1286,8 @@ apply, and the message says so). Rare; the cost is one more master passphrase to
   computer that saw both asks once. After a crash right after a catch-up, this computer asks about its own former file as well.
 * The master slot of the epoch that is given up joins the former ones (7.2), also after *keep this one*: whoever knows its secrets could otherwise
   offer them again as a later re-key.
+* *Keep this one* remembers only the re-key that the passphrase opened. If the other computer re-keyed twice meanwhile, this one never learns the
+  passphrase in between, so a file that it opens cannot be told from a re-key.
 * The user can change their mind: a file of an epoch that was given up is found when it is named, and the preview says so (`givenUp`). Its
   passphrase is a former one by then, and counts only for that epoch with exactly the slot that this computer remembers: an epoch's id can be copied
   onto a file with another key, and a former slot into an epoch with a new id.

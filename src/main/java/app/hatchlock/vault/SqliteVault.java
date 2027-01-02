@@ -6722,6 +6722,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      */
     synchronized CatchUpStart startCatchUp() {
         requireUnlocked();
+        return startCatchUp(syncToken);
+    }
+
+    /**
+     * @param token {@link #syncToken} when the user asked for it
+     * @throws RefusedException {@link Code#VAULT_STATE} if the vault was locked or its sync set up anew since
+     */
+    synchronized CatchUpStart startCatchUp(long token) {
+        requireSyncToken(token);
         requireWritable();
         FolderSetup setup = requireSyncing();
         requireNotRemoved(setup);
@@ -6818,6 +6827,17 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     private static boolean isSameLock(Slot a, Slot b) {
         return Arrays.equals(a.id(), b.id()) && Arrays.equals(a.params(), b.params()) && Arrays.equals(a.wrapped(), b.wrapped());
+    }
+
+    /**
+     * Who takes another computer's re-key over gives the vault another key, as by a re-key, and proves the same.
+     *
+     * @param token as for {@link #startCatchUp(long)}
+     */
+    synchronized void verifyForTakeOver(long token, ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        requireSyncToken(token);
+        requireWritable();
+        verifyReEntryOnly(reEntry);
     }
 
     /** Never waits for the vault, which may be locked by now. */
@@ -6980,7 +7000,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             keepFormerMasters(formerMasters, own);
         } catch (RuntimeException e) {
             lockVault(); // never "nothing changed" here: the next unlock reads the file and the local files as they are
-            throw new VaultStorageException("The vault was taken over from the other computer, but Hatchlock could not continue with it ("
+            throw new TakenOverException("The vault was taken over from the other computer, but Hatchlock could not continue with it ("
                     + e.getMessage() + "). Unlock it with the new master passphrase.", e);
         }
         takeOverStep.accept("done");
