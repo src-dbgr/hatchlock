@@ -760,7 +760,7 @@ Older versions (instance file `proto=1`) listen on `127.0.0.1` only, accept
 - `bridge`: the browser bridge (see "Browsers" and "Browser bridge" below). `pairing`, `notices`,
   `confirmations` and `browserAccess` only while unlocked (empty or `null` otherwise).
 - `RECOVERING`: the recovery code opened the restricted recover flow (`POST /api/recover/start`).
-  Every endpoint answers `423 RECOVERING` except `GET /api/state`, `POST /api/recover/finish`,
+  Every endpoint answers `423 RECOVERING` except `GET /api/state`, `GET /api/sync/rekey/<job>`, `POST /api/recover/finish`,
   `POST /api/lock` (cancels: nothing was written), `POST /api/quit`, `POST /api/ping` and `POST
   /api/passphrase`. The idle lock and the lock on wake cancel it as well (as they lock every
   state that holds keys or an offered code); the frontend sends the keep-alive ping on user
@@ -1255,7 +1255,7 @@ For a vault that `pausing` holds up because another computer re-keyed it. Change
 - `unopened`, `unread`, `tooMany`: as in `SYNC_JOIN_CHOICE`: one of those may be a later re-key.
 - `earlier`: files of this computer with changes that this vault does not hold, as after a restored backup: they are left out.
 
-→ `202 { "result": "RUNNING", "job": "…", … }` after 15 seconds: ask `GET /api/sync/rekey/<job>`. A lock ends it. If the folder never answers, no other one can start until the
+→ `202 { "result": "RUNNING", "job": "…", … }` after 15 seconds: ask `GET /api/sync/rekey/<job>`. A lock ends it, unless a `take` or `keep` is already writing (see there). If the folder never answers, no other one can start until the
 app is started again.
 · `409 SYNC_REKEY_REFUSED` with `problem`: `FORMER_MASTER` (the passphrase is one from before the re-key: a mistake, or a forged file), `FORMER_KEY_FILE_NEEDED`
 (field 3 is missing or wrong), `WAITING_MASTER` (`GET /api/sync/slots` holds a master passphrase that has to be decided about first), `NOT_THIS_VAULT`,
@@ -1282,8 +1282,9 @@ The frame of `take`, with the re-entry, since somebody at an open app could othe
 this one over**, or the two do not sync. → `200 { "result": "KEPT", … }`; the errors of `take`.
 
 #### `GET /api/sync/rekey/<job>` – what became of one of the three
-→ `RUNNING`, or what the request would have answered, also as an error, until the next one starts. After a lock, or in another vault, a preview answers `409 VAULT_STATE`, and so does a
-`take` or `keep` that the lock prevented. One that is already writing goes on: `RUNNING`, then `TAKEN` with `taken` `null`, or `KEPT`. `404`: not the last one. Does not count as activity for the auto-lock.
+→ `RUNNING`, or what the request would have answered, also as an error, until the next one starts. After a lock, or in another vault, a preview answers `409 VAULT_STATE` at once. A
+`take` or `keep` stays `RUNNING` until it has ended, which does not mean that it will still happen: one that was already writing ends as `TAKEN` with `taken` `null`, or as `KEPT`, any other
+as `409 VAULT_STATE`. If the folder never answers, that lasts until the app is started again. `404`: not the last one. Does not count as activity for the auto-lock.
 
 #### `POST /api/sync/leave` – stop syncing on this computer
 Body `{ "tellOthers": true }`: brings the last changes to the others, marks this computer as removed for them, then forgets the folder. `false`
