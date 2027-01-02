@@ -224,7 +224,7 @@ class SyncRekeyApiTest {
         assertTrue(taken.get("taken").get("rotationList").asBoolean());
         assertEquals("UNLOCKED", json(get("/api/state")).get("state").asText());
         until(null);
-        refused(409, "SYNC_REKEY_REFUSED", "GONE", take(MACS, id, MACS));
+        refused(409, "SYNC_REKEY_REFUSED", "GONE", keep(MACS, id, MACS));
         TestVaults.syncCycle(mac);
         assertEquals(2, mac.entries().size());
         lock();
@@ -253,6 +253,18 @@ class SyncRekeyApiTest {
         refused(409, "SYNC_REKEY_REFUSED", "GONE", take(OWN, again.get("id").asText(), MACS));
         String id = json(preview(found.get("file").asText(), MACS)).get("found").get("id").asText();
         assertEquals("TAKEN", json(take(OWN, id, MACS)).get("result").asText());
+    }
+
+    /** A browser sends a request once more by itself if its connection was cut: it is done once, and both get the same answer. */
+    @Test
+    void theSameDecisionTwiceIsOne() throws Exception {
+        start(false);
+        String id = found(MACS).get("id").asText();
+        refused(401, "WRONG_MASTER", null, take("a wrong master passphrase", id, MACS)); // not begun: it says nothing of the next
+        JsonNode taken = json(take(MASTER, id, MACS));
+        assertEquals("TAKEN", taken.get("result").asText());
+        assertEquals(taken, json(take(MASTER, id, MACS)));
+        refused(409, "SYNC_REKEY_REFUSED", "GONE", keep(MACS, id, MACS));
     }
 
     @Test

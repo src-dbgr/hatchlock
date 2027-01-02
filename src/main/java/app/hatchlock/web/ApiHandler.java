@@ -529,9 +529,13 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * @param id      what the page asks for it by: another tab may have started the last one
-     * @param decides whether it changes something, which a lock that is only announced does not prevent any more
+     * @param decision what it decides, by the id of the preview; null for a preview. Only a decision changes something, which a lock that is only
+     *                 announced does not prevent any more
      */
-    private record RekeyJob(String id, boolean decides, SwitchableVault.Moment asked, SlowJob<OtherRekeyDto> work) {
+    private record RekeyJob(String id, String decision, SwitchableVault.Moment asked, SlowJob<OtherRekeyDto> work) {
+        boolean decides() {
+            return decision != null;
+        }
     }
 
     /** {@code /api/sync/rekey…}, unless it failed; {@code found} only for {@code FOUND}, {@code taken} only for {@code TAKEN}. */
@@ -1758,7 +1762,7 @@ final class ApiHandler implements HttpHandler {
         }
 
         /** Runs on a thread of its own, which owns the secrets from now on, since the folder may hang; this waits for a while. */
-        void start(HttpExchange exchange, boolean decides, RekeyStep step) throws IOException, WrongMasterException, WrongKeyFileException {
+        void start(HttpExchange exchange, String decision, RekeyStep step) throws IOException, WrongMasterException, WrongKeyFileException {
             String id = randomId();
             RekeyJob started;
             synchronized (ApiHandler.this) {
@@ -1766,7 +1770,7 @@ final class ApiHandler implements HttpHandler {
                     throw rekeying();
                 }
                 handedOver = true; // it wipes them also if it cannot start
-                started = new RekeyJob(id, decides, asked, SlowJob.start("hatchlock-rekey", () -> step.run(id), this::wipe, vaults::lockCount, asked.locks()));
+                started = new RekeyJob(id, decision, asked, SlowJob.start("hatchlock-rekey", () -> step.run(id), this::wipe, vaults::lockCount, asked.locks()));
                 rekeyJob = started;
             }
             sendRekey(exchange, started, joinAnswers);
@@ -1798,7 +1802,7 @@ final class ApiHandler implements HttpHandler {
             String file = text(frame, 0);
             request.readTheirs(frame, 1, 3);
             request.formerKeyFile = request.keep(keyFile(frame, 2));
-            request.start(exchange, false, job -> {
+            request.start(exchange, null, job -> {
                 shownRekey = null;
                 app.hatchlock.vault.CatchUpPreview found = vaults.previewRekey(request.vault, file, request.master, request.keyFile, request.formerKeyFile);
                 String id = randomId();
@@ -1819,14 +1823,28 @@ final class ApiHandler implements HttpHandler {
         requireVaults();
         requireUnlocked();
         int next = ReEntryFields.MASTER_FIELDS;
-        try (SecretFrame frame = readFrame(exchange, next + 3); RekeyRequest request = new RekeyRequest(asked)) {
+        try (SecretFrame frame = readFrame(exchange, next + 3)) {
+            String decision = (take ? "take " : "keep ") + text(frame, next);
+            RekeyJob last = rekeyJob;
+            if (last != null && decision.equals(last.decision()) && !last.work().hasFailed()) {
+                sendRekey(exchange, last, joinAnswers); // a browser repeats a request by itself whose connection was cut: the same answer, done once
+                return;
+            }
+            decideRekey(exchange, asked, take, decision, frame);
+        }
+    }
+
+    private void decideRekey(HttpExchange exchange, SwitchableVault.Moment asked, boolean take, String decision, SecretFrame frame)
+            throws IOException, WrongMasterException, WrongKeyFileException {
+        int next = ReEntryFields.MASTER_FIELDS;
+        try (RekeyRequest request = new RekeyRequest(asked)) {
             ShownRekey shown = requireShown(text(frame, next), asked);
             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile);
             request.wipes.add(reEntry::close);
             request.readTheirs(frame, next + 1, next + 2);
             request.formerKeyFile = reEntry.master().keyFile();
             vaults.verifyForRekeyed(request.vault, reEntry.reEntry());
-            request.start(exchange, true, job -> {
+            request.start(exchange, decision, job -> {
                 RekeyTakenDto taken = null;
                 if (take) {
                     taken = RekeyTakenDto.of(vaults.takeOverRekey(request.vault, shown.shown(), request.master, request.keyFile, request.formerKeyFile));

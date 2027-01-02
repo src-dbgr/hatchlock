@@ -8,6 +8,10 @@ public final class SyncWaits {
     private SyncWaits() {
     }
 
+    public static boolean isTimeForOneMore(long sinceStartMillis, long oneMillis) {
+        return SqliteVault.isTimeForOneMore(sinceStartMillis * 1_000_000, oneMillis * 1_000_000);
+    }
+
     public static Duration folder() {
         return SwitchableVault.FOLDER_ANSWERS;
     }

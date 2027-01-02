@@ -1051,7 +1051,7 @@ that is the re-entry's after NFC (`400 SAME_MASTER`, before any Argon2id run), t
 `X-Breach-File` (`400 PASSPHRASE_BREACHED`, "Leak check of a new passphrase"), passkey or device slots without
 consent (`409 REKEY_REMOVES_SLOTS`), room in the keyring for the former data key (`409 REKEY_KEYRING_FULL`),
 for a vault that syncs also `409 REKEY_WHILE_SYNCING`, then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`),
-and for a vault that syncs `409 REKEY_FORMER_MASTER` (as many of up to 9 more Argon2id runs as begin within 3 seconds). → `200` with a new
+and for a vault that syncs `409 REKEY_FORMER_MASTER` (up to 9 more Argon2id runs, as many as fit into about 8 seconds). → `200` with a new
 recovery code exactly as `POST /api/slots/recovery/new` (the code as `text/plain`, `X-Recovery-Groups`,
 `X-Recovery-Sequence`); it replaces any code offered before. · `409 VAULT_READ_ONLY` · `423`.
 
@@ -1279,6 +1279,9 @@ passphrase**.
 · the errors of the preview (`WRONG_MASTER` and the like without `of` are about the re-entry), `SYNC_REKEY_REFUSED` with `ANOTHER_SNAPSHOT` (the folder holds something else
 by now, or there is a doubt that the preview did not tell: look again) or `GONE` (the `id` is not that of the last preview, or the app was locked since)
 · `409 MERGE_REFUSED` (with `title` if an entry is in the way) · `500 VAULT_STORAGE`. No error has changed anything.
+
+The same decision with the same `id` once more, while it runs or after it was carried out, gets the answer of the first one: a browser repeats a request by itself if its
+connection was cut.
 
 #### `POST /api/sync/rekey/keep` – keep this computer's own one
 The frame of `take`, with the re-entry, since somebody at an open app could otherwise end the pause that a real re-key causes; after a preview with `concurrent` or `givenUp`. The vault does not change; the other re-key pauses the sync no more. **The other computer has to take

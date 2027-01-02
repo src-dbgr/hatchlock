@@ -1772,22 +1772,29 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                                                      boolean removeOtherSlots)
             throws WrongMasterException, WrongKeyFileException {
         ReEntry.Master entry = rekeyPreflight(reEntry, newMaster, removeOtherSlots);
+        long start = System.nanoTime();
         verifyMaster(entry.passphrase(), entry.keyFile());
-        requireNotFormer(newMaster, newKeyFile, entry.keyFile());
+        long one = System.nanoTime() - start;
+        requireNotFormer(newMaster, newKeyFile, entry.keyFile(), () -> isTimeForOneMore(System.nanoTime() - start, one));
         RecoveryCodeOffer offer = offer(Purpose.REKEY, nextRecoverySequence(slots));
         pendingRekeyNonce = randomBytes(32);
         pendingRekeyBinding = rekeyBinding(pendingRekeyNonce, newMaster, newKeyFile, removeOtherSlots);
         return offer;
     }
 
-    /** No further run begins after this time: the web server waits only 10 s for an answer, and the re-entry came before. */
-    private static final long FORMER_TRIES_NANOS = 3_000_000_000L;
+    /**
+     * The web server waits only 10 s for an answer: another key derivation begins only if it would end within 8 s even if it took twice as long as
+     * that of the re-entry did.
+     */
+    static boolean isTimeForOneMore(long sinceStartNanos, long oneNanos) {
+        return sinceStartNanos + 2 * oneNanos < 8_000_000_000L;
+    }
 
     /**
      * The other computers refuse a re-key whose master passphrase opens what this vault had before, or what waits for the user: somebody with the
      * former secrets could have made it (concept folder-sync 7.2 step 3). So that is told before, as far as this computer knows them.
      */
-    private void requireNotFormer(Secret newMaster, KeyFile newKeyFile, KeyFile keyFile) {
+    private void requireNotFormer(Secret newMaster, KeyFile newKeyFile, KeyFile keyFile, java.util.function.BooleanSupplier goesOn) {
         LiveState live = liveState();
         if (identity == null || !identity.record().syncs(live)) {
             return;
@@ -1799,8 +1806,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         } catch (VaultStorageException | HeapCheck.Refused e) {
             // not known: the other computers ask again
         }
-        long start = System.nanoTime();
-        if (SyncCatchUp.isFormer(known, newMaster, newKeyFile, keyFile, kdf, () -> System.nanoTime() - start < FORMER_TRIES_NANOS)) {
+        if (SyncCatchUp.isFormer(known, newMaster, newKeyFile, keyFile, kdf, goesOn)) {
             throw new RefusedException(Code.REKEY_FORMER_MASTER, "This master passphrase was used for this vault before, here or on another"
                     + " computer. Your other computers would refuse the re-key as a possible forgery. Choose one that you never used for it.");
         }

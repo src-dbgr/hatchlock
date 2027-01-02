@@ -519,6 +519,7 @@ describe("deciding about another computer's re-key", () => {
     late.sent = false;
     expect(isOutcome(late, false)).toBe(true);
     expect(isOutcome(late, true), "a question that was not sent says nothing").toBe(false);
+    expect(isOutcome(new ApiError(409, "x", "SYNC_REKEY_RUNNING"), false), "the browser sent it twice: the first goes on").toBe(false);
   });
 
   it("follows a vault that is renamed, and ends with one that is deleted", () => {

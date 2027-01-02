@@ -84,5 +84,7 @@ export function isOutcome(err: unknown, asked: boolean): err is ApiError {
   if (!err.sent) return !asked;
   if (err.superseded) return false;
   if (!asked && (err.status === 429 || err.status === 423)) return true;
+  // a browser repeats a request by itself whose connection was cut: then this one met its own first one, which goes on
+  if (err.reason === "SYNC_REKEY_RUNNING") return false;
   return err.reason !== null && err.reason !== "INTERNAL_ERROR" && [400, 401, 409, 500].includes(err.status);
 }

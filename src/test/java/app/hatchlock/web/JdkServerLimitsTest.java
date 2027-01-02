@@ -16,5 +16,13 @@ class JdkServerLimitsTest {
         Duration cut = Duration.ofSeconds(Long.parseLong(JdkServerLimits.LIMITS.get("sun.net.httpserver.maxRspTime")));
         assertTrue(JdkServerLimits.SLOW_ANSWERS.plus(KEY_DERIVATION).compareTo(cut) < 0);
         assertTrue(app.hatchlock.vault.SyncWaits.folder().compareTo(cut) < 0);
+        // the offer of a re-key: the re-entry, then tries that take as long
+        for (long one = 100; one < 6000; one += 100) {
+            long passed = one;
+            while (app.hatchlock.vault.SyncWaits.isTimeForOneMore(passed, one)) {
+                passed += one;
+            }
+            assertTrue(passed < cut.toMillis() - 1000, one + " ms each: " + passed);
+        }
     }
 }
