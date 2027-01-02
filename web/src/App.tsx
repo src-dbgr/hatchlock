@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, forgetProof, isFatal, setSessionToken } from "./api/client";
-import type { RekeyAnswer, StateInfo } from "./api/types";
+import type { StateInfo } from "./api/types";
 import { JoinRunningDialog, joinRuns } from "./components/JoinVaultDialog";
 import { OtherRekeyOutcome } from "./components/OtherRekeyView";
 import { AlertIcon, PowerIcon } from "./components/Icons";
 import { ToastRegion, useToasts } from "./components/Toasts";
-import { AppContext, type AppServices, type RekeyEvent } from "./context";
+import { AppContext, type AppServices, type WatchedRekey } from "./context";
 import { browserClipboardEnv, createSecretClipboard } from "./lib/clipboard";
 import { useI18n } from "./i18n";
 import { awayNotice, lockedMessage } from "./lib/format";
 import { RepromptCancelled } from "./lib/reprompt";
 import { forgetToken, goneReason, leaveAfterStop, RETRY_DELAY_MS, type GoneReason } from "./lib/stopped";
-import { loadRekeyRecord, saveRekeyRecord, type RekeyRecord } from "./lib/rekeyRecord";
+import { loadRekeyRecords, saveRekeyRecords, withEvent, type RekeyEvent } from "./lib/rekeyRecord";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
@@ -378,39 +378,32 @@ export function App() {
 
   // A decision on another computer's re-key (components/OtherRekeyView): followed here, since a lock or a reload of the page
   // takes the dialog away while the vault may be getting another master passphrase.
-  const [rekey, setRekey] = useState(loadRekeyRecord);
-  const [watched, setWatched] = useState<RekeyAnswer | null>(() =>
-    rekey?.job == null ? null : { result: "RUNNING", job: rekey.job, found: null, taken: null });
-  const [vaultLoads, setVaultLoads] = useState(0);
-  useEffect(() => saveRekeyRecord(rekey), [rekey]);
-  const trackRekey = useCallback((event: RekeyEvent) => {
-    const record = (values: Partial<RekeyRecord>) =>
-      setRekey((r) => ({ vault: infoRef.current?.vault.name ?? "", job: null, changed: null, ...r, ...values }));
-    switch (event.kind) {
-      case "sent":
-        setRekey({ vault: infoRef.current?.vault.name ?? "", job: null, changed: null });
-        break;
-      case "running":
-        record({ job: event.job });
-        break;
-      case "over":
-        setRekey(null);
-        break;
-      case "changed":
-        record({ job: null, changed: event.changed });
-        break;
-      case "wait":
-        setWatched(event.answer);
-    }
-  }, []);
-  /** The master passphrase that opens the vault is known to whoever is in it. */
-  const openedVault = () => setRekey((r) => (r?.changed != null && r.vault === infoRef.current?.vault.name ? null : r));
+  const [rekeys, setRekeys] = useState(loadRekeyRecords);
+  const [watched, setWatched] = useState<WatchedRekey | null>(() => {
+    const running = Object.entries(rekeys).find(([, record]) => record.job !== null);
+    if (running === undefined) return null;
+    const [vault, { decision, job }] = running;
+    return { vault, decision, first: { result: "RUNNING", job: job!, found: null, taken: null } };
+  });
+  /** Raised after a take-over that this page did not see: the list of entries is another one. */
+  const [vaultChanges, setVaultChanges] = useState(0);
+  useLayoutEffect(() => saveRekeyRecords(rekeys), [rekeys]);
+  const trackRekey = useCallback((vault: string, event: RekeyEvent) => setRekeys((records) => withEvent(records, vault, event)), []);
+  // From the lock screen into the vault, by whatever way: whoever is in knows what opens it.
+  const lockedOut = useRef(false);
+  const openVault = info?.state === "UNLOCKED" ? info.vault.name : null;
+  useEffect(() => {
+    if (screen.kind === "locked" || screen.kind === "recover") lockedOut.current = true;
+    if (screen.kind !== "vault" || openVault === null || !lockedOut.current) return;
+    lockedOut.current = false;
+    setRekeys((records) => (Object.hasOwn(records, openVault) && records[openVault]!.changed !== null ? withEvent(records, openVault, { kind: "over" }) : records));
+  }, [screen.kind, openVault]);
 
   const services = useMemo<AppServices | null>(
     () =>
       info === null
         ? null
-        : { info, clipboard, notify, handleError, lock, quit, refreshInfo, waitForJoin: () => setJoins(true), trackRekey, reload: () => refresh() },
+        : { info, clipboard, notify, handleError, lock, quit, refreshInfo, waitForJoin: () => setJoins(true), trackRekey, waitForRekey: setWatched, reload: () => refresh() },
     [info, clipboard, notify, handleError, lock, quit, refreshInfo, trackRekey, refresh],
   );
 
@@ -468,16 +461,21 @@ export function App() {
     return (
       <AppContext.Provider value={services}>
         {watched !== null ? (
-          <OtherRekeyOutcome key={watched.job} first={watched} shows={screen.kind === "vault"} onVaultChanged={() => setVaultLoads((n) => n + 1)} onDone={() => setWatched(null)} />
+          <OtherRekeyOutcome
+            key={watched.first.job}
+            watched={watched}
+            shows={screen.kind === "vault" && openVault === watched.vault}
+            onVaultChanged={() => setVaultChanges((n) => n + 1)}
+            onDone={() => setWatched(null)}
+          />
         ) : null}
         {joins ? <JoinRunningDialog onClose={() => setJoins(false)} /> : null}
         {screen.kind === "create" ? <CreateVault key={info?.vault.name} onCreated={() => void refresh()} /> : null}
         {screen.kind === "locked" ? (
           <Unlock
             notice={screen.notice}
-            rekeyed={rekey !== null && rekey.vault === info?.vault.name ? rekey.changed : null}
+            rekeyed={info !== null && Object.hasOwn(rekeys, info.vault.name) ? rekeys[info.vault.name]!.changed : null}
             onUnlocked={() => {
-              openedVault();
               unlockedRef.current = true;
               void refresh();
             }}
@@ -489,14 +487,11 @@ export function App() {
           <Recover
             interrupted={screen.interrupted}
             onCancel={(notice) => setScreen({ kind: "locked", notice })}
-            onDone={() => {
-              openedVault();
-              void refresh();
-            }}
+            onDone={() => void refresh()}
           />
         ) : null}
         {screen.kind === "tooNew" ? <TooNew /> : null}
-        {screen.kind === "vault" ? <Vault key={`${vaultLoads}:${info?.vault.name}`} /> : null}
+        {screen.kind === "vault" ? <Vault key={info?.vault.name} changes={vaultChanges} /> : null}
       </AppContext.Provider>
     );
   }

@@ -54,7 +54,8 @@ type DialogState =
   | { kind: EntryAction; entry: Entry }
   | null;
 
-export function Vault() {
+/** `changes`: another number than before says that the entries were replaced without this screen. */
+export function Vault({ changes }: { changes: number }) {
   const { info, notify, handleError, lock, quit, refreshInfo } = useApp();
   const { t, language } = useI18n();
   // A read-only vault: reading, copying and export stay; every writing action is disabled up front.
@@ -98,7 +99,7 @@ export function Vault() {
     return () => {
       cancelled = true;
     };
-  }, [handleError, loadCount, info.merges]);
+  }, [handleError, loadCount, info.merges, changes]);
 
   const held = useHeldSlots();
 

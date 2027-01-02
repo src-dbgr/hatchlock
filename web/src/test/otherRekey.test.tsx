@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../i18n";
+import { withEvent } from "../lib/rekeyRecord";
 import { parseSecretFrame } from "../lib/secretFrame";
 import { POLL_MS } from "../lib/slowRequest";
 import { error, MOCK_REKEY_JOB } from "../../mock/server.ts";
@@ -21,6 +22,7 @@ type Mock = ReturnType<typeof installMock>;
 const refused = (problem: string) => error(409, "x", "SYNC_REKEY_REFUSED", { problem });
 const answer = (result: string, taken: object | null = null) =>
   new Response(JSON.stringify({ result, job: MOCK_REKEY_JOB, found: null, taken }), { status: 200, headers: { "Content-Type": "application/json" } });
+const error503 = () => new Response('{"error":"The app is shutting down"}', { status: 503 });
 const frames = (mock: Mock, what: string, fields: number) => mock.callsTo("POST", `/api/sync/rekey/${what}`).map((c) => parseSecretFrame(c.body, fields).map(text));
 
 beforeEach(() => {
@@ -59,6 +61,7 @@ async function openForm() {
   await user.click(await screen.findByRole("button", { name: OPEN }));
   const dialog = await screen.findByRole("dialog", { name: "Re-keyed on another computer" });
   const master = within(dialog).getByLabelText<HTMLInputElement>("Master passphrase chosen at the re-key");
+  await waitFor(() => expect(document.activeElement).toBe(master));
   return { user, dialog, master, look: () => user.click(within(dialog).getByRole("button", { name: "Look" })) };
 }
 
@@ -67,6 +70,7 @@ async function openFound() {
   await form.user.type(form.master, NEW);
   await form.look();
   await screen.findByRole("dialog", { name: "Take over the re-keyed vault?" });
+  await waitFor(() => expect(document.activeElement?.className).toBe("sync-report")); // else the dialog takes the focus while the test types
   const own = within(form.dialog).getByLabelText<HTMLInputElement>("Master passphrase on this computer");
   return { ...form, own, take: () => form.user.click(within(form.dialog).getByRole("button", { name: "Take over" })) };
 }
@@ -215,15 +219,16 @@ describe("deciding about another computer's re-key", () => {
     const lists = mock.callsTo("GET", "/api/entries").length;
     await take();
     await screen.findByRole("dialog", { name: "Re-keyed vault taken over" });
-    expect(frames(mock, "take", 6).at(-1)!.slice(2)).toEqual([SAMPLE_MASTER, "fedcba9876543210".repeat(2), "", NEW]);
+    expect(frames(mock, "take", 6).at(-1)!.slice(2)).toEqual([SAMPLE_MASTER, "cd".repeat(16), "", NEW]);
     expect(await within(dialog).findByText("github.com")).toBeTruthy();
     expect(within(dialog).getByText("Passkey: Yubi?key")).toBeTruthy();
     expect(within(dialog).getByText(/They are on the rotation list/)).toBeTruthy();
     expect(mock.callsTo("GET", "/api/entries").length).toBeGreaterThan(lists + 1); // the summary's and the list's
     expect({ violations: await axeViolations() }).toEqual({ violations: [] });
-    expect(window.sessionStorage.getItem("hatch-rekey")).toBeNull();
+    expect(window.sessionStorage.getItem("hatch-rekey"), "not read yet").not.toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "Open the rotation list" }));
     expect(await screen.findByRole("dialog", { name: "Rotation list" })).toBeTruthy();
+    expect(window.sessionStorage.getItem("hatch-rekey")).toBeNull();
   });
 
   async function openFoundAfter(mock: Mock) {
@@ -362,7 +367,7 @@ describe("deciding about another computer's re-key", () => {
 
   it("tells the outcome also after a reload of the page", async () => {
     const mock = installMock();
-    window.sessionStorage.setItem("hatch-rekey", JSON.stringify({ vault: "vault", job: MOCK_REKEY_JOB, changed: null }));
+    window.sessionStorage.setItem("hatch-rekey", JSON.stringify({ vault: { decision: "take", job: MOCK_REKEY_JOB, changed: null } }));
     let asked = 0;
     const taken = { added: [], copies: [], deletedHere: [], notAdded: ["x"], droppedSlots: [], rotationList: true, earlier: [] };
     mock.overrides.push((_, url) => (url === JOB ? answer(asked++ === 0 ? "RUNNING" : "TAKEN", asked > 1 ? taken : null) : null));
@@ -370,15 +375,15 @@ describe("deciding about another computer's re-key", () => {
     await waitForVault();
     const dialog = await eventually(() => screen.getByRole("dialog", { name: "Re-keyed vault taken over" }));
     expect(within(dialog).getByText(/^The version of 1 entry was not added/)).toBeTruthy();
-    expect(window.sessionStorage.getItem("hatch-rekey")).toBeNull();
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(window.sessionStorage.getItem("hatch-rekey")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it.each([["taken", LOCKED_TAKEN], [null, LOCKED_UNKNOWN]])("keeps the notice of the lock screen over a reload: %s", async (changed, shown) => {
     installMock({ initial: "locked" });
-    window.sessionStorage.setItem("hatch-rekey", JSON.stringify({ vault: "vault", job: null, changed }));
+    window.sessionStorage.setItem("hatch-rekey", JSON.stringify({ vault: { decision: "take", job: null, changed } }));
     renderApp();
     expect(await screen.findByText(shown)).toBeTruthy();
     expect({ violations: await axeViolations() }).toEqual({ violations: [] });
@@ -386,10 +391,82 @@ describe("deciding about another computer's re-key", () => {
 
   it("does not show the notice for another vault", async () => {
     installMock({ initial: "locked" });
-    window.sessionStorage.setItem("hatch-rekey", JSON.stringify({ vault: "work", job: null, changed: "taken" }));
+    window.sessionStorage.setItem("hatch-rekey", JSON.stringify({ work: { decision: "take", job: null, changed: "taken" } }));
     renderApp();
     await screen.findByRole("button", { name: "Unlock" });
     expect(screen.queryByText(LOCKED_TAKEN)).toBeNull();
+  });
+
+  it("tells it on the lock screen too if the lock came before the summary was read", async () => {
+    paused().server.rekeyTaken = { added: ["x"] };
+    await takes();
+    await screen.findByRole("dialog", { name: "Re-keyed vault taken over" });
+    await act(() => vi.advanceTimersByTimeAsync(301_000)); // the automatic lock
+    expect(await screen.findByText(LOCKED_TAKEN)).toBeTruthy();
+  });
+
+  it("tells it also if the complete answer comes while the page is locking", async () => {
+    const mock = paused();
+    const { user, dialog, own, take } = await openFound();
+    let arrive = (): void => undefined;
+    mock.overrides.push((_, url) => (url !== "/api/sync/rekey/take" ? null : new Promise<Response>((resolve) => {
+      arrive = () => resolve(answer("TAKEN", { added: ["x"], copies: [], deletedHere: [], notAdded: [], droppedSlots: [], rotationList: false, earlier: [] }));
+    })));
+    await user.type(own, SAMPLE_MASTER);
+    await take();
+    await user.click(await within(dialog).findByRole("button", { name: "Cancel and lock" }));
+    await screen.findByRole("button", { name: "Unlock" });
+    await act(async () => arrive());
+    expect(await screen.findByText(LOCKED_TAKEN)).toBeTruthy();
+    await user.type(screen.getByLabelText("Master passphrase"), SAMPLE_MASTER);
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    const summary = await screen.findByRole("dialog", { name: "Re-keyed vault taken over" });
+    expect(await within(summary).findByText("1 more without a title here")).toBeTruthy();
+  });
+
+  it("says nothing of another passphrase if it is not known whether the own one was kept", async () => {
+    const mock = paused({ concurrent: true });
+    const { user, dialog, own } = await openFound();
+    mock.overrides.push((_, url) => {
+      if (url === "/api/sync/rekey/keep") throw new TypeError("Failed to fetch");
+      return null;
+    });
+    await user.click(within(dialog).getByRole("radio", { name: /^The one of this computer/ }));
+    await user.type(own, SAMPLE_MASTER);
+    await user.click(within(dialog).getByRole("button", { name: "Keep this computer’s" }));
+    await eventually(() => expect(toasts().join()).toMatch(/the vault did not change/));
+    expect(window.sessionStorage.getItem("hatch-rekey")).toBeNull();
+  });
+
+  it("does not take the end of the app for an outcome", async () => {
+    const mock = paused();
+    const { user, own, take } = await openFound();
+    mock.server.rekeyAnswers = ["RUNNING"];
+    await user.type(own, SAMPLE_MASTER);
+    await take();
+    mock.overrides.push((_, url) => (url === JOB ? error503() : null));
+    await eventually(() => expect(JSON.parse(window.sessionStorage.getItem("hatch-rekey")!)).toMatchObject({ vault: { changed: "unknown" } }));
+  });
+
+  it("remembers each vault on its own", () => {
+    const taken = withEvent(withEvent({}, "a", { kind: "changed", changed: "taken" }), "b", { kind: "sent", decision: "take" });
+    expect(Object.keys(taken).sort(), "one for each vault").toEqual(["a", "b"]);
+    expect(withEvent(taken, "a", { kind: "over" })).toEqual({ b: { decision: "take", job: null, changed: null } });
+  });
+
+  it("keeps what is being typed when a decision ends after a reload", async () => {
+    const mock = installMock();
+    window.sessionStorage.setItem("hatch-rekey", JSON.stringify({ vault: { decision: "keep", job: MOCK_REKEY_JOB, changed: null } }));
+    let ends = false;
+    mock.overrides.push((_, url) => (url === JOB ? answer(ends ? "KEPT" : "RUNNING") : null));
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderApp();
+    await waitForVault();
+    await user.click(screen.getByRole("button", { name: /New entry/ }));
+    const dialog = await screen.findByRole("dialog");
+    ends = true;
+    await eventually(() => expect(toasts().join()).toMatch(/re-key stays/));
+    expect(screen.getByRole("dialog")).toBe(dialog);
   });
 
   it("works in German", async () => {

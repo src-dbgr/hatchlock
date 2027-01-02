@@ -84,11 +84,11 @@ export function mockHeldSlot(digit: string, kind: MockSlot["kind"], values: Part
   };
 }
 
-export const MOCK_REKEY_JOB = "0123456789abcdef".repeat(2);
+export const MOCK_REKEY_JOB = "ab".repeat(16);
 
 /** A re-key of "MacBook", as POST /api/sync/rekey/preview finds it. */
 const MOCK_FOUND_REKEY = {
-  id: "fedcba9876543210".repeat(2), file: "77aa01ab.hlsync", device: "MacBook", publishedAt: "2026-12-30T10:02:00Z", rekeyedAt: "2026-12-30T10:00:00Z",
+  id: "cd".repeat(16), file: "77aa01ab.hlsync", device: "MacBook", publishedAt: "2026-12-30T10:02:00Z", rekeyedAt: "2026-12-30T10:00:00Z",
   concurrent: false, givenUp: false, formerUnknown: false, fromRemoved: false, thisComputerRemoved: false, needsKeyFile: false,
   recoveryCode: { exists: true, sequence: 2, created: null }, slots: [], added: 1, copies: 2, deletedHere: 0, unopened: [], unread: [], tooMany: false, earlier: [],
 };
@@ -375,15 +375,18 @@ export class MockServer {
   /** What became of the last /api/sync/rekey/… request; `running`: the status while it goes on. */
   private rekeyAnswer(vault: MockVault, running: number): MockResponse {
     const next = this.rekeyAnswers.shift();
+    // after a lock nothing is told that names entries
+    const locked = vault.state !== "UNLOCKED";
     const answer = (result: string, values: object = {}) => ({ result, job: MOCK_REKEY_JOB, found: null, taken: null, ...values });
     if (next === "RUNNING") return json(running, answer("RUNNING"));
     if (next !== undefined) return next;
+    if (this.rekeyAsked === "preview" && locked) return error(409, "The app was locked meanwhile", "VAULT_STATE", { state: "LOCKED" });
     if (this.rekeyAsked === "preview") return json(200, answer("FOUND", { found: { ...MOCK_FOUND_REKEY, ...this.rekeyFound } }));
     this.syncPausing = [];
     if (this.sync !== null) this.sync = { state: "SYNCED", problem: null, complete: new Date(this.now()).toISOString(), waiting: false };
     if (this.rekeyAsked === "keep") return json(200, answer("KEPT"));
     if (this.rekeyTaken === null) vault.lock();
-    return json(200, answer("TAKEN", { taken: this.rekeyTaken === null ? null : {
+    return json(200, answer("TAKEN", { taken: this.rekeyTaken === null || locked ? null : {
       added: [], copies: [], deletedHere: [], notAdded: [], droppedSlots: [], rotationList: true, earlier: [], ...this.rekeyTaken,
     } }));
   }

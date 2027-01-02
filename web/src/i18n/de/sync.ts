@@ -138,7 +138,8 @@ export const sync: Translation<typeof en> = {
   "sync.rekey.keep": "Den von hier behalten",
   "sync.rekey.kept": "Der neu verschlüsselte Tresor dieses Computers bleibt. Übernehmen Sie ihn auf dem anderen Computer.",
   "sync.rekey.unknown": "Es kam keine Antwort. Der neu verschlüsselte Tresor wurde vielleicht trotzdem übernommen. Öffnet das bisherige Master-Passwort diesen Tresor nicht mehr, verwenden Sie das beim Neuverschlüsseln gewählte.",
-  "sync.rekey.lockedTaken": "Dieser Computer hat den neu verschlüsselten Tresor übernommen. Jetzt öffnet ihn nur noch das beim Neuverschlüsseln gewählte Master-Passwort, und nur der dabei erstellte Wiederherstellungscode gilt. Sehen Sie nach dem Entsperren in der Rotationsliste und unter «Konflikte» nach, was von hier hinzugefügt wurde.",
+  "sync.rekey.unknownKept": "Es kam keine Antwort. Ob der neu verschlüsselte Tresor dieses Computers behalten wurde, ist nicht bekannt; der Tresor hat sich nicht geändert. Fragt Hatchlock noch nach der Datei, entscheiden Sie nochmals.",
+  "sync.rekey.lockedTaken": "Dieser Computer hat den neu verschlüsselten Tresor übernommen. Jetzt öffnet ihn nur noch das beim Neuverschlüsseln gewählte Master-Passwort, und nur der dabei erstellte Wiederherstellungscode gilt. Sehen Sie nach dem Entsperren in der Rotationsliste und unter «Konflikte» nach, was von hier hinzugefügt wurde. Gibt es keine Rotationsliste, ändern Sie die Passwörter der Einträge, die nur dieser Computer hatte.",
   "sync.rekey.lockedUnknown": "Dieser Computer hat vielleicht den neu verschlüsselten Tresor übernommen. Öffnet ihn das bisherige Master-Passwort nicht, verwenden Sie das beim Neuverschlüsseln gewählte.",
   "sync.rekey.found.title": "Neu verschlüsselten Tresor übernehmen?",
   "sync.rekey.found.ask": "Wurde dieser Tresor zu dieser Zeit auf Ihrem anderen Computer neu verschlüsselt? Übernehmen Sie ihn nur, wenn Sie das wissen.",
@@ -199,6 +200,11 @@ export const sync: Translation<typeof en> = {
   "sync.rekey.done.dropped": "Öffnet diesen Tresor nicht mehr",
   "sync.rekey.done.passkey": "Passkey: {name}",
   "sync.rekey.done.device": "Gerät: {name}",
+  "sync.rekey.done.more": {
+    one: "{count} weiterer, hier ohne Titel",
+    other: "{count} weitere, hier ohne Titel",
+  },
+  "sync.rekey.done.noTitles": "Die Namen dieser Einträge liessen sich gerade nicht lesen.",
   "sync.rekey.done.openRotation": "Rotationsliste öffnen",
 
   "sync.leave.open": "Hier beenden …",

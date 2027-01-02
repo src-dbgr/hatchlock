@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, hasReason, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
 import type { Entry, FoundRekey, RekeyAnswer, TakenRekey } from "../api/types";
-import { useApp, type AppServices } from "../context";
+import { useApp, type AppServices, type WatchedRekey } from "../context";
 import { t as translate, useI18n } from "../i18n";
 import { readKeyFileInput } from "../lib/keyFileInput";
+import { isOutcome } from "../lib/rekeyRecord";
 import { slowOutcome } from "../lib/slowRequest";
 import { printable } from "../lib/text";
 import { Dialog } from "./Dialog";
@@ -41,8 +42,9 @@ export function OtherRekeyView({ step, onStep, onBack, onClose, onBusyChange, on
   onVaultChanged: () => void;
   onOpenRotation: () => void;
 }) {
-  const { info, notify, handleError, lock, refreshInfo, reload, trackRekey } = useApp();
+  const { info, notify, handleError, lock, refreshInfo, reload, trackRekey, waitForRekey } = useApp();
   const { t } = useI18n();
+  const vault = info.vault.name;
   const id = useId();
   const theirs = useRef<HTMLInputElement>(null);
   const theirKeyFile = useRef<HTMLInputElement>(null);
@@ -178,9 +180,8 @@ export function OtherRekeyView({ step, onStep, onBack, onClose, onBusyChange, on
   };
 
   /** Nobody knows whether the decision was carried out: everything is loaded again, and the user is told what may be. */
-  const unknown = async () => {
-    trackRekey({ kind: "changed", changed: "unknown" });
-    notify(t("sync.rekey.unknown"), "error");
+  const unknown = async (side: "take" | "keep") => {
+    tellUnknown(vault, side, { trackRekey, notify });
     if (!gone.current) {
       onDirtyChange(false);
       onVaultChanged();
@@ -192,20 +193,21 @@ export function OtherRekeyView({ step, onStep, onBack, onClose, onBusyChange, on
   /** What a decision led to, while this view is there. */
   const decided = async ({ result, taken: outcome }: RekeyAnswer) => {
     onDirtyChange(false);
-    if (result === "TAKEN" && outcome === null) {
-      trackRekey({ kind: "changed", changed: "taken" });
-      await reload(); // it is locked
-      return;
-    }
-    trackRekey({ kind: "over" });
-    onVaultChanged();
-    if (outcome === null) {
+    if (result === "KEPT") {
+      trackRekey(vault, { kind: "over" });
       notify(t("sync.rekey.kept"), "success");
       onBack();
+      await refreshInfo();
+      return;
+    }
+    trackRekey(vault, { kind: "changed", changed: "taken" }); // until the summary is closed: a lock may come before it is read
+    if (outcome === null) {
+      await reload(); // it is locked
       return;
     }
     setTaken(outcome);
     onStep("done");
+    onVaultChanged();
   };
 
   const decide = async () => {
@@ -221,25 +223,29 @@ export function OtherRekeyView({ step, onStep, onBack, onClose, onBusyChange, on
     try {
       files = await readKeyFiles();
       if (files === null) return;
-      trackRekey({ kind: "sent" });
-      const first = await api.decideRekey(decision, { master: ownMaster, keyFile: files.own }, found.id, files.theirs, master);
-      if (first.result === "RUNNING") trackRekey({ kind: "running", job: first.job });
-      const answer = gone.current ? null : await slowOutcome(first, () => api.rekeyResult(first.job), () => gone.current, handleError);
-      clear(theirs);
-      clear(own);
-      if (answer === null) trackRekey({ kind: "wait", answer: first });
-      else await decided(answer);
-    } catch (err) {
-      if (isUnknown(err)) {
+      trackRekey(vault, { kind: "sent", decision });
+      let asked = false;
+      try {
+        const first = await api.decideRekey(decision, { master: ownMaster, keyFile: files.own }, found.id, files.theirs, master);
+        asked = true;
+        if (first.result === "RUNNING") trackRekey(vault, { kind: "running", job: first.job });
+        const answer = gone.current ? null : await slowOutcome(first, () => api.rekeyResult(first.job), () => gone.current, handleError);
+        clear(theirs);
+        clear(own);
+        if (answer === null) waitForRekey({ vault, decision, first });
+        else await decided(answer);
+      } catch (err) {
+        if (isOutcome(err, asked)) {
+          trackRekey(vault, { kind: "over" });
+          if (gone.current) lateFailure(err, { notify, handleError });
+          else failed(err, true);
+          return;
+        }
         clear(theirs);
         clear(own);
         if (!is404(err)) handleError(err); // finds out whether the app is gone
-        await unknown();
-        return;
+        await unknown(decision);
       }
-      trackRekey({ kind: "over" });
-      if (gone.current) lateFailure(err, { notify, handleError });
-      else failed(err, true);
     } finally {
       files?.theirs?.fill(0);
       files?.own?.fill(0);
@@ -428,8 +434,11 @@ function Warning({ children }: { children: ReactNode }) {
 
 const is404 = (err: unknown): boolean => err instanceof ApiError && err.status === 404;
 
-/** A decision whose outcome nobody knows: no answer to it, or its id is not the last one (another tab, or the app was started anew). */
-const isUnknown = (err: unknown): boolean => is404(err) || (err instanceof ApiError && err.kind === "network" && err.sent);
+/** Keeping this computer's own one never changes the vault, so only a take-over concerns the lock screen. */
+function tellUnknown(vault: string, side: "take" | "keep", { trackRekey, notify }: Pick<AppServices, "trackRekey" | "notify">): void {
+  trackRekey(vault, side === "take" ? { kind: "changed", changed: "unknown" } : { kind: "over" });
+  notify(translate(side === "take" ? "sync.rekey.unknown" : "sync.rekey.unknownKept"), "error");
+}
 
 /** An entry that keeps the vault from being taken over. Whoever had the former key could have brought it, so its title is shown as plain text. */
 const inTheWay = (title: string): string => translate("sync.rekey.inTheWay", { title: printable(title, 120) });
@@ -443,9 +452,9 @@ function lateFailure(err: unknown, { notify, handleError }: Pick<AppServices, "n
 }
 
 /** Waits for a decision whose dialog is gone, after a lock or a reload of the page, and tells what became of it. */
-export function OtherRekeyOutcome({ first, shows, onVaultChanged, onDone }: {
-  first: RekeyAnswer;
-  /** The vault is on the screen. */
+export function OtherRekeyOutcome({ watched, shows, onVaultChanged, onDone }: {
+  watched: WatchedRekey;
+  /** That vault is on the screen. */
   shows: boolean;
   onVaultChanged: () => void;
   onDone: () => void;
@@ -456,34 +465,33 @@ export function OtherRekeyOutcome({ first, shows, onVaultChanged, onDone }: {
   const latest = useRef({ notify, handleError, reload, trackRekey, onVaultChanged, onDone });
   latest.current = { notify, handleError, reload, trackRekey, onVaultChanged, onDone };
   useEffect(() => {
+    const { vault, decision, first } = watched;
     let ended = false;
     slowOutcome(first, () => api.rekeyResult(first.job), () => ended, (err) => latest.current.handleError(err)).then(
       (answer) => {
         const app = latest.current;
         if (answer === null) return;
-        if (answer.result === "TAKEN" && answer.taken === null) {
-          app.trackRekey({ kind: "changed", changed: "taken" });
+        if (answer.result === "KEPT") {
+          app.trackRekey(vault, { kind: "over" });
+          app.notify(translate("sync.rekey.kept"), "success");
           app.onDone();
         } else {
-          app.trackRekey({ kind: "over" });
+          app.trackRekey(vault, { kind: "changed", changed: "taken" }); // until the summary is closed, or the vault unlocked
+          if (answer.taken === null) app.onDone();
+          else setTaken(answer.taken);
           app.onVaultChanged();
-          if (answer.taken !== null) setTaken(answer.taken);
-          else {
-            app.notify(translate("sync.rekey.kept"), "success");
-            app.onDone();
-          }
         }
         void app.reload();
       },
       (err: unknown) => {
         if (ended) return;
         const app = latest.current;
-        if (is404(err)) {
-          app.trackRekey({ kind: "changed", changed: "unknown" });
-          app.notify(translate("sync.rekey.unknown"), "error");
-        } else {
-          app.trackRekey({ kind: "over" });
+        if (isOutcome(err, true)) {
+          app.trackRekey(vault, { kind: "over" });
           lateFailure(err, app);
+        } else {
+          if (!is404(err)) app.handleError(err);
+          tellUnknown(vault, decision, app);
         }
         app.onDone();
       },
@@ -491,11 +499,15 @@ export function OtherRekeyOutcome({ first, shows, onVaultChanged, onDone }: {
     return () => {
       ended = true;
     };
-  }, [first]);
+  }, [watched]);
   if (taken === null || !shows) return null;
+  const close = () => {
+    trackRekey(watched.vault, { kind: "over" });
+    onDone();
+  };
   return (
-    <Dialog title={t("sync.rekey.done.title")} onClose={onDone}>
-      <Done taken={taken} onClose={onDone} onOpenRotation={null} />
+    <Dialog title={t("sync.rekey.done.title")} onClose={close}>
+      <Done taken={taken} onClose={close} onOpenRotation={null} />
     </Dialog>
   );
 }
@@ -552,27 +564,36 @@ function Found({ found }: { found: FoundRekey }) {
 function Done({ taken, onClose, onOpenRotation }: { taken: TakenRekey; onClose: () => void; onOpenRotation: (() => void) | null }) {
   const { handleError } = useApp();
   const { t } = useI18n();
-  const [entries, setEntries] = useState<readonly Entry[]>([]);
+  /** With those in the trash, which are carried over as well; null while loading. */
+  const [entries, setEntries] = useState<readonly Entry[] | null>(null);
+  const [attempt, setAttempt] = useState<{ number: number; failed: boolean }>({ number: 0, failed: false });
   useEffect(() => {
     let current = true;
-    api.listEntries().then(
-      (list) => {
-        if (current) setEntries(list);
+    Promise.all([api.listEntries(), api.listTrash()]).then(
+      (lists) => {
+        if (current) setEntries(lists.flat());
       },
       (err: unknown) => {
-        if (current) handleError(err);
+        if (!current) return;
+        handleError(err);
+        setAttempt((a) => ({ ...a, failed: true }));
       },
     );
     return () => {
       current = false;
     };
-  }, [handleError]);
+  }, [handleError, attempt.number]);
   const review = taken.added.length + taken.copies.length > 0;
-  const titles = (ids: readonly string[]) => (
-    <ul className="small sync-facts">
-      {ids.flatMap((entry) => entries.filter((e) => e.id === entry)).map((e) => <li key={e.id}><bdi>{e.site}</bdi></li>)}
-    </ul>
-  );
+  const titles = (ids: readonly string[]) => {
+    if (entries === null) return null;
+    const shown = entries.filter((e) => ids.includes(e.id));
+    return (
+      <ul className="small sync-facts">
+        {shown.map((e) => <li key={e.id}><bdi>{e.site}</bdi></li>)}
+        {shown.length < ids.length ? <li>{t("sync.rekey.done.more", { count: ids.length - shown.length })}</li> : null}
+      </ul>
+    );
+  };
   const dropped = taken.droppedSlots.flatMap((slot) => {
     if (slot.kind !== "passkey" && slot.kind !== "device") return [];
     const name = slot.label === "" ? t("sync.held.unnamed") : printable(slot.label, 64);
@@ -584,6 +605,14 @@ function Done({ taken, onClose, onOpenRotation }: { taken: TakenRekey; onClose: 
         <p className="dialog-lead">{t("sync.rekey.done.lead")}</p>
         <p className="small">{t("sync.rekey.done.recovery")}</p>
         {review ? <Warning>{t(taken.rotationList ? "sync.rekey.done.rotation" : "sync.rekey.done.noRotation")}</Warning> : null}
+        {attempt.failed ? (
+          <div role="alert">
+            <Warning>{t("sync.rekey.done.noTitles")}</Warning>
+            <button type="button" className="button button-sm" onClick={() => setAttempt((a) => ({ number: a.number + 1, failed: false }))}>
+              {t("sync.held.retry")}
+            </button>
+          </div>
+        ) : null}
         {taken.added.length > 0 ? <><h3>{t("sync.rekey.done.added", { count: taken.added.length })}</h3>{titles(taken.added)}</> : null}
         {taken.copies.length > 0 ? <><h3>{t("sync.rekey.done.copies", { count: taken.copies.length })}</h3>{titles(taken.copies)}</> : null}
         {taken.deletedHere.length > 0 ? <><h3>{t("sync.rekey.done.deletedHere", { count: taken.deletedHere.length })}</h3>{titles(taken.deletedHere)}</> : null}

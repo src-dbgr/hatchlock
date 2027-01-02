@@ -31,7 +31,7 @@ export function ChangeMasterForm({
   /** Whether any passphrase field holds text (the dialog asks before discarding). */
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const { info, notify, handleError, refreshInfo } = useApp();
+  const { info, notify, handleError, refreshInfo, trackRekey } = useApp();
   const { t, rich } = useI18n();
   /** Shown before sending and for the server's reason SAME_MASTER (docs/API.md). */
   const sameMasterMessage = t("auth.change.sameMaster");
@@ -132,6 +132,7 @@ export function ChangeMasterForm({
       // failure clears only the field that was wrong.
       setSending(true);
       const leakCheck = await api.setMaster({ master: cur, keyFile: bytes }, choice, next);
+      trackRekey(info.vault.name, { kind: "over" }); // what the lock screen was to say of the passphrase is outdated
       submitting.current = false;
       clearAll();
       if (hasKeyFile && removeKeyFile) {

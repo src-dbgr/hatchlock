@@ -137,7 +137,8 @@ export const sync = {
   "sync.rekey.keep": "Keep this computer’s",
   "sync.rekey.kept": "This computer’s re-key stays. Take it over on the other computer.",
   "sync.rekey.unknown": "No answer came. The re-keyed vault may have been taken over all the same. If this vault’s master passphrase no longer opens it, use the one chosen at the re-key.",
-  "sync.rekey.lockedTaken": "This computer has taken over the re-keyed vault. Now only the master passphrase chosen at the re-key opens it, and only the recovery code made then. After unlocking, look at the rotation list and under Conflicts for what was added from here.",
+  "sync.rekey.unknownKept": "No answer came. Whether this computer’s re-key was kept is not known; the vault did not change. If Hatchlock still asks about the file, decide again.",
+  "sync.rekey.lockedTaken": "This computer has taken over the re-keyed vault. Now only the master passphrase chosen at the re-key opens it, and only the recovery code made then. After unlocking, look at the rotation list and under Conflicts for what was added from here. If there is no rotation list, change the passwords of the entries that only this computer had.",
   "sync.rekey.lockedUnknown": "This computer may have taken over the re-keyed vault. If the master passphrase you used so far does not open it, use the one chosen at the re-key.",
   "sync.rekey.found.title": "Take over the re-keyed vault?",
   "sync.rekey.found.ask": "Was this vault re-keyed on your other computer at this time? Take it over only if you know that.",
@@ -198,6 +199,11 @@ export const sync = {
   "sync.rekey.done.dropped": "No longer opens this vault",
   "sync.rekey.done.passkey": "Passkey: {name}",
   "sync.rekey.done.device": "Device: {name}",
+  "sync.rekey.done.more": {
+    one: "{count} more without a title here",
+    other: "{count} more without a title here",
+  } satisfies Message,
+  "sync.rekey.done.noTitles": "The names of these entries could not be read just now.",
   "sync.rekey.done.openRotation": "Open the rotation list",
 
   // Leave

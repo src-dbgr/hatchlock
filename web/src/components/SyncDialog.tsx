@@ -237,7 +237,7 @@ export function SyncDialog({ held, onClose, onEntriesChanged, onOpenRotation }: 
   onEntriesChanged: () => void;
   onOpenRotation: () => void;
 }) {
-  const { info, notify, handleError, refreshInfo } = useApp();
+  const { info, notify, handleError, refreshInfo, trackRekey } = useApp();
   const { t } = useI18n();
   const [view, setView] = useState<View>("main");
   const [details, setDetails] = useState<SyncDetails | null>(null);
@@ -317,9 +317,15 @@ export function SyncDialog({ held, onClose, onEntriesChanged, onOpenRotation }: 
     await refreshInfo(); // whether it syncs is another answer now, so the details are asked for
   };
 
+  /** The summary of a take-over was read: the lock screen need not say it again. */
+  const close = () => {
+    if (view === "rekey" && rekeyStep === "done") trackRekey(info.vault.name, { kind: "over" });
+    onClose();
+  };
+
   const title = view === "leave" ? t("sync.leave.title") : view === "decide" ? t("sync.held.title") : view === "remove" ? t("sync.remove.title") : view === "ignore" ? t("sync.ignore.title") : view === "rekey" ? t(REKEY_TITLES[rekeyStep]) : t("sync.title");
   return (
-    <Dialog title={title} onClose={onClose} busy={busy} dirty={dirty} viewKey={view === "rekey" ? `rekey-${rekeyStep}` : `${view}${details === null ? "" : syncs ? "-on" : "-off"}`}>
+    <Dialog title={title} onClose={close} busy={busy} dirty={dirty} viewKey={view === "rekey" ? `rekey-${rekeyStep}` : `${view}${details === null ? "" : syncs ? "-on" : "-off"}`}>
       {view === "leave" ? (
         <LeaveView held={held.list.length} unread={held.failed} onBack={back} onBusyChange={setBusy} onLeft={async () => {
           back();
@@ -352,14 +358,17 @@ export function SyncDialog({ held, onClose, onEntriesChanged, onOpenRotation }: 
             setChanges((n) => n + 1);
             back();
           }}
-          onClose={onClose}
+          onClose={close}
           onBusyChange={setBusy}
           onDirtyChange={setDirty}
           onVaultChanged={() => {
             onEntriesChanged();
             void refreshInfo();
           }}
-          onOpenRotation={onOpenRotation}
+          onOpenRotation={() => {
+            close();
+            onOpenRotation();
+          }}
         />
       ) : details === null ? (
         <p className="small muted" role="status">
@@ -1027,7 +1036,7 @@ function DecideView({ change, onBack, onBusyChange, onDirtyChange, onRefused, on
   onRefused: () => void;
   onDone: (text: string) => Promise<void>;
 }) {
-  const { info, handleError, refreshInfo } = useApp();
+  const { info, handleError, refreshInfo, trackRekey } = useApp();
   const { t } = useI18n();
   const isNewMaster = change.added && change.slot.kind === "master";
   const [side, setSide] = useState<"other" | "own" | null>(change.conflict ? null : "other");
@@ -1078,7 +1087,10 @@ function DecideView({ change, onBack, onBusyChange, onDirtyChange, onRefused, on
         return fail("keyFile", read.message);
       }
       bytes = read.bytes;
-      if (typesNew) await api.takeOverMaster(change.token, bytes, typed);
+      if (typesNew) {
+        await api.takeOverMaster(change.token, bytes, typed);
+        trackRekey(info.vault.name, { kind: "over" }); // what the lock screen was to say of the passphrase is outdated
+      }
       else await api.decideSlot(keep ? "keep" : "confirm", { master: typed, keyFile: bytes }, change.token);
       clear();
       setBusy(false);
