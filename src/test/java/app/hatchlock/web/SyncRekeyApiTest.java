@@ -353,8 +353,7 @@ class SyncRekeyApiTest {
             lock();
             app.unlockVault(secret(MASTER));
         });
-        refused(409, "VAULT_STATE", null, get(path));
-        Thread.sleep(300);
+        refused(409, "VAULT_STATE", null, ended(path));
         lock();
         app.unlockVault(secret(MASTER)); // which opens it still
         assertEquals(VaultService.State.UNLOCKED, app.state());
