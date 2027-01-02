@@ -4,6 +4,7 @@ import type { JoinChoice, JoinChoices, JoinResult } from "../api/types";
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
 import { readKeyFileInput } from "../lib/keyFileInput";
+import { POLL_MS, saysNothing, slowOutcome } from "../lib/slowRequest";
 import { printable } from "../lib/text";
 import { vaultNameProblem, vaultNameRule } from "../lib/vaultName";
 import { Dialog } from "./Dialog";
@@ -14,7 +15,7 @@ import { PassphraseInput } from "./PassphraseInput";
 import { deviceName, when } from "./SyncDialog";
 
 /** How often a join that takes longer is asked for (GET /api/sync/join). */
-export const JOIN_POLL_MS = 2000;
+export const JOIN_POLL_MS = POLL_MS;
 
 /** The file name a choice needs is asked for only after one of these. */
 const NAMES_A_FILE = new Set(["NAME_A_FILE", "NOT_ALL_TRIED"]);
@@ -29,28 +30,6 @@ function choicesOf(err: ApiError): JoinChoices {
     unread: list(err.data.unread) as string[],
     tooMany: err.data.tooMany === true,
   };
-}
-
-/** No answer (or the token was replaced on the way), or too many requests: this says nothing about the join. */
-const saysNothing = (err: unknown): boolean => err instanceof ApiError && (err.kind === "network" || err.status === 429);
-
-/**
- * Asks for the outcome of the join until there is one (JOINED, NONE, or the error that ended it, which is thrown); a
- * request without an answer is none. Null once `ended` says that nobody waits any more.
- */
-async function joinOutcome(first: JoinResult, ended: () => boolean, onNoAnswer: (err: unknown) => void): Promise<JoinResult | null> {
-  let result = first;
-  while (result.result === "RUNNING") {
-    await new Promise((resolve) => setTimeout(resolve, JOIN_POLL_MS));
-    if (ended()) return null;
-    try {
-      result = await api.joinResult();
-    } catch (err) {
-      if (!saysNothing(err)) throw err;
-      onNoAnswer(err);
-    }
-  }
-  return ended() ? null : result;
 }
 
 /** Whether a join runs, for a page that was loaded anew. Asked again until there is an answer. */
@@ -128,7 +107,7 @@ export function JoinRunningDialog({ onClose }: { onClose: () => void }) {
   const latest = useRef({ notify, handleError, reload, news, onClose });
   latest.current = { notify, handleError, reload, news, onClose };
   useEffect(() => {
-    joinOutcome(RUNNING, () => ended.current, (err) => latest.current.handleError(err)).then(
+    slowOutcome(RUNNING, api.joinResult, () => ended.current, (err) => latest.current.handleError(err)).then(
       (result) => {
         if (result === null) return;
         latest.current.news(result);
@@ -237,7 +216,7 @@ export function JoinVaultDialog({ existing, unlocked, onClose }: { existing: rea
       bytes = read === "missing" ? null : read;
       if (unlocked) await clipboard.flush();
       pending.current = true;
-      const result = await joinOutcome(await start(choice, bytes, passphrase), () => ended.current, handleError);
+      const result = await slowOutcome(await start(choice, bytes, passphrase), api.joinResult, () => ended.current, handleError);
       if (result === null) return;
       pending.current = false;
       if (unanswered.current) {

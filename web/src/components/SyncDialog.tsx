@@ -11,6 +11,7 @@ import { Dialog } from "./Dialog";
 import { FormError } from "./EntryDialogs";
 import { AlertIcon, SyncIcon } from "./Icons";
 import { KeyFilePicker, useReEntryKeyFile } from "./KeyFilePicker";
+import { OtherRekeyView, type OtherRekeyStep } from "./OtherRekeyView";
 import { PassphraseInput } from "./PassphraseInput";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 
@@ -221,10 +222,21 @@ function sameName(a: string | null, b: string | null): boolean {
   return shown(a) !== "" && shown(a) === shown(b);
 }
 
-type View = "main" | "leave" | "decide" | "remove" | "ignore";
+type View = "main" | "leave" | "decide" | "remove" | "ignore" | "rekey";
+
+const REKEY_TITLES = {
+  form: "sync.rekey.title",
+  found: "sync.rekey.found.title",
+  done: "sync.rekey.done.title",
+} as const satisfies Record<OtherRekeyStep, MessageKey>;
 
 /** Sets the folder sync up, says how it goes, ends it, and asks about unlock methods of other computers. */
-export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => void }) {
+export function SyncDialog({ held, onClose, onEntriesChanged, onOpenRotation }: {
+  held: HeldSlots;
+  onClose: () => void;
+  onEntriesChanged: () => void;
+  onOpenRotation: () => void;
+}) {
   const { info, notify, handleError, refreshInfo } = useApp();
   const { t } = useI18n();
   const [view, setView] = useState<View>("main");
@@ -234,6 +246,7 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
   const [chosen, setChosen] = useState<HeldSlot | null>(null);
   const [removing, setRemoving] = useState<SyncDevice | null>(null);
   const [ignoring, setIgnoring] = useState<PausingFile | null>(null);
+  const [rekeyStep, setRekeyStep] = useState<OtherRekeyStep>("form");
   const [changes, setChanges] = useState(0);
   const syncs = info.sync != null;
 
@@ -294,6 +307,7 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
     setChosen(null);
     setRemoving(null);
     setIgnoring(null);
+    setBusy(false);
     setDirty(false);
   }, []);
 
@@ -303,9 +317,9 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
     await refreshInfo(); // whether it syncs is another answer now, so the details are asked for
   };
 
-  const title = view === "leave" ? t("sync.leave.title") : view === "decide" ? t("sync.held.title") : view === "remove" ? t("sync.remove.title") : view === "ignore" ? t("sync.ignore.title") : t("sync.title");
+  const title = view === "leave" ? t("sync.leave.title") : view === "decide" ? t("sync.held.title") : view === "remove" ? t("sync.remove.title") : view === "ignore" ? t("sync.ignore.title") : view === "rekey" ? t(REKEY_TITLES[rekeyStep]) : t("sync.title");
   return (
-    <Dialog title={title} onClose={onClose} busy={busy} dirty={dirty} viewKey={`${view}${details === null ? "" : syncs ? "-on" : "-off"}`}>
+    <Dialog title={title} onClose={onClose} busy={busy} dirty={dirty} viewKey={view === "rekey" ? `rekey-${rekeyStep}` : `${view}${details === null ? "" : syncs ? "-on" : "-off"}`}>
       {view === "leave" ? (
         <LeaveView held={held.list.length} unread={held.failed} onBack={back} onBusyChange={setBusy} onLeft={async () => {
           back();
@@ -330,6 +344,23 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
           back();
           await refreshInfo();
         }} />
+      ) : view === "rekey" ? (
+        <OtherRekeyView
+          step={rekeyStep}
+          onStep={setRekeyStep}
+          onBack={() => {
+            setChanges((n) => n + 1);
+            back();
+          }}
+          onClose={onClose}
+          onBusyChange={setBusy}
+          onDirtyChange={setDirty}
+          onVaultChanged={() => {
+            onEntriesChanged();
+            void refreshInfo();
+          }}
+          onOpenRotation={onOpenRotation}
+        />
       ) : details === null ? (
         <p className="small muted" role="status">
           {t("sync.loading")}
@@ -356,6 +387,10 @@ export function SyncDialog({ held, onClose }: { held: HeldSlots; onClose: () => 
           onIgnore={(file) => {
             setIgnoring(file);
             setView("ignore");
+          }}
+          onRekey={() => {
+            setRekeyStep("form");
+            setView("rekey");
           }}
         />
       )}
@@ -465,7 +500,7 @@ function SetUpForm({ details, onBusyChange, onDirtyChange, onDone }: {
   );
 }
 
-function Status({ sync, details, held: { list: held, devices: newDevices, failed, reload }, onAsked, onLeave, onDecide, onRemove, onIgnore }: {
+function Status({ sync, details, held: { list: held, devices: newDevices, failed, reload }, onAsked, onLeave, onDecide, onRemove, onIgnore, onRekey }: {
   sync: SyncInfo;
   details: SyncDetails;
   held: HeldSlots;
@@ -474,6 +509,7 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
   onDecide: (change: HeldSlot) => void;
   onRemove: (device: SyncDevice) => void;
   onIgnore: (file: PausingFile) => void;
+  onRekey: () => void;
 }) {
   const { info, notify, handleError, refreshInfo } = useApp();
   const { t } = useI18n();
@@ -517,6 +553,13 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
       setMarking(false);
     }
   };
+  const rekeyButton = (
+    <div className="dialog-actions">
+      <button type="button" className="button button-sm" onClick={onRekey} disabled={info.readOnly !== null} title={writeTitle(info)} {...ro.a11y}>
+        {t("sync.rekey.open")}
+      </button>
+    </div>
+  );
   return (
     <div className="sync-view">
       <div role="status">
@@ -549,6 +592,7 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
           <p className="warning small">
             <AlertIcon /> <span>{t("sync.ignore.reKeyed")}</span>
           </p>
+          {rekeyButton}
           <ul className="device-slots">
             {details.pausing.map((file) => (
               <li key={file.id}>
@@ -686,6 +730,7 @@ function Status({ sync, details, held: { list: held, devices: newDevices, failed
               <AlertIcon /> <span>{t("sync.status.otherKey")}</span>
             </p>
           ) : null}
+          {details.pausing.length === 0 && !stopped && (details.otherKey || details.devices.some((d) => d.file === "OTHER_KEY")) ? rekeyButton : null}
         </div>
       ) : null}
       {details.brought.length > 0 ? (

@@ -178,6 +178,55 @@ export interface JoinRequest {
   label: string;
 }
 
+/** What another computer's re-key is (docs/API.md, POST /api/sync/rekey/preview); names and times are what its file says. */
+export interface FoundRekey {
+  /** Names it for take and keep. */
+  id: string;
+  file: string;
+  /** The computer that made the file, which need not be the one that re-keyed. */
+  device: string | null;
+  publishedAt: string | null;
+  rekeyedAt: string | null;
+  /** This computer re-keyed the vault too: one of the two has to be given up. */
+  concurrent: boolean;
+  givenUp: boolean;
+  /** The passphrase may be a former one all the same: only the user can tell. */
+  formerUnknown: boolean;
+  fromRemoved: boolean;
+  thisComputerRemoved: boolean;
+  needsKeyFile: boolean;
+  recoveryCode: RecoveryCodeInfo | null;
+  slots: SlotInfo[];
+  added: number;
+  copies: number;
+  deletedHere: number;
+  unopened: JoinChoices["unopened"];
+  unread: string[];
+  tooMany: boolean;
+  earlier: string[];
+}
+
+/** What a take-over did: ids of entries. */
+export interface TakenRekey {
+  added: string[];
+  copies: string[];
+  deletedHere: string[];
+  notAdded: string[];
+  /** Unlock methods that open the vault no more. */
+  droppedSlots: SlotInfo[];
+  /** False: no rotation list holds the added entries. */
+  rotationList: boolean;
+  earlier: string[];
+}
+
+/** /api/sync/rekey…; `taken` is null for TAKEN if the vault was locked right after. */
+export interface RekeyAnswer {
+  result: "RUNNING" | "FOUND" | "TAKEN" | "KEPT";
+  job: string;
+  found: FoundRekey | null;
+  taken: TakenRekey | null;
+}
+
 /** An unlock method that another computer added or removed (GET /api/sync/slots); all of it is what its file says. */
 export interface HeldSlot {
   /** Names this change and what it would replace here. */

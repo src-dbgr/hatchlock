@@ -180,6 +180,7 @@ export const server: Translation<typeof source> = {
     "Hatchlock konnte nicht entscheiden, welche Datei es öffnen soll. Wählen Sie die Datei eines Ihrer Computer.",
   "server.SYNC_SETUP_REFUSED.NOT_ALL_TRIED":
     "Keine Datei liess sich öffnen, es konnten aber nicht alle versucht werden. Prüfen Sie Master-Passwort und Schlüsseldatei, warten Sie, bis Ihr Synchronisationsdienst fertig ist, oder wählen Sie eine Datei.",
+  "server.SYNC_SETUP_REFUSED.REMOVED": "Dieser Computer wurde auf einem anderen Computer aus der Synchronisation entfernt. Nichts wurde geändert.",
   "server.SYNC_REKEY_REFUSED": "Diese Datei kann nicht übernommen werden. Nichts wurde geändert.",
   "server.SYNC_REKEY_REFUSED.FORMER_MASTER":
     "Dieses Master-Passwort galt schon vor dem Neuverschlüsseln. Geben Sie das ein, das dabei neu gewählt wurde. Öffnet wirklich das bisherige die Datei, hat sie vielleicht jemand gefälscht. Nichts wurde geändert.",

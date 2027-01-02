@@ -3,7 +3,7 @@ import { api, ApiError, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/cl
 import { AuthFooter } from "../components/AppVersion";
 import { Brand } from "../components/Brand";
 import { ConfirmDialog } from "../components/Dialog";
-import { LockIcon, PowerIcon, ShieldIcon } from "../components/Icons";
+import { AlertIcon, LockIcon, PowerIcon, ShieldIcon } from "../components/Icons";
 import { PassphraseInput } from "../components/PassphraseInput";
 import { ReadOnlyBanner } from "../components/ReadOnly";
 import { keyFileName } from "../components/KeyFile";
@@ -14,11 +14,14 @@ import { readKeyFileInput } from "../lib/keyFileInput";
 
 export function Unlock({
   notice,
+  rekeyed,
   onUnlocked,
   onNoVault,
   onForgot,
 }: {
   notice: string | null;
+  /** The vault took another computer's re-key over, or may have: then only that one's master passphrase opens it. */
+  rekeyed: "taken" | "unknown" | null;
   onUnlocked: () => void;
   onNoVault: () => void;
   /** "Forgot your master passphrase?": the recover flow with the recovery code. */
@@ -122,6 +125,11 @@ export function Unlock({
           <LockIcon />
         </div>
         <h1 id="unlock-title">{rich("auth.unlock.title", { name: <span className="vault-name">{info.vault.name}</span> })}</h1>
+        {rekeyed !== null ? (
+          <p className="warning small" role="status">
+            <AlertIcon /> <span>{t(rekeyed === "taken" ? "sync.rekey.lockedTaken" : "sync.rekey.lockedUnknown")}</span>
+          </p>
+        ) : null}
         {notice ? (
           <p className="notice" role="status">
             {notice}

@@ -58,6 +58,7 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
       "DAMAGED_SNAPSHOT",
       "NAME_A_FILE",
       "NOT_ALL_TRIED",
+      "REMOVED",
     ],
   },
   MERGE_REFUSED: {

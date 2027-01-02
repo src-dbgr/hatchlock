@@ -2284,3 +2284,29 @@ html:has(.topbar) {
 .sync-view .sync-path {
   margin-bottom: 16px;
 }
+
+.sync-view h3 {
+  margin: 0 0 6px;
+}
+
+.sync-facts {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+
+.sync-report > p {
+  margin: 0 0 12px;
+}
+
+.sync-report h3 {
+  font-size: 14px;
+}
+
+.sync-view .check {
+  margin-bottom: 14px;
+}
+
+.sync-view .dialog-actions + .device-slots {
+  margin-top: 12px;
+}

@@ -707,7 +707,7 @@ export function Vault() {
         ) : null}
         {dialog?.kind === "rotation" ? <RotationDialog onClose={closeDialog} entries={entries} onEntriesChanged={reloadEntries} /> : null}
         {dialog?.kind === "browsers" ? <BrowsersDialog onClose={closeDialog} /> : null}
-        {dialog?.kind === "sync" ? <SyncDialog held={held} onClose={closeDialog} /> : null}
+        {dialog?.kind === "sync" ? <SyncDialog held={held} onClose={closeDialog} onEntriesChanged={reloadEntries} onOpenRotation={() => setDialog({ kind: "rotation" })} /> : null}
         {dialog?.kind === "health" ? <HealthDialog focus={dialog.focus} onClose={closeDialog} onShow={showEntry} onTrashed={(trashed) => changeEntries((list) => list.filter((e) => e.id !== trashed.id))} /> : null}
         {dialog?.kind === "renameTag" ? <RenameTagDialog tag={dialog.tag} count={dialog.count} onClose={closeDialog} onRenamed={tagRenamed} /> : null}
         {dialog?.kind === "quit" ? (

@@ -57,8 +57,8 @@ export interface MockOptions {
   breachFile?: string;
   /** The browser bridge: "demo" with pairings, a notice and a request; "off" not running. Default: running, empty. */
   bridge?: "demo" | "off";
-  /** The folder sync: "demo" syncs and has two changes of unlock methods waiting. Default: not set up. */
-  sync?: "demo";
+  /** The folder sync: "demo" syncs and has two changes of unlock methods waiting; "rekeyed": another computer re-keyed the vault too. Default: not set up. */
+  sync?: "demo" | "rekeyed";
 }
 
 /** A change of an unlock method on another computer, as GET /api/sync/slots answers it. */
@@ -83,6 +83,15 @@ export function mockHeldSlot(digit: string, kind: MockSlot["kind"], values: Part
     needsKeyFile: false, dropsKeyFile: false, conflict: false, possible: true, ...values,
   };
 }
+
+export const MOCK_REKEY_JOB = "0123456789abcdef".repeat(2);
+
+/** A re-key of "MacBook", as POST /api/sync/rekey/preview finds it. */
+const MOCK_FOUND_REKEY = {
+  id: "fedcba9876543210".repeat(2), file: "77aa01ab.hlsync", device: "MacBook", publishedAt: "2026-12-30T10:02:00Z", rekeyedAt: "2026-12-30T10:00:00Z",
+  concurrent: false, givenUp: false, formerUnknown: false, fromRemoved: false, thisComputerRemoved: false, needsKeyFile: false,
+  recoveryCode: { exists: true, sequence: 2, created: null }, slots: [], added: 1, copies: 2, deletedHere: 0, unopened: [], unread: [], tooMany: false, earlier: [],
+};
 
 /** The version the mock reports (a real release, so the release-notes link works in dev). */
 export const MOCK_VERSION = "1.1.0";
@@ -139,6 +148,13 @@ export class MockServer {
   slotNews = 1;
   /** What POST and GET /api/sync/join answer, one after the other; then the vault is joined. */
   joinAnswers: (MockResponse | "RUNNING" | "NONE")[] = [];
+  /** Another computer's re-key: the master passphrase chosen for it, and what the preview finds. */
+  rekeyMaster = "a new master passphrase";
+  rekeyFound: Record<string, unknown> = {};
+  rekeyTaken: Record<string, unknown> | null = {};
+  /** What /api/sync/rekey/… answers, one after the other (RUNNING: 202, or 200 to a GET); then it does what was asked for. */
+  rekeyAnswers: (MockResponse | "RUNNING")[] = [];
+  private rekeyAsked: "preview" | "take" | "keep" = "preview";
   waitingMaster: { keyFile: boolean } | null = null;
   masterAtUnlock: "TAKEN_OVER" | "WAITS" | null = null;
 
@@ -173,6 +189,11 @@ export class MockServer {
     this.lastRequest = this.now();
     this.bridge = new MockBridge(this.now);
     if (options.bridge === "demo") this.bridge.demo();
+    if (options.sync === "rekeyed") {
+      this.sync = { state: "PAUSED", problem: "OTHER_KEY", complete: null, waiting: false };
+      this.syncPausing = [{ id: "a".repeat(32), file: "77aa01ab.hlsync", device: "77aa01ab" }];
+      this.rekeyFound = { concurrent: true, formerUnknown: true };
+    }
     if (options.sync === "demo") {
       this.sync = { state: "SYNCED", problem: null, complete: new Date(this.now()).toISOString(), waiting: false };
       this.hold(mockHeldSlot("a", "master"), { master: "a new master passphrase" });
@@ -234,6 +255,7 @@ export class MockServer {
       this.sync = { state: "SYNCED", problem: null, complete: new Date(this.now()).toISOString(), waiting: false };
       return json(200, { result: "JOINED", device: "iMac", publishedAt: "2026-12-14T10:02:00Z", removed: false });
     }
+    if (route === `GET /api/sync/rekey/${MOCK_REKEY_JOB}`) return this.rekeyAnswer(vault, 200);
     vault.requireUnlocked();
     const syncing = this.sync !== null;
     if (route === "GET /api/sync") {
@@ -268,6 +290,21 @@ export class MockServer {
         if (this.syncPausing.length === 0) this.sync = { state: "SYNCED", problem: null, complete: new Date(this.now()).toISOString(), waiting: false };
       }
       return json(200, { result: this.ignoreResult });
+    }
+    if (route === "POST /api/sync/rekey/preview") {
+      const fields = frameFields(body, 4);
+      if (utf8(fields[3]!) !== this.rekeyMaster) throw new HttpError(401, "Wrong master passphrase", "WRONG_MASTER", { of: "rekey" });
+      this.rekeyAsked = "preview";
+      await this.delay(1500);
+      return this.rekeyAnswer(vault, 202);
+    }
+    if (route === "POST /api/sync/rekey/take" || route === "POST /api/sync/rekey/keep") {
+      const fields = frameFields(body, RE_ENTRY_FIELDS + 3);
+      const reEntry = readReEntry(fields, 0);
+      vault.verifyReEntry(reEntry.keyFile, reEntry.master);
+      this.rekeyAsked = route.endsWith("take") ? "take" : "keep";
+      await this.delay(1500);
+      return this.rekeyAnswer(vault, 202);
     }
     if (route === "POST /api/sync/leave") {
       const { tellOthers } = parseJson(body) as { tellOthers: boolean };
@@ -335,6 +372,22 @@ export class MockServer {
     return error(404, "Not found");
   }
 
+  /** What became of the last /api/sync/rekey/… request; `running`: the status while it goes on. */
+  private rekeyAnswer(vault: MockVault, running: number): MockResponse {
+    const next = this.rekeyAnswers.shift();
+    const answer = (result: string, values: object = {}) => ({ result, job: MOCK_REKEY_JOB, found: null, taken: null, ...values });
+    if (next === "RUNNING") return json(running, answer("RUNNING"));
+    if (next !== undefined) return next;
+    if (this.rekeyAsked === "preview") return json(200, answer("FOUND", { found: { ...MOCK_FOUND_REKEY, ...this.rekeyFound } }));
+    this.syncPausing = [];
+    if (this.sync !== null) this.sync = { state: "SYNCED", problem: null, complete: new Date(this.now()).toISOString(), waiting: false };
+    if (this.rekeyAsked === "keep") return json(200, answer("KEPT"));
+    if (this.rekeyTaken === null) vault.lock();
+    return json(200, answer("TAKEN", { taken: this.rekeyTaken === null ? null : {
+      added: [], copies: [], deletedHere: [], notAdded: [], droppedSlots: [], rotationList: true, earlier: [], ...this.rekeyTaken,
+    } }));
+  }
+
   private async route(req: MockRequest): Promise<MockResponse> {
     const url = new URL(req.url, "http://mock.invalid");
     const method = req.method;
@@ -355,7 +408,7 @@ export class MockServer {
     const now = this.now();
     if (now - this.lastRequest > vault.idleLockSeconds * 1000) vault.lock();
     const passive = ["/api/state", "/api/sync/join", "/api/entries", "/api/trash", "/api/sync/slots", "/api/sync/new-devices"];
-    const noActivity = method === "GET" && (passive.includes(url.pathname) || /^\/api\/entries\/[^/]+\/fields\/[^/]+\/code$/.test(url.pathname));
+    const noActivity = method === "GET" && (passive.includes(url.pathname) || url.pathname.startsWith("/api/sync/rekey/") || /^\/api\/entries\/[^/]+\/fields\/[^/]+\/code$/.test(url.pathname));
     if (!noActivity) this.lastRequest = now;
 
     const path = url.pathname;
@@ -1066,6 +1119,9 @@ const OCTET_ROUTES = new Set([
   "POST /api/sync/slots/confirm",
   "POST /api/sync/slots/keep",
   "POST /api/sync/join",
+  "POST /api/sync/rekey/preview",
+  "POST /api/sync/rekey/take",
+  "POST /api/sync/rekey/keep",
 ]);
 
 /** Replaced by PUT /api/vault/master in vault format 6: the server answers 404. */
