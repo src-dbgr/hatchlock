@@ -396,7 +396,8 @@ class RekeySyncTest extends HeldSlots {
         assertEquals("LOCAL_FILES", refused.data().get("problem"));
         assertEquals(config.toString(), refused.data().get("file"));
         mac.close();
-        Files.move(config, dir.resolve("moved away"));
+        Files.delete(config.resolve("in the way")); // as moved away; the two folders may lie on different drives
+        Files.delete(config);
         mac = SyncedDevices.open(devices.file("mac"));
         rekey(mac);
         mac.setUpSync(dir.resolve("cloud"), "family", "mac");
