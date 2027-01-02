@@ -1209,6 +1209,12 @@ under the former key (DESIGN 9.20, the same reason).
 peer of B's epoch, and B merges what (K) writes. After the catch-up such content exists only as
 review copies on the rotation list, never as a main entry, a slot or a setting.
 
+**As built (the computer that re-keys):** a vault that syncs is re-keyed like any other. Refused are only sync files of this computer that
+cannot be read or written (the former masters below could not be kept), and a new master that opens what this computer remembers of former epochs or what waits here, since step
+3 would refuse it elsewhere for good. A computer that is marked as removed, or as leaving, may re-key, since whoever has the leaked key can forge both marks; the others hear of it after a new
+set-up. A file of a known computer whose header names a former epoch is shown as "seems not to have taken over the re-key yet" (`FORMER_KEY`). The end of the re-key tells whether the
+folder has the new epoch. On the command line nothing goes out until `hatch sync now`.
+
 **As built (step 1):** only the user ends the pause. The file's name and header go into the local configuration (3.1, `strangers`, at
 most 16), so the pause outlives a lock, a restart, and the file itself: whoever has the former key could take it away or put something
 else in its place. Every listed file's header is looked at before any payload is read. A file under the name of a removed device pauses as

@@ -11,7 +11,7 @@ import { useI18n } from "./i18n";
 import { awayNotice, lockedMessage } from "./lib/format";
 import { RepromptCancelled } from "./lib/reprompt";
 import { forgetToken, goneReason, leaveAfterStop, RETRY_DELAY_MS, type GoneReason } from "./lib/stopped";
-import { loadRekeyRecords, saveRekeyRecords, withEvent, type RekeyEvent } from "./lib/rekeyRecord";
+import { loadRekeyRecords, renamedRecord, saveRekeyRecords, withEvent, type RekeyEvent } from "./lib/rekeyRecord";
 import { TOKEN_KEY, bootstrapToken, browserTokenEnv, tokenFromHash } from "./lib/token";
 import { CreateVault } from "./screens/CreateVault";
 import { LoadingScreen, MessageScreen } from "./screens/MessageScreen";
@@ -380,15 +380,17 @@ export function App() {
   // takes the dialog away while the vault may be getting another master passphrase.
   const [rekeys, setRekeys] = useState(loadRekeyRecords);
   const [watched, setWatched] = useState<WatchedRekey | null>(() => {
-    const running = Object.entries(rekeys).find(([, record]) => record.job !== null);
+    const jobs = Object.entries(rekeys).filter(([, record]) => record.job !== null);
+    const running = jobs.find(([, record]) => record.changed === null) ?? jobs[0]; // one that still runs comes first
     if (running === undefined) return null;
-    const [vault, { decision, job }] = running;
-    return { vault, decision, first: { result: "RUNNING", job: job!, found: null, taken: null } };
+    const [vault, { decision, job, changed }] = running;
+    return { vault, decision, first: { result: "RUNNING", job: job!, found: null, taken: null }, known: changed === "taken" };
   });
   /** Raised after a take-over that this page did not see: the list of entries is another one. */
   const [vaultChanges, setVaultChanges] = useState(0);
   useLayoutEffect(() => saveRekeyRecords(rekeys), [rekeys]);
   const trackRekey = useCallback((vault: string, event: RekeyEvent) => setRekeys((records) => withEvent(records, vault, event)), []);
+  const vaultRenamed = useCallback((from: string, to: string | null) => setRekeys((records) => renamedRecord(records, from, to)), []);
   // From the lock screen into the vault, by whatever way: whoever is in knows what opens it.
   const lockedOut = useRef(false);
   const openVault = info?.state === "UNLOCKED" ? info.vault.name : null;
@@ -403,8 +405,8 @@ export function App() {
     () =>
       info === null
         ? null
-        : { info, clipboard, notify, handleError, lock, quit, refreshInfo, waitForJoin: () => setJoins(true), trackRekey, waitForRekey: setWatched, reload: () => refresh() },
-    [info, clipboard, notify, handleError, lock, quit, refreshInfo, trackRekey, refresh],
+        : { info, clipboard, notify, handleError, lock, quit, refreshInfo, waitForJoin: () => setJoins(true), trackRekey, vaultRenamed, waitForRekey: setWatched, reload: () => refresh() },
+    [info, clipboard, notify, handleError, lock, quit, refreshInfo, trackRekey, vaultRenamed, refresh],
   );
 
   const vaultName = info?.vault.name;

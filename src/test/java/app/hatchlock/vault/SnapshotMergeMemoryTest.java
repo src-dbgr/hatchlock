@@ -92,7 +92,6 @@ class SnapshotMergeMemoryTest {
                     for (int i = 0; i < size[2]; i++) {
                         pc.attach(pc.entries().get(20 + i).id(), "own.bin", new byte[1 << 20]);
                     }
-                    mac.allowRekeyWhileSyncingForTest();
                     RekeyTest.rekey(mac, "a long master passphrase", RekeyTest.NEW, null, null, false);
                     devices.publish(mac);
                     VaultRepository.Records here = new VaultRepository(devices.file("pc"), true).records();

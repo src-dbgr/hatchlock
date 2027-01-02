@@ -44,7 +44,6 @@ class TakeOverCrashTest extends HeldSlots {
         pc.attach(added, "new.bin", content);
         String password = password(added);
         String slots = pc.slotsForTest().toString();
-        mac.allowRekeyWhileSyncingForTest();
         RekeyTest.rekey(mac, "a long master passphrase", RekeyTest.NEW, null, null, false);
         devices.publish(mac);
         if (step.equals("renewed")) { // a file of an unknown epoch under the pc's id

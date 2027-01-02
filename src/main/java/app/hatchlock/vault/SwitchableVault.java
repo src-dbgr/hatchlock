@@ -987,7 +987,9 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     public synchronized RekeyOutcome rekey(ReEntry reEntry, Secret newMaster, KeyFile newKeyFile,
                                            boolean removeOtherSlots, RecoveryConfirmation confirmation)
             throws WrongMasterException, WrongKeyFileException {
-        return current.rekey(reEntry, newMaster, newKeyFile, removeOtherSlots, confirmation);
+        RekeyOutcome outcome = current.rekey(reEntry, newMaster, newKeyFile, removeOtherSlots, confirmation);
+        schedule.syncNow(); // until the folder has it, the other computers go on under the former key
+        return outcome;
     }
 
     @Override

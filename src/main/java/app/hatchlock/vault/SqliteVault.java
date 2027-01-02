@@ -1671,8 +1671,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /**
      * The checks of a re-key that need no key derivation, in the order the API reports them: the vault unlocked
      * and writable, a new master that is not the re-entry's, the passkey and device slots it would remove
-     * acknowledged, room in the keyring for the former data key, and no folder sync: a re-key makes a key that the
-     * other devices do not have, and this version cannot hand it to them (concept folder-sync 14, phase 2).
+     * acknowledged, room in the keyring for the former data key, and, if the vault syncs, a local record of it that can be
+     * kept. The other devices take the re-key over when their users say so (concept folder-sync 7.2). A mark that this device was removed, or is
+     * leaving, stops nothing: whoever has the leaked key can forge both.
      */
     private ReEntry.Master rekeyPreflight(ReEntry reEntry, Secret newMaster, boolean removeOtherSlots) {
         requireUnlocked();
@@ -1699,9 +1700,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                     + " made outside the vault, then re-key.", Map.of("max", Keyring.MAX_KEYS));
         }
         // without a readable local configuration only the vault can tell, by its device registry
-        if (!rekeyWhileSyncing && (device() == null ? LocalMerge.hasActiveDevices(state.json()) : syncIndex() != null)) {
-            throw new RefusedException(Code.REKEY_WHILE_SYNCING, "The vault syncs through a folder, and the other devices"
-                    + " could not open it after a re-key. Stop syncing on every device, re-key, then set up the sync again.");
+        if (device() == null && LocalMerge.hasActiveDevices(state.json())) {
+            String file = fileLock == null ? "" : fileLock.syncConfig().toString();
+            throw new RefusedException(Code.REKEY_WHILE_SYNCING, "The vault syncs through a folder, and Hatchlock cannot read or write its own"
+                    + " file " + file + ". Without it the other computers could not follow a re-key. Check the free space and your permissions."
+                    + " If that does not help, move the file away. Then lock the vault and unlock it again, re-key it, and set up the sync"
+                    + " again through the same folder.", Map.of("problem", "LOCAL_FILES", "file", file));
         }
         return entry;
     }
@@ -1769,10 +1773,32 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             throws WrongMasterException, WrongKeyFileException {
         ReEntry.Master entry = rekeyPreflight(reEntry, newMaster, removeOtherSlots);
         verifyMaster(entry.passphrase(), entry.keyFile());
+        requireNotFormer(newMaster, newKeyFile, entry.keyFile());
         RecoveryCodeOffer offer = offer(Purpose.REKEY, nextRecoverySequence(slots));
         pendingRekeyNonce = randomBytes(32);
         pendingRekeyBinding = rekeyBinding(pendingRekeyNonce, newMaster, newKeyFile, removeOtherSlots);
         return offer;
+    }
+
+    /**
+     * The other computers refuse a re-key whose master passphrase opens what this vault had before, or what waits for the user: somebody with the
+     * former secrets could have made it (concept folder-sync 7.2 step 3). So that is told before, as far as this computer knows them.
+     */
+    private void requireNotFormer(Secret newMaster, KeyFile newKeyFile, KeyFile keyFile) {
+        LiveState live = liveState();
+        if (identity == null || !identity.record().syncs(live)) {
+            return;
+        }
+        List<Envelope.UnlockSlot> known = new ArrayList<>(formerMasters(live).stream().map(FormerMasters.Former::slot).toList());
+        try {
+            waitingMasters().stream().limit(SyncCatchUp.MAX_WAITING).forEach(known::add);
+        } catch (VaultStorageException | HeapCheck.Refused e) {
+            // not known: the other computers ask again
+        }
+        if (SyncCatchUp.isFormer(known, newMaster, newKeyFile, keyFile, kdf)) {
+            throw new RefusedException(Code.REKEY_FORMER_MASTER, "This master passphrase was used for this vault before, here or on another"
+                    + " computer. Your other computers would refuse the re-key as a possible forgery. Choose one that you never used for it.");
+        }
     }
 
     /**
@@ -2056,20 +2082,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return next == null ? state.withRotation(since) : VaultState.parse(next.canonical());
     }
 
-    private boolean rekeyWhileSyncing;
     private boolean rekeyLikeAnOldVersion;
 
     /** Test hook: a re-key by a version that knows no folder sync, which leaves the vault's sync state as it is. */
     synchronized void rekeyLikeAnOldVersionForTest() {
-        rekeyWhileSyncing = true;
         rekeyLikeAnOldVersion = true;
     }
-
-    /** Test hook: a re-key of a vault that syncs, which its commit and the other parts of the sync must bear. */
-    synchronized void allowRekeyWhileSyncingForTest() {
-        rekeyWhileSyncing = true;
-    }
-
 
     synchronized void rekeyChunkHookForTest(java.util.function.IntConsumer hook) {
         rekeyChunkHook = hook;
@@ -6291,6 +6309,13 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     synchronized boolean isUnknownEpoch(Envelope.Header header) {
         requireUnlocked();
         return !liveState().chain().contains(header.epochHex()) && !requireSyncing().givenUp().contains(header.epochHex());
+    }
+
+    /** Whether a file names a key epoch that this vault had before: its computer seems not to have taken the re-key over yet. */
+    synchronized boolean isFormerEpoch(Envelope.Header header) {
+        requireUnlocked();
+        LiveState live = liveState();
+        return live.chain().contains(header.epochHex()) && !live.epoch().equals(header.epochHex());
     }
 
     /** SHA-256 of the files of an unknown epoch that the user ignores on this computer. */

@@ -2,6 +2,8 @@ package app.hatchlock.vault;
 
 import app.hatchlock.FastTestKdf;
 import app.hatchlock.crypto.Secret;
+import app.hatchlock.message.Code;
+import app.hatchlock.message.RefusedException;
 import app.hatchlock.sync.ExchangeFolder;
 import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.vault.SyncCycle.Report;
@@ -32,7 +34,6 @@ class RekeySyncTest extends HeldSlots {
     private static final String MASTER = "a long master passphrase";
 
     private static void rekey(SqliteVault vault) throws Exception {
-        vault.allowRekeyWhileSyncingForTest();
         RekeyTest.rekey(vault, MASTER, RekeyTest.NEW, null, null, false);
     }
 
@@ -95,7 +96,7 @@ class RekeySyncTest extends HeldSlots {
         Report report = run(mac);
         assertTrue(report.published());
         assertEquals("[one]", notes(mac, "a.example"));
-        assertEquals(SyncDetails.DeviceFile.OTHER_KEY, found(mac).get(device(pc)));
+        assertEquals(SyncDetails.DeviceFile.FORMER_KEY, found(mac).get(device(pc)));
         assertEquals(device, device(mac));
         assertEquals(1, mac.liveStateForTest().sequence(), "the numbers start anew");
         assertEquals(epoch(mac), devices.pull(mac, ExchangeFolder.nameOf(device)).header().epochHex());
@@ -109,6 +110,22 @@ class RekeySyncTest extends HeldSlots {
         // the other one cannot read it, and keeps what it has
         assertEquals(SyncCycle.Problem.OTHER_KEY, new SyncCycle(pc, InstantSource.system()).run().problem());
         assertEquals("[by someone with the former key]", notes(pc, "a.example"));
+    }
+
+    /** Which computers have not taken it over is told by the same cycle that ran before, and nothing of it calls for a decision here. */
+    @Test
+    void aComputerThatHasNotTakenItOverIsNamed() throws Exception {
+        SyncCycle cycle = new SyncCycle(mac, InstantSource.system());
+        cycle.run();
+        assertEquals(SyncDetails.DeviceFile.TAKEN_IN, cycle.found().files().get(device(pc)));
+        Files.copy(devices.exchange().resolve(ExchangeFolder.nameOf(device(pc))), devices.exchange().resolve("copy.hlsync"));
+        cycle.run();
+        rekey(mac);
+        assertNull(cycle.run().problem());
+        cycle.run();
+        assertEquals(SyncDetails.DeviceFile.FORMER_KEY, cycle.found().files().get(device(pc)));
+        assertFalse(cycle.found().otherKey(), "a copy of a former file is no re-key");
+        assertEquals(List.of(), cycle.found().pausing());
     }
 
     private static java.util.Map<String, SyncDetails.DeviceFile> found(SqliteVault vault) {
@@ -205,7 +222,6 @@ class RekeySyncTest extends HeldSlots {
         String second = epoch(mac);
         assertEquals(List.of(first), LocalMerge.epochs(mac.stateForTest().json()));
         reopen(secret(RekeyTest.NEW));
-        mac.allowRekeyWhileSyncingForTest();
         RekeyTest.rekey(mac, RekeyTest.NEW, "a third master passphrase", null, null, false);
         assertEquals(List.of(first, second, epoch(mac)), LocalMerge.epochs(mac.stateForTest().json()));
         assertTrue(run(mac).published());
@@ -265,7 +281,6 @@ class RekeySyncTest extends HeldSlots {
                 if (!done[0]) {
                     done[0] = true;
                     try {
-                        mac.allowRekeyWhileSyncingForTest();
                         RekeyTest.rekey(mac, current, next, null, null, false);
                     } catch (Exception e) {
                         throw new AssertionError(e);
@@ -290,5 +305,156 @@ class RekeySyncTest extends HeldSlots {
             assertEquals("[by mac " + moment + "]", notes(mac, "a.example"));
             assertFalse(cycle.run().published());
         }
+    }
+
+    private CatchUpOutcome thePcTakesItOver(String master) throws Exception {
+        try (Secret chosen = secret(master)) {
+            return SyncCatchUp.take(pc, SyncCatchUp.preview(pc, null, chosen, null, null).shown(), chosen, null, null);
+        }
+    }
+
+    /** It may go on under the former key for weeks, with a new file for every edit: what it has after the take-over is read at once all the same. */
+    @Test
+    void aComputerThatTookItOverIsHeardAtOnce() throws Exception {
+        InstantSource still = InstantSource.fixed(Instant.now());
+        SyncCycle cycle = new SyncCycle(mac, still);
+        cycle.run();
+        rekey(mac);
+        for (int i = 0; i < 4; i++) {
+            edit(pc, "a.example", "under the former key " + i);
+            devices.publish(pc);
+            assertNull(cycle.run().problem());
+            assertEquals(SyncDetails.DeviceFile.FORMER_KEY, cycle.found().files().get(device(pc)));
+        }
+        thePcTakesItOver(RekeyTest.NEW);
+        run(pc);
+        assertNull(cycle.run().problem());
+        assertEquals(SyncDetails.DeviceFile.TAKEN_IN, cycle.found().files().get(device(pc)));
+        assertTrue(mac.entries().stream().anyMatch(entry -> mac.details(entry.id()).conflict() != null));
+    }
+
+    /** Somebody with the leaked key may have made the mark, so it does not stop the re-key; the others get it after a new set-up. */
+    @Test
+    void aRemovedComputerCanReKeyAndIsHeardAfterANewSetUp() throws Exception {
+        pc.removeDevice(reEntry(), device(mac));
+        run(pc);
+        assertEquals(SyncCycle.Problem.REMOVED, new SyncCycle(mac, InstantSource.system()).run().problem());
+        edit(mac, "a.example", "by mac");
+        rekey(mac);
+        assertEquals(SyncCycle.Problem.REMOVED, new SyncCycle(mac, InstantSource.system()).run().problem());
+        assertNull(new SyncCycle(pc, InstantSource.system()).run().problem(), "nobody hears of it");
+
+        mac.forgetSync(mac.syncToken());
+        mac.setUpSync(dir.resolve("cloud"), "family", "mac again");
+        assertTrue(run(mac).published());
+        assertEquals(SyncCycle.Problem.OTHER_KEY, new SyncCycle(pc, InstantSource.system()).run().problem());
+        thePcTakesItOver(RekeyTest.NEW);
+        run(pc);
+        assertEquals("[by mac]", notes(pc, "a.example"));
+        assertEquals(epoch(mac), epoch(pc));
+    }
+
+    /** The mark of a half-finished leave can be forged like any other: the time in it stands in every file that this computer made. */
+    @Test
+    void aHalfFinishedLeaveDoesNotStopIt() throws Exception {
+        Files.delete(mac.makeLastSnapshot(mac.syncToken()).file());
+        assertTrue(mac.isLeaving());
+        rekey(mac);
+        assertEquals(SyncCycle.Problem.REMOVED, new SyncCycle(mac, InstantSource.system()).run().problem());
+        mac.forgetSync(mac.syncToken());
+        mac.setUpSync(dir.resolve("cloud"), "family", "mac again");
+        assertTrue(run(mac).published());
+        thePcTakesItOver(RekeyTest.NEW);
+        assertEquals(epoch(mac), epoch(pc));
+    }
+
+    /** The re-key is made whatever the folder does, and goes out once it is back. */
+    @Test
+    void withoutTheFolderItGoesOutLater() throws Exception {
+        Path cloud = dir.resolve("cloud");
+        Path away = Files.move(cloud, dir.resolve("away"));
+        rekey(mac);
+        SyncCycle cycle = new SyncCycle(mac, InstantSource.system());
+        assertEquals(SyncCycle.Problem.NO_FOLDER, cycle.run().problem());
+        assertTrue(mac.syncView().unpublished());
+        Files.move(away, cloud);
+        assertTrue(run(mac).published());
+        assertFalse(mac.syncView().unpublished());
+        thePcTakesItOver(RekeyTest.NEW);
+        assertEquals(epoch(mac), epoch(pc));
+    }
+
+    /** The damaged file is moved away, as the refusal says: then the re-key works, and after a new set-up the others get it. */
+    @Test
+    void aLostLocalConfigurationIsNoDeadEnd() throws Exception {
+        Path config = mac.syncConfigForTest();
+        mac.close();
+        Files.delete(config);
+        Files.createDirectories(config.resolve("in the way"));
+        mac = SyncedDevices.open(devices.file("mac"));
+        RefusedException refused = assertThrows(RefusedException.class, () -> rekey(mac));
+        assertEquals("LOCAL_FILES", refused.data().get("problem"));
+        assertEquals(config.toString(), refused.data().get("file"));
+        mac.close();
+        Files.move(config, dir.resolve("moved away"));
+        mac = SyncedDevices.open(devices.file("mac"));
+        rekey(mac);
+        mac.setUpSync(dir.resolve("cloud"), "family", "mac");
+        assertTrue(run(mac).published());
+        thePcTakesItOver(RekeyTest.NEW);
+        assertEquals(epoch(mac), epoch(pc));
+    }
+
+    private static void refusedAsFormer(SqliteVault vault, String current, String next) {
+        assertEquals(Code.REKEY_FORMER_MASTER, assertThrows(RefusedException.class,
+                () -> RekeyTest.rekey(vault, current, next, null, null, false)).code(), next);
+    }
+
+    /** The others would refuse it for good, as a possible forgery: so nobody may choose it. */
+    @Test
+    void aPassphraseFromBeforeIsRefusedWhileChoosingIt() throws Exception {
+        pc.setMaster(reEntry(), secret("the one of the pc"), null);
+        everywhere();
+        refusedAsFormer(mac, MASTER, "the one of the pc"); // it waits here
+        rekey(mac);
+        refusedAsFormer(mac, RekeyTest.NEW, MASTER);
+        refusedAsFormer(mac, RekeyTest.NEW, "the one of the pc");
+        RekeyTest.rekey(mac, RekeyTest.NEW, "a third master passphrase", null, null, false);
+        refusedAsFormer(mac, "a third master passphrase", RekeyTest.NEW);
+    }
+
+    /** A re-key that nobody recorded, as where the record had no room: the next cycle records its epoch before it publishes, so the others can follow. */
+    @Test
+    void anEpochThatNobodyRecordedIsRecordedBeforeItIsPublished() throws Exception {
+        String former = epoch(mac);
+        mac.rekeyLikeAnOldVersionForTest();
+        rekey(mac);
+        assertEquals(List.of(former), LocalMerge.epochs(mac.stateForTest().json()));
+        assertTrue(run(mac).published());
+        assertEquals(List.of(former, epoch(mac)), LocalMerge.epochs(mac.stateForTest().json()));
+        thePcTakesItOver(RekeyTest.NEW);
+        assertEquals(epoch(mac), epoch(pc));
+    }
+
+    /** What the other computer's refusal says: only it knew that the passphrase was used, and another one helps. */
+    @Test
+    void anotherMasterPassphraseIsTheWayOutOfAFormerOne() throws Exception {
+        pc.setMaster(reEntry(), secret("the one of the pc"), null);
+        RekeyTest.rekey(mac, MASTER, "the one of the pc", null, null, false); // the change never arrived here
+        run(mac);
+        assertEquals(CatchUpRefusedException.Reason.FORMER_MASTER, assertThrows(CatchUpRefusedException.class,
+                () -> thePcTakesItOver("the one of the pc")).reason());
+        mac.setMaster(new ReEntry.Master(secret("the one of the pc"), null), secret("a third master passphrase"), null);
+        run(mac);
+        thePcTakesItOver("a third master passphrase");
+        assertEquals(epoch(mac), epoch(pc));
+    }
+
+    /** Without the sync nobody else has to take it over. */
+    @Test
+    void aVaultThatDoesNotSyncMayUseAnEarlierOne() throws Exception {
+        mac.forgetSync(mac.syncToken());
+        rekey(mac);
+        RekeyTest.rekey(mac, RekeyTest.NEW, MASTER, null, null, false);
     }
 }

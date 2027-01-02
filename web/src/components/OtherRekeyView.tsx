@@ -228,11 +228,11 @@ export function OtherRekeyView({ step, onStep, onBack, onClose, onBusyChange, on
       try {
         const first = await api.decideRekey(decision, { master: ownMaster, keyFile: files.own }, found.id, files.theirs, master);
         asked = true;
-        if (first.result === "RUNNING") trackRekey(vault, { kind: "running", job: first.job });
+        trackRekey(vault, { kind: "running", job: first.job });
         const answer = gone.current ? null : await slowOutcome(first, () => api.rekeyResult(first.job), () => gone.current, handleError);
         clear(theirs);
         clear(own);
-        if (answer === null) waitForRekey({ vault, decision, first });
+        if (answer === null) waitForRekey({ vault, decision, first, known: false });
         else await decided(answer);
       } catch (err) {
         if (isOutcome(err, asked)) {
@@ -459,13 +459,13 @@ export function OtherRekeyOutcome({ watched, shows, onVaultChanged, onDone }: {
   onVaultChanged: () => void;
   onDone: () => void;
 }) {
-  const { notify, handleError, reload, trackRekey } = useApp();
+  const { notify, handleError, refreshInfo, trackRekey } = useApp();
   const { t } = useI18n();
   const [taken, setTaken] = useState<TakenRekey | null>(null);
-  const latest = useRef({ notify, handleError, reload, trackRekey, onVaultChanged, onDone });
-  latest.current = { notify, handleError, reload, trackRekey, onVaultChanged, onDone };
+  const latest = useRef({ notify, handleError, refreshInfo, trackRekey, onVaultChanged, onDone });
+  latest.current = { notify, handleError, refreshInfo, trackRekey, onVaultChanged, onDone };
   useEffect(() => {
-    const { vault, decision, first } = watched;
+    const { vault, decision, first, known } = watched;
     let ended = false;
     slowOutcome(first, () => api.rekeyResult(first.job), () => ended, (err) => latest.current.handleError(err)).then(
       (answer) => {
@@ -481,11 +481,15 @@ export function OtherRekeyOutcome({ watched, shows, onVaultChanged, onDone }: {
           else setTaken(answer.taken);
           app.onVaultChanged();
         }
-        void app.reload();
+        void app.refreshInfo(); // leaves the vault if it is locked, and no other screen: a recovery code may be being typed there
       },
       (err: unknown) => {
         if (ended) return;
         const app = latest.current;
+        if (known) { // the lock screen goes on telling it; only the details are gone
+          app.onDone();
+          return;
+        }
         if (isOutcome(err, true)) {
           app.trackRekey(vault, { kind: "over" });
           lateFailure(err, app);

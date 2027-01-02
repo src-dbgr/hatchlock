@@ -382,7 +382,8 @@ below are all the server sends (a test checks this list against the server and t
 | `REKEY_KEYRING_FULL` | 409 | `max` | a re-key would need one key more in the keyring than it holds: finish the rotation of the previous re-key ("forget") or delete entries with foreign tokens first |
 | `REKEY_OFFER_MISMATCH` | 409 |  | `POST /api/vault/rekey` with another new master passphrase, key file or consent than `POST /api/vault/rekey/new` offered the code for; nothing changed |
 | `REKEY_REMOVES_SLOTS` | 409 | `passkeys`, `devices` | the vault has passkey or device slots, which a re-key of this version removes; the request did not consent |
-| `REKEY_WHILE_SYNCING` | 409 |  | the vault syncs through a folder: a re-key would shut the other devices out |
+| `REKEY_FORMER_MASTER` | 409 |  | the vault syncs, and the new master passphrase was used for it before, as far as this computer knows: the others would refuse the re-key as a possible forgery |
+| `REKEY_WHILE_SYNCING` | 409 | `problem`: `LOCAL_FILES`, `file` | the vault syncs through a folder, and this computer's own `file` about it cannot be read or written |
 | `RE_ENTRY_REQUIRED` | 400 | `purpose`: `reprompt` (`title`) · `recoveryCode` · `browser` (`title`) | a re-entry is needed: an entry with `reprompt` is not open (see `POST /api/reprompt`), or a new recovery code |
 | `ROTATION_OPEN` | 409 | `open` | the forget step while writable entries are still open on the rotation list |
 | `SAME_MASTER` | 400 |  | see `PUT /api/vault/master`; a re-key always needs a new master passphrase |
@@ -1049,7 +1050,8 @@ Checked in this order, nothing written: `minMasterLength` (`400`), the key file 
 that is the re-entry's after NFC (`400 SAME_MASTER`, before any Argon2id run), the leak check with
 `X-Breach-File` (`400 PASSPHRASE_BREACHED`, "Leak check of a new passphrase"), passkey or device slots without
 consent (`409 REKEY_REMOVES_SLOTS`), room in the keyring for the former data key (`409 REKEY_KEYRING_FULL`),
-no folder sync (`409 REKEY_WHILE_SYNCING`), then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`). → `200` with a new
+for a vault that syncs also `409 REKEY_WHILE_SYNCING`, then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`),
+and for a vault that syncs `409 REKEY_FORMER_MASTER` (up to 9 more Argon2id runs). → `200` with a new
 recovery code exactly as `POST /api/slots/recovery/new` (the code as `text/plain`, `X-Recovery-Groups`,
 `X-Recovery-Sequence`); it replaces any code offered before. · `409 VAULT_READ_ONLY` · `423`.
 
@@ -1184,9 +1186,10 @@ be a dead network share, so no request waits longer than about 10 seconds for it
     record (never merged, a restored vault, a re-key) and for `self`. A computer in use makes one every day.
   - `file`: what the last sync of this unlock found under its name in the folder; `null` if none got so far, and for `self`. `TAKEN_IN` (its latest state, and the vault
     holds it), `WAITING` (not downloaded, being written, or not looked at yet), `MISSING` (not found), `OLDER`, `UNREADABLE` (damaged, no file of this app, or it
-    cannot be read), `NOT_ITS_OWN` (the state of another computer), `OTHER_KEY` (seems to be made with another key), `NEWER_VERSION`, `IMPLAUSIBLE` (taken
+    cannot be read), `NOT_ITS_OWN` (the state of another computer), `OTHER_KEY` (seems to be made with a key that this vault never had, or that the user gave up), `FORMER_KEY` (with one that it had
+    before: that computer seems not to have taken over the re-key yet), `NEWER_VERSION`, `IMPLAUSIBLE` (taken
     in, but its number cannot be right) or `REFUSED` (the vault cannot take it in). Anyone who can write the folder can put a file there: say "the file under its name".
-- `otherKey`: files under other names seem to be made with another key, by their headers, which anyone can write.
+- `otherKey`: files under other names seem to be made with a key that this vault never had, or that the user gave up, by their headers, which anyone can write.
 - `pausing`: `[{ "id": "<32 hex digits>", "file": "a07e55d2.hlsync", "device": "a07e55d2" }]`, at most 16 files with a key that this vault never had: another
   computer may have re-keyed the vault, or someone who can write the folder made them. While there is one (`problem` `OTHER_KEY`), nothing of the other
   computers is merged; changes made here still go into the folder. Only the user ends it, for each file, also if the file is gone by now. `device`: the

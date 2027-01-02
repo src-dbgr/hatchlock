@@ -38,7 +38,6 @@ public final class TestVaults {
 
     /** Re-keys a vault that syncs, which no user can do yet. */
     public static void rekey(SqliteVault vault, String from, String to) throws Exception {
-        vault.allowRekeyWhileSyncingForTest();
         RekeyTest.rekey(vault, from, to, null, null, false);
     }
 

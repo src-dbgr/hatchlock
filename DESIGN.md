@@ -2601,8 +2601,9 @@ T        = 1 ms after the latest of now, every entry's created and every rotatio
   master differs, passkey and device slots are removed only with consent (`REKEY_REMOVES_SLOTS`; this version cannot
   touch a passkey, and device slots enrol again, concept 17.11), and the keyring has room for the former `DK`
   (`REKEY_KEYRING_FULL`: imports stop at 159 keys, so a first re-key always fits; a further one needs a place, freed
-  by the forget step below). A vault that syncs through a folder is not re-keyed (`REKEY_WHILE_SYNCING`): the other
-  devices would not have the new key. In all three Argon2id runs: re-entry, new master, recovery code.
+  by the forget step below). A vault that syncs through a folder is re-keyed as well, and the other computers take that over when their
+  users say so (folder-sync 7.2). Only unreadable sync files of this computer stop it (`REKEY_WHILE_SYNCING`), and a new
+  master that this computer knows from before (`REKEY_FORMER_MASTER`), which the others would refuse. In all three Argon2id runs: re-entry, new master, recovery code.
 * **Atomic and crash safe.** One SQLite transaction (`BEGIN IMMEDIATE`, the manifest compared as in every write,
   journal mode `DELETE`, `synchronous = FULL`, `fullfsync`): every row is replaced in place and the manifest written
   last. The transaction sets `cache_size` to twice the file plus 8 MiB and `cache_spill = OFF`, so the re-sealed

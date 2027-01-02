@@ -183,7 +183,7 @@ export const server: Translation<typeof source> = {
   "server.SYNC_SETUP_REFUSED.REMOVED": "Dieser Computer wurde auf einem anderen Computer aus der Synchronisation entfernt. Nichts wurde geändert.",
   "server.SYNC_REKEY_REFUSED": "Diese Datei kann nicht übernommen werden. Nichts wurde geändert.",
   "server.SYNC_REKEY_REFUSED.FORMER_MASTER":
-    "Dieses Master-Passwort galt schon vor dem Neuverschlüsseln. Geben Sie das ein, das dabei neu gewählt wurde. Öffnet wirklich das bisherige die Datei, hat sie vielleicht jemand gefälscht. Nichts wurde geändert.",
+    "Dieses Master-Passwort galt schon vor dem Neuverschlüsseln. Geben Sie das ein, das dabei neu gewählt wurde. Öffnet wirklich das bisherige die Datei, hat sie vielleicht jemand gefälscht. Haben Sie beim Neuverschlüsseln tatsächlich dieses gewählt, ändern Sie das Master-Passwort auf dem Computer, der neu verschlüsselt hat, lassen Sie ihn synchronisieren, und sehen Sie dann nochmals nach. Nichts wurde geändert.",
   "server.SYNC_REKEY_REFUSED.FORMER_KEY_FILE_NEEDED":
     "Wählen Sie auch die Schlüsseldatei, mit der Sie diesen Tresor auf diesem Computer entsperren. Ohne sie lässt sich nicht prüfen, ob die Datei echt ist.",
   "server.SYNC_REKEY_REFUSED.WAITING_MASTER":
@@ -280,8 +280,9 @@ export const server: Translation<typeof source> = {
   "server.NO_ROTATION": "Es gibt keine Rotationsliste: Der Tresor wurde nicht neu verschlüsselt, oder seine Liste wurde abgeschlossen.",
   "server.REKEY_KEYRING_FULL":
     "Der Tresor kann den Schlüssel der Passwörter von vor dem Neuverschlüsseln nicht aufbewahren: Sein Schlüsselbund ist voll ({max} Schlüssel). Schliessen Sie die Rotation des vorherigen Neuverschlüsselns ab («Passwörter von vor dem Neuverschlüsseln vergessen») oder löschen Sie Einträge mit Tokens, die ausserhalb des Tresors entstanden sind, und verschlüsseln Sie dann neu.",
-  "server.REKEY_WHILE_SYNCING":
-    "Der Tresor wird über einen Ordner synchronisiert, und die anderen Geräte könnten ihn nach dem Neuverschlüsseln nicht öffnen. Beenden Sie die Synchronisation auf jedem Gerät, verschlüsseln Sie neu und richten Sie sie danach wieder ein.",
+  "server.REKEY_WHILE_SYNCING": "Dieser Tresor wird synchronisiert und lässt sich gerade nicht neu verschlüsseln. Nichts wurde geändert.",
+  "server.REKEY_WHILE_SYNCING.LOCAL_FILES": "Hatchlock kann seine eigene Datei {file} nicht lesen oder schreiben. Ohne sie könnten Ihre anderen Computer einem Neuverschlüsseln nicht folgen. Prüfen Sie den freien Platz und Ihre Berechtigungen. Hilft das nicht, verschieben Sie die Datei an einen anderen Ort. Sperren Sie dann den Tresor, entsperren Sie ihn wieder, verschlüsseln Sie ihn neu, und richten Sie die Synchronisation über denselben Ordner neu ein.",
+  "server.REKEY_FORMER_MASTER": "Dieses Master-Passwort wurde für diesen Tresor schon verwendet, hier oder auf einem anderen Computer. Ihre anderen Computer würden das Neuverschlüsseln als mögliche Fälschung ablehnen. Wählen Sie eines, das Sie dafür noch nie verwendet haben.",
   "server.REKEY_REMOVES_SLOTS":
     "Das Neuverschlüsseln entfernt die {passkeys} Passkey(s) und {devices} Gerät(e), die diesen Tresor öffnen; diese Version kann sie nicht behalten. Bestätigen Sie, dass sie entfernt werden (fügen Sie sie danach wieder hinzu).",
   "server.ROTATION_OPEN": "{open} Einträge stehen noch auf der Rotationsliste: Ändern Sie zuerst ihre Passwörter auf den Websites und haken Sie sie ab.",

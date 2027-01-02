@@ -126,6 +126,12 @@ public final class FolderSync {
         }
     }
 
+    /** Whether a sync found a file with an unknown key that the user has not decided about: another computer may have re-keyed the vault. */
+    public boolean isPausedByAnotherKey() {
+        vault.requireSynced();
+        return !vault.strangers().isEmpty();
+    }
+
     /** The unlock methods of other computers that wait for the user ({@link SqliteVault#heldSlotChanges}). */
     public List<HeldSlotChange> heldSlotChanges() {
         vault.requireSynced();

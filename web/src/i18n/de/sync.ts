@@ -59,6 +59,7 @@ export const sync: Translation<typeof en> = {
   "sync.file.UNREADABLE": "Die Datei unter seinem Namen ist beschädigt, nicht lesbar oder nicht von Hatchlock. Sie wurde ignoriert.",
   "sync.file.NOT_ITS_OWN": "Die Datei unter seinem Namen enthält den Stand eines anderen Computers.",
   "sync.file.OTHER_KEY": "Die Datei unter seinem Namen wurde anscheinend mit einem anderen Schlüssel erstellt. Sie wurde nicht übernommen.",
+  "sync.file.FORMER_KEY": "Dieser Computer hat das Neuverschlüsseln anscheinend noch nicht übernommen: Die Datei unter seinem Namen ist mit einem früheren Schlüssel erstellt. Öffnen Sie dort «Sync», und sehen Sie den neu verschlüsselten Tresor an. Bis dahin kommen Änderungen von dort nicht hier an.",
   "sync.file.NEWER_VERSION": "Die Datei unter seinem Namen stammt von einer neueren Version. Aktualisieren Sie Hatchlock auf diesem Computer.",
   "sync.file.IMPLAUSIBLE": "Die Datei unter seinem Namen wurde übernommen, aber ihre Nummer kann nicht stimmen.",
   "sync.file.REFUSED": "Die Datei unter seinem Namen liess sich nicht übernehmen: Sie passt nicht zu diesem Tresor, oder Platz oder Speicher reichen nicht.",
@@ -229,7 +230,7 @@ export const sync: Translation<typeof en> = {
   "sync.remove.text":
     "{name} synchronisiert dann endgültig nicht mehr und lässt sich nur als neuer Computer wieder einrichten. Der Tresor bleibt auf jenem Computer, und Änderungen, die noch nicht hier angekommen sind, gibt es nur dort: Ist jener Computer weg, sind sie verloren.",
   "sync.remove.lost":
-    "Könnte jemand anderes jenen Computer benutzen? Dann lässt sich weiterhin versuchen, die Kopien des Tresors darauf zu öffnen. Entfernen Sie dann auch dessen Touch ID oder Face ID unter «Sicherheit», beenden Sie die Synchronisation auf allen Computern, und wählen Sie dann dort «Ist etwas bekannt geworden?».",
+    "Könnte jemand anderes jenen Computer benutzen? Dann lässt sich weiterhin versuchen, die Kopien des Tresors darauf zu öffnen. Entfernen Sie dann auch dessen Touch ID oder Face ID unter «Sicherheit», und wählen Sie dort «Ist etwas bekannt geworden?».",
   "sync.remove.confirm": "Entfernen",
   "sync.remove.anyway": "Trotzdem entfernen",
   "sync.remove.done": "Der Computer wurde aus der Synchronisation entfernt.",
@@ -244,7 +245,7 @@ export const sync: Translation<typeof en> = {
   "sync.new.mine": "Das ist meiner",
   "sync.new.mineLabel": "Das ist meiner: {name}, {id}",
   "sync.new.notMine":
-    "Nicht Ihrer? Dann kann jemand anderes diesen Tresor öffnen und Änderungen mitlesen. Beenden Sie die Synchronisation auf allen Computern, und wählen Sie dann unter «Sicherheit» «Ist etwas bekannt geworden?».",
+    "Nicht Ihrer? Dann kann jemand anderes diesen Tresor öffnen und Änderungen mitlesen. Wählen Sie unter «Sicherheit» «Ist etwas bekannt geworden?».",
 
   "sync.held.banner": {
     one: "Eine Entsperrmethode dieses Tresors wurde auf einem anderen Computer geändert.",
@@ -273,7 +274,7 @@ export const sync: Translation<typeof en> = {
     "Das lässt sich auf diesem Computer nicht übernehmen. Eine neuere Version kann es vielleicht, oder ändern Sie es hier selbst unter «Sicherheit».",
   "sync.held.title": "Waren Sie das?",
   "sync.held.notYou":
-    "Nicht von Ihnen? Dann übernehmen Sie nichts: Jemand anderes kann eine Kopie dieses Tresors öffnen. Beenden Sie die Synchronisation auf allen Computern, und wählen Sie dann unter «Sicherheit» «Ist etwas bekannt geworden?».",
+    "Nicht von Ihnen? Dann übernehmen Sie nichts: Jemand anderes kann eine Kopie dieses Tresors öffnen. Wählen Sie unter «Sicherheit» «Ist etwas bekannt geworden?».",
   "sync.held.masterText":
     "Geben Sie das neue Master-Passwort ein, um es auch hier zu verwenden. Danach öffnet das bisherige den Tresor auf diesem Computer nicht mehr.",
   "sync.held.newMaster": "Neues Master-Passwort",

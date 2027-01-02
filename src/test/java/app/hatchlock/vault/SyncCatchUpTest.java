@@ -68,7 +68,6 @@ class SyncCatchUpTest extends HeldSlots {
     }
 
     private static void rekey(SqliteVault vault, String from, String to, KeyFile its, KeyFile next) throws Exception {
-        vault.allowRekeyWhileSyncingForTest();
         RekeyTest.rekey(vault, from, to, its, next, false);
     }
 

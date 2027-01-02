@@ -35,7 +35,6 @@ class SyncBothRekeyedTest extends HeldSlots {
     private static final String PCS = "the one that the pc got";
 
     private static void rekey(SqliteVault vault, String from, String to, KeyFile its, KeyFile next) throws Exception {
-        vault.allowRekeyWhileSyncingForTest();
         RekeyTest.rekey(vault, from, to, its, next, false);
     }
 

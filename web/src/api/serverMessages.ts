@@ -68,6 +68,7 @@ export const VARIANTS: Readonly<Record<string, Readonly<Record<string, readonly 
   NEWER_SLOT: { slot: ["master", "recovery"] },
   KEY_FILE_INVALID: { problem: ["notKeyFile", "characters", "incomplete", "checksum"] },
   SLOT_POLICY: { problem: ["unknownSlot", "tooMany", "noRecovery", "noMaster"] },
+  REKEY_WHILE_SYNCING: { problem: ["LOCAL_FILES"] },
   SYNC_REKEY_REFUSED: {
     problem: [
       "FORMER_MASTER",

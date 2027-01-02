@@ -57,6 +57,8 @@ public record SyncDetails(String folder, String exchange, String label, List<Dev
         NOT_ITS_OWN,
         /** It seems to be made with another key. */
         OTHER_KEY,
+        /** It seems to be made with a key that this vault had before a re-key: that computer has not taken it over yet. */
+        FORMER_KEY,
         /** Made by a newer version with a format that this one does not read. */
         NEWER_VERSION,
         /** Taken in, but its number cannot be right. */

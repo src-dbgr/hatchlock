@@ -49,7 +49,6 @@ class SyncTakeOverTest extends HeldSlots {
     private static final String NEW = RekeyTest.NEW;
 
     private static void rekey(SqliteVault vault, String from, String to) throws Exception {
-        vault.allowRekeyWhileSyncingForTest();
         RekeyTest.rekey(vault, from, to, null, null, false);
     }
 

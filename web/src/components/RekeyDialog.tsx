@@ -1,9 +1,9 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { KeyFileChoice, RecoveryOffer, RekeyOutcome } from "../api/types";
+import type { KeyFileChoice, RecoveryOffer, RekeyOutcome, StateInfo, SyncInfo } from "../api/types";
 import { useApp } from "../context";
 import { leakCheckNotice } from "../lib/leakCheck";
-import { useI18n } from "../i18n";
+import { formatList, useI18n } from "../i18n";
 import { Dialog } from "./Dialog";
 import { AlertIcon } from "./Icons";
 import { keyFileName } from "./KeyFile";
@@ -12,6 +12,7 @@ import { NewPassphraseFields, useNewPassphrase } from "./NewPassphraseFields";
 import { OldCopies } from "./OldCopies";
 import { PassphraseInput } from "./PassphraseInput";
 import { useReadOnlyControl, writeTitle } from "./ReadOnly";
+import { deviceName, PROBLEMS, textOf } from "./SyncDialog";
 import { RecoveryCodeSteps } from "./RecoveryCode";
 
 type Step = "known" | "form" | "code" | "done";
@@ -38,6 +39,10 @@ export function RekeyDialog({
   onOpenRotation: () => void;
 }) {
   const { info, notify, handleError, refreshInfo, trackRekey } = useApp();
+  const latestInfo = useRef(info);
+  latestInfo.current = info;
+  /** The state when the re-key was made. */
+  const [before, setBefore] = useState<StateInfo | null>(null);
   const { t, rich } = useI18n();
   const ro = useReadOnlyControl();
   const [step, setStep] = useState<Step>("known");
@@ -112,7 +117,7 @@ export function RekeyDialog({
   const failed = (err: unknown) => {
     const failure = unlockFailure(err);
     if (hasReason(err, "SAME_MASTER")) fail("next", t("rekey.form.sameMaster"));
-    else if (hasReason(err, "PASSPHRASE_BREACHED")) fail("next", (err as ApiError).message);
+    else if (hasReason(err, "PASSPHRASE_BREACHED") || hasReason(err, "REKEY_FORMER_MASTER")) fail("next", (err as ApiError).message);
     else if (failure === "wrongMaster") {
       if (current.current) current.current.value = "";
       fail("current", t("security.error.wrongMaster"));
@@ -189,6 +194,7 @@ export function RekeyDialog({
         files = []; // the re-key itself succeeded
       }
       setCopies(files);
+      setBefore(latestInfo.current);
       setStep("done");
       notify(t("rekey.notify.done"), "success");
       await refreshInfo();
@@ -284,6 +290,7 @@ export function RekeyDialog({
             <p className="small">{t("rekey.explain.rotate")}</p>
             <p className="small">{t("rekey.explain.sync")}</p>
           </section>
+          {info.sync != null ? <BeforeWithSync sync={info.sync} /> : null}
           <PassphraseInput
             label={t("security.field.currentMaster")}
             inputRef={current}
@@ -432,6 +439,7 @@ export function RekeyDialog({
               </p>
             ) : null}
           </section>
+          {info.sync != null ? <AfterWithSync sync={info.sync} known={info !== before} /> : null}
           <OldCopies initial={copies} afterChange />
           <div className="dialog-actions">
             <button type="button" className="button" onClick={onClose}>
@@ -444,5 +452,88 @@ export function RekeyDialog({
         </div>
       ) : null}
     </Dialog>
+  );
+}
+
+/** A re-key shuts the other computers out until their users take it over: what that means, and what may get lost (folder-sync 7.2). */
+function BeforeWithSync({ sync }: { sync: SyncInfo }) {
+  const { handleError } = useApp();
+  const { t } = useI18n();
+  const id = useId();
+  /** The other computers whose latest state this vault may lack. */
+  const [missing, setMissing] = useState<readonly string[]>([]);
+  useEffect(() => {
+    let current = true;
+    api.syncDetails().then(
+      ({ devices }) => {
+        if (current) setMissing(devices.filter((d) => !d.self && d.file !== "TAKEN_IN").map((d) => deviceName(d.label, d.id)));
+      },
+      (err: unknown) => {
+        if (current) handleError(err);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [handleError]);
+  const removed = sync.problem === "REMOVED" || sync.problem === "LEAVING";
+  return (
+    <section className="security-section sync-view" aria-labelledby={id}>
+      <h3 id={id}>{t("rekey.sync.heading")}</h3>
+      {removed || sync.problem === "OTHER_KEY" ? (
+        <p className="warning small">
+          <AlertIcon /> <span>{t(removed ? "rekey.sync.removed" : "rekey.sync.otherKey")}</span>
+        </p>
+      ) : null}
+      {removed ? null : <p className="small">{t("rekey.sync.before")}</p>}
+      {removed ? null : <p className="small">{t("rekey.sync.first")}</p>}
+      {missing.length > 0 && !removed ? (
+        <p className="warning small">
+          <AlertIcon /> <span><bdi>{t("rekey.sync.missing", { names: formatList(missing) })}</bdi></span>
+        </p>
+      ) : null}
+      <p className="small">{t("rekey.sync.neverUsed")}</p>
+    </section>
+  );
+}
+
+/** How often, and how many times, the end of a re-key asks whether the sync folder has it. Not for ever: an open page is no reason to. */
+export const PUBLISHED_POLL_MS = 3000;
+const PUBLISHED_POLLS = 100;
+
+/** Until the re-keyed vault is in the sync folder, no other computer hears of it: the user has to know whether it is. */
+function AfterWithSync({ sync, known }: {
+  sync: SyncInfo;
+  /** False while `sync` is from before the re-key, which says nothing of it. */
+  known: boolean;
+}) {
+  const { refreshInfo } = useApp();
+  const { t } = useI18n();
+  const id = useId();
+  const removed = sync.problem === "REMOVED" || sync.problem === "LEAVING";
+  const inFolder = known && !removed && !sync.waiting && sync.state !== "SYNCING";
+  useEffect(() => {
+    if (inFolder || removed) return;
+    let left = PUBLISHED_POLLS;
+    const timer = window.setInterval(() => {
+      if (left-- > 0) void refreshInfo();
+      else window.clearInterval(timer);
+    }, PUBLISHED_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [inFolder, removed, refreshInfo]);
+  const problem = !known || sync.problem === null || sync.problem === "OTHER_KEY" || removed ? null : t(textOf(PROBLEMS, sync.problem, "UNEXPECTED") as (typeof PROBLEMS)["NO_FOLDER"]);
+  return (
+    <section className="security-section sync-view" aria-labelledby={id}>
+      <h3 id={id}>{t("rekey.sync.heading")}</h3>
+      <div role="status">
+        {inFolder ? <p className="small">{t("rekey.sync.inFolder")}</p> : (
+          <p className="warning small">
+            <AlertIcon /> <span>{t(removed ? "rekey.sync.removedAfter" : "rekey.sync.notYet")}{problem === null ? null : <> {problem}</>}</span>
+          </p>
+        )}
+      </div>
+      {removed ? null : <p className="small">{t("rekey.sync.after")} {t("rekey.sync.lost")}</p>}
+      <p className="small muted">{t("rekey.sync.copies")}</p>
+    </section>
   );
 }

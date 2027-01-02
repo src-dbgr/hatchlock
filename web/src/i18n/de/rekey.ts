@@ -31,7 +31,7 @@ export const rekey: Translation<typeof en> = {
   "rekey.explain.notProtected":
     "Nicht geschützt: Eine Kopie von vorher (ein Backup, der Verlauf einer Synchronisation, ein verlorener Laptop) öffnet sich weiterhin mit den Geheimnissen ihrer Zeit, und die Passwörter darin bleiben auf den Websites gültig, bis Sie sie dort ändern.",
   "rekey.explain.sync":
-    "Liegt der Tresorordner in einem Cloud-Speicher (iCloud, Dropbox, OneDrive …), pausieren Sie jetzt dessen Synchronisation und setzen Sie sie nach dem Neuverschlüsseln fort. Sein Versionsverlauf behält Kopien von vorher ohnehin.",
+    "Liegt der Ordner der Tresordatei selbst in einem Cloud-Speicher (iCloud, Dropbox, OneDrive …), pausieren Sie jetzt dessen Synchronisation und setzen Sie sie nach dem Neuverschlüsseln fort. Sein Versionsverlauf behält Kopien von vorher ohnehin.",
   "rekey.explain.rotate":
     "Das Leck ist erst geschlossen, wenn jede Website ein neues Passwort hat. Nach dem Neuverschlüsseln steht jeder Eintrag auf einer Rotationsliste, die Sie abarbeiten.",
   "rekey.form.keyFileStays": "Die Schlüsseldatei bleibt dieselbe.",
@@ -47,6 +47,21 @@ export const rekey: Translation<typeof en> = {
   "rekey.code.busy": "Wird neu verschlüsselt…",
   "rekey.code.back": "Zurück",
   "rekey.code.slow": "Jeder Datensatz des Tresors wird unter dem neuen Schlüssel versiegelt. Bei einem grossen Tresor kann das eine Weile dauern.",
+
+  // A vault that syncs
+  "rekey.sync.heading": "Ihre anderen Computer",
+  "rekey.sync.before": "Dieser Tresor wird synchronisiert. Ihre anderen Computer übernehmen keine Änderungen mehr, bis Sie dort den neu verschlüsselten Tresor übernehmen, mit dem neuen Master-Passwort. Was bis dahin dort geändert wird, schützt nur der frühere Schlüssel; es wird zur Prüfung hinzugefügt.",
+  "rekey.sync.first": "Synchronisieren Sie zuerst. Änderungen eines anderen Computers, die noch nicht hier angekommen sind, sind verloren, wenn jener Computer weg ist.",
+  "rekey.sync.missing": "Von diesen Computern wurde noch nicht alles übernommen: {names}",
+  "rekey.sync.otherKey": "Eine Datei im Synchronisationsordner hat schon einen anderen Schlüssel. Haben Sie diesen Tresor auf einem anderen Computer neu verschlüsselt, schliessen Sie dies, und übernehmen Sie jenen unter «Sync». Verschlüsseln Sie auch hier neu, kann nur einer der beiden bleiben.",
+  "rekey.sync.removed": "Dieser Computer wurde aus der Synchronisation entfernt, oder er ist dabei, sie zu beenden. Die anderen erfahren darum nichts von diesem Neuverschlüsseln. Synchronisiert noch ein anderer Ihrer Computer, verschlüsseln Sie dort neu. Sonst tun Sie es hier, beenden danach die Synchronisation und richten sie über denselben Ordner neu ein.",
+  "rekey.sync.removedAfter": "Ihre anderen Computer erfahren nichts davon und arbeiten mit dem früheren Schlüssel weiter, denn dieser Computer synchronisiert nicht mit ihnen. Beenden Sie unter «Sync» die Synchronisation, und richten Sie sie über denselben Ordner neu ein.",
+  "rekey.sync.neverUsed": "Wählen Sie ein Master-Passwort, das Sie für diesen Tresor noch auf keinem Computer verwendet haben. Ihre anderen Computer lehnen ein früheres ab.",
+  "rekey.sync.inFolder": "Der neu verschlüsselte Tresor ist im Synchronisationsordner. Ihr Synchronisationsdienst muss ihn noch auf die anderen Computer bringen.",
+  "rekey.sync.notYet": "Der neu verschlüsselte Tresor ist noch nicht im Synchronisationsordner. Bis dahin erfahren Ihre anderen Computer nichts davon und arbeiten mit dem früheren Schlüssel weiter.",
+  "rekey.sync.after": "Öffnen Sie auf jedem anderen Computer «Sync», und wählen Sie «Neu verschlüsselten Tresor ansehen …». Hatchlock fragt dort nach dem neuen Master-Passwort. Unter «Sync» auf diesem Computer sehen Sie, welche ihn noch nicht übernommen haben.",
+  "rekey.sync.lost": "Ist einer davon verloren? Dann entfernen Sie ihn aus der Synchronisation.",
+  "rekey.sync.copies": "Ihr Synchronisationsdienst behält vielleicht frühere Dateien des Ordners. Sie öffnen sich weiterhin mit den früheren Geheimnissen.",
 
   "rekey.done.title": "Tresor neu verschlüsselt",
   "rekey.done.lead": "Der Tresor hat einen neuen Datenschlüssel, ein neues Master-Passwort und den Wiederherstellungscode {sequence}. Jedes Passwort ist noch dasselbe.",

@@ -16,6 +16,8 @@ export interface WatchedRekey {
   vault: string;
   decision: "take" | "keep";
   first: RekeyAnswer;
+  /** The vault was taken over, as this page knows from before it was loaded anew: only the details are asked for. */
+  known: boolean;
 }
 
 export interface AppServices {
@@ -32,6 +34,8 @@ export interface AppServices {
   waitForJoin: () => void;
   /** Follows a decision on another computer's re-key, which outlives its dialog and the page. */
   trackRekey: (vault: string, event: RekeyEvent) => void;
+  /** Another vault of this computer was renamed, or deleted (null). */
+  vaultRenamed: (from: string, to: string | null) => void;
   /** The dialog of a decision is gone: the app waits for the outcome and tells it. */
   waitForRekey: (decision: WatchedRekey) => void;
   /** Re-reads GET /api/state and shows the matching screen (after switching vaults). */

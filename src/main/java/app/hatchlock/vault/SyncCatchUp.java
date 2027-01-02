@@ -1,6 +1,7 @@
 package app.hatchlock.vault;
 
 import app.hatchlock.crypto.KdfParameters;
+import app.hatchlock.crypto.KeyDerivationFunction;
 import app.hatchlock.crypto.KeyFile;
 import app.hatchlock.crypto.Secret;
 import app.hatchlock.message.RefusedException;
@@ -251,24 +252,52 @@ final class SyncCatchUp implements SyncJoin.Rules {
         return params == null || params.hasKeyFile();
     }
 
-    /** That of the two given ones which the slot needs; null if it needs none or another one. */
     private KeyFile keyFileFor(Envelope.UnlockSlot slot) {
+        return keyFileFor(slot, keyFile, formerKeyFile);
+    }
+
+    /** That of the two given ones which the slot needs; null if it needs none or another one. */
+    private static KeyFile keyFileFor(Envelope.UnlockSlot slot, KeyFile one, KeyFile other) {
         SlotParams.Master params = SqliteVault.masterOf(slot);
         if (params == null || !params.hasKeyFile()) {
             return null;
         }
-        return matches(keyFile, params) ? keyFile : matches(formerKeyFile, params) ? formerKeyFile : null;
+        return matches(one, params) ? one : matches(other, params) ? other : null;
+    }
+
+    /**
+     * Whether a master passphrase opens one of these slots, as another computer will ask before it takes a re-key over. One that cannot be tried
+     * counts as not opened: it may be another computer's made-up one, and must not keep anybody from a re-key.
+     */
+    static boolean isFormer(List<Envelope.UnlockSlot> slots, Secret master, KeyFile keyFile, KeyFile formerKeyFile, KeyDerivationFunction kdf) {
+        return slots.stream().anyMatch(slot -> {
+            SlotParams.Master params = SqliteVault.masterOf(slot);
+            KeyFile its = keyFileFor(slot, keyFile, formerKeyFile);
+            return params != null && (!params.hasKeyFile() || its != null)
+                    && isCheap(params.kdf()) && opens(slot, its, master, kdf);
+        });
     }
 
     private static boolean matches(KeyFile file, SlotParams.Master params) {
         return file != null && MessageDigest.isEqual(file.id(), params.keyFileId());
     }
 
+    /** Whoever has the former key could bring slots that take long, while nobody can lock the vault. */
+    private static boolean isCheap(KdfParameters kdf) {
+        KdfParameters most = KdfParameters.DEFAULT;
+        return kdf.memoryKiB() <= most.memoryKiB()
+                && (long) kdf.memoryKiB() * kdf.iterations() <= (long) most.memoryKiB() * most.iterations();
+    }
+
     private boolean opens(Envelope.UnlockSlot slot, KeyFile its) {
-        SlotParams.Master params = SqliteVault.masterOf(slot);
         step();
-        start.kdf().requireMemory(params.kdf());
-        try (Secret kek = start.kdf().deriveKey(master, params.kekSalt(), params.kdf());
+        return opens(slot, its, master, start.kdf());
+    }
+
+    private static boolean opens(Envelope.UnlockSlot slot, KeyFile its, Secret master, KeyDerivationFunction kdf) {
+        SlotParams.Master params = SqliteVault.masterOf(slot);
+        kdf.requireMemory(params.kdf());
+        try (Secret kek = kdf.deriveKey(master, params.kekSalt(), params.kdf());
              Secret slotKey = SlotKeys.master(kek, its);
              Secret dataKey = SqliteVault.dataKeyOf(slotKey, slot)) {
             return dataKey != null;
