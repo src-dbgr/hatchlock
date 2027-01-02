@@ -450,6 +450,18 @@ class RekeySyncTest extends HeldSlots {
         assertEquals(epoch(mac), epoch(pc));
     }
 
+    /** Each run takes long: none begins once the time is over, and the others ask again. */
+    @Test
+    void theTriesEndInTime() {
+        List<app.hatchlock.sync.Envelope.UnlockSlot> slots = List.of(mac.startCatchUp(mac.syncToken()).own());
+        int[] asked = {0};
+        try (Secret present = secret(MASTER)) {
+            assertTrue(SyncCatchUp.isFormer(slots, present, null, null, new FastTestKdf(), () -> true));
+            assertFalse(SyncCatchUp.isFormer(slots, present, null, null, new FastTestKdf(), () -> asked[0]++ > 0));
+        }
+        assertEquals(1, asked[0]);
+    }
+
     /** Without the sync nobody else has to take it over. */
     @Test
     void aVaultThatDoesNotSyncMayUseAnEarlierOne() throws Exception {

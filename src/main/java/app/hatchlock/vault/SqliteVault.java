@@ -1780,6 +1780,9 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return offer;
     }
 
+    /** No further run begins after this time: the web server waits only 10 s for an answer, and the re-entry came before. */
+    private static final long FORMER_TRIES_NANOS = 3_000_000_000L;
+
     /**
      * The other computers refuse a re-key whose master passphrase opens what this vault had before, or what waits for the user: somebody with the
      * former secrets could have made it (concept folder-sync 7.2 step 3). So that is told before, as far as this computer knows them.
@@ -1789,13 +1792,15 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         if (identity == null || !identity.record().syncs(live)) {
             return;
         }
-        List<Envelope.UnlockSlot> known = new ArrayList<>(formerMasters(live).stream().map(FormerMasters.Former::slot).toList());
+        // the likeliest first, since the time is limited: what waits, then the former ones, the latest first
+        List<Envelope.UnlockSlot> known = new ArrayList<>(formerMasters(live).reversed().stream().map(FormerMasters.Former::slot).toList());
         try {
-            waitingMasters().stream().limit(SyncCatchUp.MAX_WAITING).forEach(known::add);
+            known.addAll(0, waitingMasters().stream().limit(SyncCatchUp.MAX_WAITING).toList());
         } catch (VaultStorageException | HeapCheck.Refused e) {
             // not known: the other computers ask again
         }
-        if (SyncCatchUp.isFormer(known, newMaster, newKeyFile, keyFile, kdf)) {
+        long start = System.nanoTime();
+        if (SyncCatchUp.isFormer(known, newMaster, newKeyFile, keyFile, kdf, () -> System.nanoTime() - start < FORMER_TRIES_NANOS)) {
             throw new RefusedException(Code.REKEY_FORMER_MASTER, "This master passphrase was used for this vault before, here or on another"
                     + " computer. Your other computers would refuse the re-key as a possible forgery. Choose one that you never used for it.");
         }

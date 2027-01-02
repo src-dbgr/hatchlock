@@ -2713,7 +2713,7 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   vault menu joins. Its dialog stays modal until the outcome is known, since the join may open the new vault at any moment; a folder that never
   answers is left by locking the app.
 * **Joining** (`POST /api/sync/join`). `JoinJob` runs `SwitchableVault.join` on a thread of its own, which owns the passphrase and the key
-  file and wipes them at the end; the request waits 15 s, and its outcome is told until the next lock.
+  file and wipes them at the end; the request waits 4 s, and its outcome is told until the next lock.
   One join at a time; it never switches away from a vault that the user went to after asking for it.
 * **Removing a computer** (`/api/sync/devices/remove`). `SqliteVault.removeDevice` marks another device in the registry after a re-entry;
   every device ignores its files from then on. Unless the user insists, that needs its file to be in the folder and taken in by the last

@@ -28,6 +28,12 @@ public final class JdkServerLimits {
             "sun.net.httpserver.maxReqHeaders", "50",
             "sun.net.httpserver.drainAmount", "0");
 
+    /**
+     * After this time a request whose work goes on answers so. The server cuts a connection whose answer takes 10 s ({@code maxRspTime}), and a browser then sends the
+     * request once more by itself, which meets the work of the first. What a request does before, above all a key derivation, comes on top.
+     */
+    static final java.time.Duration SLOW_ANSWERS = java.time.Duration.ofSeconds(4);
+
     private JdkServerLimits() {
     }
 

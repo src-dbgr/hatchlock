@@ -268,9 +268,12 @@ final class SyncCatchUp implements SyncJoin.Rules {
     /**
      * Whether a master passphrase opens one of these slots, as another computer will ask before it takes a re-key over. One that cannot be tried
      * counts as not opened: it may be another computer's made-up one, and must not keep anybody from a re-key.
+     *
+     * @param goesOn asked before each, in their order: whether there is time for one more
      */
-    static boolean isFormer(List<Envelope.UnlockSlot> slots, Secret master, KeyFile keyFile, KeyFile formerKeyFile, KeyDerivationFunction kdf) {
-        return slots.stream().anyMatch(slot -> {
+    static boolean isFormer(List<Envelope.UnlockSlot> slots, Secret master, KeyFile keyFile, KeyFile formerKeyFile, KeyDerivationFunction kdf,
+                            java.util.function.BooleanSupplier goesOn) {
+        return slots.stream().takeWhile(slot -> goesOn.getAsBoolean()).anyMatch(slot -> {
             SlotParams.Master params = SqliteVault.masterOf(slot);
             KeyFile its = keyFileFor(slot, keyFile, formerKeyFile);
             return params != null && (!params.hasKeyFile() || its != null)

@@ -1051,7 +1051,7 @@ that is the re-entry's after NFC (`400 SAME_MASTER`, before any Argon2id run), t
 `X-Breach-File` (`400 PASSPHRASE_BREACHED`, "Leak check of a new passphrase"), passkey or device slots without
 consent (`409 REKEY_REMOVES_SLOTS`), room in the keyring for the former data key (`409 REKEY_KEYRING_FULL`),
 for a vault that syncs also `409 REKEY_WHILE_SYNCING`, then the re-entry (`401 WRONG_MASTER`, `401 WRONG_KEY_FILE`, `400 KEY_FILE_REQUIRED`),
-and for a vault that syncs `409 REKEY_FORMER_MASTER` (up to 9 more Argon2id runs). → `200` with a new
+and for a vault that syncs `409 REKEY_FORMER_MASTER` (as many of up to 9 more Argon2id runs as begin within 3 seconds). → `200` with a new
 recovery code exactly as `POST /api/slots/recovery/new` (the code as `text/plain`, `X-Recovery-Groups`,
 `X-Recovery-Sequence`); it replaces any code offered before. · `409 VAULT_READ_ONLY` · `423`.
 
@@ -1173,7 +1173,7 @@ another name, and that vault has one · `423`.
 ### Folder sync
 
 How far the sync is: `sync` in `GET /api/state`. The endpoints below need an unlocked vault (`423` otherwise). The folder may
-be a dead network share, so no request waits longer than about 10 seconds for it, and none keeps a lock waiting.
+be a dead network share, so no request waits longer than about 6 seconds for it, and none keeps a lock waiting.
 
 #### `GET /api/sync` – how this computer syncs the open vault
 → `200 { "folder": "/home/me/Dropbox", "exchange": "family", "label": "MacBook",
@@ -1214,7 +1214,7 @@ paused with `REMOVED`, `LEAVING` or `SPLIT`. Every other set-up takes one of the
 · `400 VALUE_REQUIRED` (`what`: `folder` or `exchange`) · `400 VAULT_NAME_INVALID` the exchange name
 · `400 SYNC_FOLDER_INVALID` not a full path, or a network address (`\\host\share`, `//host/…`), which is never opened
 · `409 SYNC_SETUP_REFUSED` with `problem`: `LABEL` (empty or too long), `FOLDER` (missing or unreadable), `NO_ANSWER` (within
-10 seconds), `BUSY` (three folders are still being waited for), `VAULT_IN_FOLDER` (the vault or this computer's sync files lie in it, or it
+6 seconds), `BUSY` (three folders are still being waited for), `VAULT_IN_FOLDER` (the vault or this computer's sync files lie in it, or it
 among those), `EXCHANGE` (the vault's folder cannot be made or used), `EXCHANGE_TAKEN` (it holds another synced vault),
 `REGISTRY_FULL`, `NO_ROOM`, `DAMAGED_STATE`
 · `409 VAULT_READ_ONLY` · `423`, or `409 VAULT_STATE` if it is unlocked again: the vault was locked, switched or set up
@@ -1258,7 +1258,7 @@ For a vault that `pausing` holds up because another computer re-keyed it. Change
 - `unopened`, `unread`, `tooMany`: as in `SYNC_JOIN_CHOICE`: one of those may be a later re-key.
 - `earlier`: files of this computer with changes that this vault does not hold, as after a restored backup: they are left out.
 
-→ `202 { "result": "RUNNING", "job": "…", … }` after 15 seconds: ask `GET /api/sync/rekey/<job>`. A lock ends it, unless a `take` or `keep` is already writing (see there). If the folder never answers, no other one can start until the
+→ `202 { "result": "RUNNING", "job": "…", … }` after about 4 seconds: ask `GET /api/sync/rekey/<job>`. A lock ends it, unless a `take` or `keep` is already writing (see there). If the folder never answers, no other one can start until the
 app is started again.
 · `409 SYNC_REKEY_REFUSED` with `problem`: `FORMER_MASTER` (the passphrase is one from before the re-key: a mistake, or a forged file), `FORMER_KEY_FILE_NEEDED`
 (field 3 is missing or wrong), `WAITING_MASTER` (`GET /api/sync/slots` holds a master passphrase that has to be decided about first), `NOT_THIS_VAULT`,
@@ -1327,7 +1327,7 @@ current vault, unlocked, and the former one is locked. Needs no open vault. Secr
 → `200 { "result": "JOINED", "device": "MacBook", "publishedAt": "<ISO-8601>", "removed": false }`: the vault started from the state that this
 computer (`null` if unnamed) had put into the folder then; newer changes follow in the background. `removed`: another file says
 that this computer was removed from the sync.
-→ `202 { "result": "RUNNING", … }` after 15 seconds. The join goes on, and **may open the new vault later**, so a page must not let the
+→ `202 { "result": "RUNNING", … }` after about 4 seconds. The join goes on, and **may open the new vault later**, so a page must not let the
 user type into the present one meanwhile; ask `GET /api/sync/join`. A lock, quitting, or opening, creating, unlocking or recovering another vault
 ends it. If the folder never answers, no other join can start until the app is started again.
 · `409 SYNC_JOIN_CHOICE`: nothing was created, and the user has to choose, since the folder holds more than one state or files that could not

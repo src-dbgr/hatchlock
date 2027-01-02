@@ -174,7 +174,7 @@ final class ApiHandler implements HttpHandler {
     private static final String JOIN_PATH = "/api/sync/join";
     private static final java.util.Set<String> PASSIVE_PATHS = java.util.Set.of(WebServer.STATE_PATH, JOIN_PATH,
             "/api/entries", "/api/trash", "/api/sync/slots", "/api/sync/new-devices");
-    private volatile java.time.Duration joinAnswers = java.time.Duration.ofSeconds(15);
+    private volatile java.time.Duration joinAnswers = JdkServerLimits.SLOW_ANSWERS;
 
     /** Test hook: how long a request waits for its join, or for another computer's re-key. */
     void joinAnswers(java.time.Duration longest) {
