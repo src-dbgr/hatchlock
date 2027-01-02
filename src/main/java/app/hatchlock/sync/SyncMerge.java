@@ -676,11 +676,13 @@ public final class SyncMerge {
          * A copy of {@code loser} under {@code derived("copy", entry id || H(loser))}, unless that id
          * is already an entry or a tombstone. Attachments the winner refers to stay with the winner,
          * unless the loser is read-only.
+         *
+         * @return false if the id was taken
          */
-        void make(String entryId, Obj loser, String why, Set<String> winnerAttachments, String rekey) {
+        boolean make(String entryId, Obj loser, String why, Set<String> winnerAttachments, String rekey) {
             String copyId = SyncHashes.derivedId(kSync, "copy", entryId, SyncHashes.contentHash(loser));
             if (taken.contains(copyId) || entries.containsKey(copyId)) {
-                return;
+                return false;
             }
             taken.add(copyId);
             Obj copy = EntryRefs.mapSecrets(loser, sid -> {
@@ -703,6 +705,7 @@ public final class SyncMerge {
                     EntryRefs.rev(loser), entryId, why, rekey);
             entries.put(copyId, withMeta(copy, meta));
             copies.add(new Copy(copyId, entryId, why));
+            return true;
         }
     }
 

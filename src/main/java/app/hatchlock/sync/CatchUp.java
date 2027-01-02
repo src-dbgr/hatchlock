@@ -34,13 +34,14 @@ public final class CatchUp {
      * @param entries          the result's entries: the new epoch's, carried ones and {@code rekey} copies
      * @param carried          ids of former entries carried under their own id
      * @param listedTombstones ids of former tombstones of entries the new epoch holds: listed, not applied
+     * @param notAdded         ids of former entries whose copy the new epoch holds already, or had and deleted
      * @param discardedSlots   ids of former slots the new epoch does not have: listed as not taken over
      * @param formerKeyNeeded  whether a carried token needs the former {@code DK} in the keyring
      */
     public record Result(TreeMap<String, Obj> entries, TreeMap<String, Obj> tombstones,
                          TreeMap<String, SecretOut> secrets, TreeMap<String, AttachmentOut> attachments,
                          List<Copy> copies, List<String> carried, List<String> listedTombstones,
-                         List<String> discardedSlots, List<KeyringKey> keyring, boolean formerKeyNeeded,
+                         List<String> notAdded, List<String> discardedSlots, List<KeyringKey> keyring, boolean formerKeyNeeded,
                          List<String> slots, List<String> removedSlots, Obj state) {
     }
 
@@ -55,7 +56,8 @@ public final class CatchUp {
     }
 
     /**
-     * {@link #catchUp} without doing it. Only the entries, tombstones and states are looked at.
+     * {@link #catchUp} without doing it. The snapshots may lack the secrets and attachments: then an id that stands for two things, which
+     * no honest writer brings about, makes one more copy than this says. A copy that the new epoch has or had already is counted.
      *
      * @throws IllegalArgumentException if one of the states is damaged
      */
@@ -64,7 +66,7 @@ public final class CatchUp {
         List<String> carried = new ArrayList<>();
         List<String> copied = new ArrayList<>();
         former.entries().forEach((id, mine) -> {
-            switch (fate(id, mine, localDevice, authority)) {
+            switch (fate(id, mine, localDevice, former, authority)) {
                 case CARRIED -> carried.add(id);
                 case COPY -> copied.add(id);
                 case NOTHING -> {
@@ -84,7 +86,13 @@ public final class CatchUp {
         CARRIED
     }
 
-    private static Fate fate(String id, Obj mine, String localDevice, Snapshot authority) {
+    private static Fate fate(String id, Obj mine, String localDevice, Snapshot former, Snapshot authority) {
+        Fate fate = fateByVersion(id, mine, localDevice, authority);
+        return fate == Fate.NOTHING && standsForAnother(mine, former, authority)
+                || fate == Fate.CARRIED && sharesAnId(mine, authority) ? Fate.COPY : fate; // with ids of its own
+    }
+
+    private static Fate fateByVersion(String id, Obj mine, String localDevice, Snapshot authority) {
         Obj theirs = authority.entries().get(id);
         Obj tomb = authority.tombstones().get(id);
         if (theirs == null && tomb == null) {
@@ -105,6 +113,36 @@ public final class CatchUp {
         return known ? Fate.NOTHING : Fate.COPY;
     }
 
+    /**
+     * Whether the new epoch has another secret or attachment under an id that this entry names. Its content hash covers only the
+     * ids, so the two versions look the same. Whoever had the former key could bring that about.
+     */
+    private static boolean standsForAnother(Obj entry, Snapshot former, Snapshot authority) {
+        return EntryRefs.secrets(entry).stream().anyMatch(id -> authority.secrets().containsKey(id)
+                        && !java.security.MessageDigest.isEqual(authority.secrets().get(id), former.secrets().get(id)))
+                || EntryRefs.attachments(entry).stream().anyMatch(id -> authority.attachments().containsKey(id)
+                        && !isSame(authority.attachments().get(id), former.attachments().get(id)));
+    }
+
+    private static boolean sharesAnId(Obj entry, Snapshot authority) {
+        return EntryRefs.secrets(entry).stream().anyMatch(authority.secrets()::containsKey)
+                || EntryRefs.attachments(entry).stream().anyMatch(authority.attachments()::containsKey);
+    }
+
+    private static boolean isSame(Obj a, Obj b) {
+        return a != null && b != null && java.util.Arrays.equals(a.canonical(), b.canonical());
+    }
+
+    /**
+     * Whoever had the former key could set one, which would keep the entry off the rotation list. One that {@code crit} names
+     * stays, since the entry would not be valid without it; it does not count (docs/vault-format-7.md 12.2).
+     */
+    private static Obj withoutCheckMark(Obj entry) {
+        Obj ext = SyncMerge.ext(entry);
+        return !ext.has("rotationDone") || Json.items(entry.get("crit")).contains(new app.hatchlock.vault.JsonValue.Str("rotationDone")) ? entry : Json.with(entry, "ext",
+                new Obj(ext.members().stream().filter(m -> !m.key().equals("rotationDone")).toList()));
+    }
+
     private static List<String> listedTombstones(Snapshot former, Snapshot authority) {
         return former.tombstones().keySet().stream().filter(authority.entries()::containsKey).toList();
     }
@@ -116,33 +154,39 @@ public final class CatchUp {
     }
 
     /**
+     * @param kRekey      {@link SyncHashes#rekeyCopyKey} of the new epoch
      * @param former      this device's live vault (former epoch)
      * @param formerVault the former {@code vault} row (token salt and parameters)
      * @param authority   the new epoch's snapshot that the user confirmed
      * @param now         the catch-up time, written as {@code ext.sync.rekey}
      */
-    public static Result catchUp(byte[] kSync, String localDevice, String now, Snapshot former, VaultParams formerVault,
+    public static Result catchUp(byte[] kRekey, String localDevice, String now, Snapshot former, VaultParams formerVault,
                                  Snapshot authority) {
         requireValid(former, authority);
-        Map<String, byte[]> secretValues = new HashMap<>(authority.secrets());
-        former.secrets().forEach(secretValues::putIfAbsent);
-        Map<String, Obj> headerValues = new HashMap<>(authority.attachments());
-        former.attachments().forEach(headerValues::putIfAbsent);
+        // what a copy is made from, with the values of this device also where the new epoch has others under the same ids
+        Map<String, byte[]> secretValues = new HashMap<>(former.secrets());
+        Map<String, Obj> headerValues = new HashMap<>(former.attachments());
         TreeMap<String, Obj> entries = new TreeMap<>(authority.entries());
         Set<String> taken = new HashSet<>(authority.entries().keySet());
         taken.addAll(authority.tombstones().keySet());
         List<Copy> copies = new ArrayList<>();
         List<String> carried = new ArrayList<>();
-        SyncMerge.CopyMaker maker = new SyncMerge.CopyMaker(kSync, taken, secretValues, headerValues, entries, copies);
+        List<String> notAdded = new ArrayList<>();
+        SyncMerge.CopyMaker maker = new SyncMerge.CopyMaker(kRekey, taken, secretValues, headerValues, entries, copies);
         for (Map.Entry<String, Obj> e : former.entries().entrySet()) {
             String id = e.getKey();
-            Obj mine = e.getValue();
-            switch (fate(id, mine, localDevice, authority)) {
+            Fate fate = fate(id, e.getValue(), localDevice, former, authority);
+            Obj mine = withoutCheckMark(e.getValue());
+            switch (fate) {
                 case NOTHING -> {
                 }
                 case COPY -> {
                     Obj theirs = authority.entries().get(id);
-                    maker.make(id, mine, "rekey", theirs == null ? null : new HashSet<>(EntryRefs.attachments(theirs)), now);
+                    Set<String> shared = new HashSet<>(theirs == null ? List.of() : EntryRefs.attachments(theirs));
+                    shared.removeIf(aid -> !isSame(former.attachments().get(aid), authority.attachments().get(aid)));
+                    if (!maker.make(id, mine, "rekey", shared, now)) {
+                        notAdded.add(id);
+                    }
                 }
                 case CARRIED -> {
                     // a former vector is self-asserted: the carried entry starts a lineage of its own
@@ -156,11 +200,12 @@ public final class CatchUp {
         TreeMap<String, SecretOut> secrets = new TreeMap<>();
         TreeMap<String, AttachmentOut> attachments = new TreeMap<>();
         for (Map.Entry<String, Obj> e : entries.entrySet()) {
+            boolean theirs = authority.entries().containsKey(e.getKey());
             for (String sid : EntryRefs.secrets(e.getValue())) {
-                secrets.put(sid, new SecretOut(e.getKey(), secretValues.get(sid)));
+                secrets.put(sid, new SecretOut(e.getKey(), (theirs ? authority.secrets() : secretValues).get(sid)));
             }
             for (String aid : EntryRefs.attachments(e.getValue())) {
-                attachments.put(aid, new AttachmentOut(e.getKey(), headerValues.get(aid)));
+                attachments.put(aid, new AttachmentOut(e.getKey(), (theirs ? authority.attachments() : headerValues).get(aid)));
             }
         }
         // keyring: the new epoch's, plus former keys that carried tokens need
@@ -208,7 +253,7 @@ public final class CatchUp {
         state.forEach((k, v) -> members.add(new Member(k, v)));
         copies.sort(Comparator.comparing(Copy::id));
         return new Result(entries, new TreeMap<>(authority.tombstones()), secrets, attachments, copies, carried, listed,
-                discarded, List.copyOf(keys.values()), formerKeyNeeded, List.copyOf(newSlots),
+                notAdded, discarded, List.copyOf(keys.values()), formerKeyNeeded, List.copyOf(newSlots),
                 List.copyOf(theirSync.removedSlots()), new Obj(members));
     }
 }

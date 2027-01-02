@@ -78,6 +78,7 @@ class SyncMergeVectorsTest {
     private static final String E1 = uuid("entry-1");
     private static final String E2 = uuid("entry-2");
     private static final String S1 = uuid("secret-1");
+    private static final byte[] NEW_RK = bytes("sync/record-key-2", 64);
     private static final long MAX = 9_007_199_254_740_991L;
 
     private final ObjectNode root = SyncVectorsJson.F.objectNode();
@@ -106,14 +107,15 @@ class SyncMergeVectorsTest {
         }
         for (JsonNode v : file.get("catchUp")) {
             JsonNode in = v.get("input");
-            CatchUp.Result r = CatchUp.catchUp(HEX.parseHex(in.get("kSync").asText()), in.get("localDevice").asText(),
+            CatchUp.Result r = CatchUp.catchUp(SyncHashes.rekeyCopyKey(HEX.parseHex(in.get("recordKey").asText())), in.get("localDevice").asText(),
                     in.get("now").asText(), SyncVectorsJson.readSnapshot(in.get("former")),
                     SyncVectorsJson.readVault(in.get("formerVault")), SyncVectorsJson.readSnapshot(in.get("authority")));
             assertEquals(v.get("result"), norm(SyncVectorsJson.catchUpResult(r)), v.get("name").asText());
             CatchUp.Outlook outlook = CatchUp.outlook(in.get("localDevice").asText(), SyncVectorsJson.readSnapshot(in.get("former")),
                     SyncVectorsJson.readSnapshot(in.get("authority")));
             assertEquals(r.carried(), outlook.carried());
-            assertEquals(r.copies().stream().map(SyncModel.Copy::of).sorted().toList(), outlook.copied());
+            assertEquals(java.util.stream.Stream.concat(r.copies().stream().map(SyncModel.Copy::of), r.notAdded().stream()).sorted().toList(),
+                    outlook.copied());
             assertEquals(r.listedTombstones(), outlook.listedTombstones());
             checked++;
         }
@@ -991,12 +993,12 @@ class SyncMergeVectorsTest {
         authority.entries.put(deletedHere, new Ent("Kept there", null).set("kind", "\"note\"").set("username", "\"\"")
                 .sync(vv(A, 1), List.of(X), 1).obj());
 
-        CatchUp.Result r = CatchUp.catchUp(K_SYNC, B, NOW, former.build(true), VAULT, authority.build(false));
+        CatchUp.Result r = CatchUp.catchUp(SyncHashes.rekeyCopyKey(NEW_RK), B, NOW, former.build(true), VAULT, authority.build(false));
         ObjectNode v = a.addObject();
         v.put("name", "E4 E5 E8 E9 a catch-up: a claimed larger component of A is a rekey copy; slots, marks and state "
                 + "from the new epoch; a former tombstone listed; a carried entry; an id that is a tombstone there");
         ObjectNode in = v.putObject("input");
-        in.put("kSync", HEX.formatHex(K_SYNC));
+        in.put("recordKey", HEX.formatHex(NEW_RK));
         in.put("localDevice", B);
         in.put("now", NOW);
         in.set("former", SyncVectorsJson.snapshot(former.build(true)));
@@ -1017,6 +1019,97 @@ class SyncMergeVectorsTest {
         assertEquals("5", Json.text(r.state().get("migratedFrom")));
         assertTrue(r.formerKeyNeeded() == false);
         assertEquals(Sequences.PeerVerdict.MERGE, Sequences.classifyPeer(0, null, 1, hex("a", 32)));
+        checkMarks(a, authority);
+        sharedIds(a);
+    }
+
+    /** Ids of secrets and attachments that stand for something else in the new epoch, and a copy whose id is taken. */
+    private void sharedIds(ArrayNode a) {
+        String same = uuid("same-json");
+        String carriedId = uuid("carried");
+        String file = uuid("file");
+        String files = uuid("files");
+        String deleted = uuid("copy-deleted-there");
+        String s2 = uuid("secret-2");
+        String s3 = uuid("secret-3");
+        Snap former = with(B, 0, login("Mail").rev(3).sync(vv(A, 2), List.of(X), 3));
+        Snap authority = with(A, 1, login("Mail").rev(3).sync(vv(A, 2), List.of(X), 3));
+        Ent equal = new Ent("Same", s2).sync(vv(A, 1), List.of(X), 1);
+        former.entry(same, equal).secret(s2, "of this device");
+        authority.entry(same, equal).secret(s2, "another one");
+        former.entry(carriedId, new Ent("New here", s3)).secret(s3, "of this device too");
+        authority.entry(uuid("holds-it"), new Ent("Holds it", s3)).secret(s3, "of this device too");
+        String list = "[{\"id\":" + q(file) + "}]";
+        former.entry(files, new Ent("Files (B)", null).set("attachments", list).rev(2).sync(vv(B, 1), List.of(X), 2));
+        former.attachments.put(file, header("a.pdf", 40_000, "1"));
+        authority.entry(files, new Ent("Files", null).set("attachments", list).sync(vv(A, 1), List.of(X), 1));
+        authority.attachments.put(file, header("a.pdf", 40_000, "2"));
+        String planted = copyId(files, former.entries.get(files)); // what K_sync leads to, which whoever had the former key knows
+        former.entry(planted, new Ent("Planted", null));
+        Ent mine = new Ent("Mine", null).rev(2).sync(vv(B, 1), List.of(X), 2);
+        former.entry(deleted, mine);
+        authority.entry(deleted, new Ent("Theirs", null).rev(2).sync(vv(A, 1), List.of(X), 2));
+        authority.tombstones.put(SyncHashes.derivedId(SyncHashes.rekeyCopyKey(NEW_RK), "copy", deleted, SyncHashes.contentHash(mine.obj())),
+                 tombstone("2026-12-17T08:00:00Z", 2, "{}"));
+        String e2 = SyncHashes.epoch(bytes("sync/token-salt-2", 32));
+        authority.epoch = e2;
+        authority.state.chain = List.of(EPOCH, e2);
+        authority.state.pubEpoch = e2;
+        CatchUp.Result r = CatchUp.catchUp(SyncHashes.rekeyCopyKey(NEW_RK), B, NOW, former.build(true), VAULT, authority.build(false));
+        ObjectNode v = a.addObject();
+        v.put("name", "E11 a catch-up: an id that stands for another secret or attachment there costs a copy with this device's value; "
+                + "a carried entry with an id of the new epoch becomes a copy; a copy that was deleted there is listed; "
+                + "an entry under the id that K_sync gives a copy replaces none");
+        ObjectNode in = v.putObject("input");
+        in.put("recordKey", HEX.formatHex(NEW_RK));
+        in.put("localDevice", B);
+        in.put("now", NOW);
+        in.set("former", SyncVectorsJson.snapshot(former.build(true)));
+        in.set("formerVault", SyncVectorsJson.vault(VAULT));
+        in.set("authority", SyncVectorsJson.snapshot(authority.build(false)));
+        v.set("result", SyncVectorsJson.catchUpResult(r));
+        assertEquals(java.util.Set.of(same, carriedId, files), r.copies().stream().map(SyncModel.Copy::of).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(List.of(planted), r.carried());
+        assertEquals(List.of(deleted), r.notAdded());
+        for (SyncModel.Copy copy : r.copies()) {
+            Obj entry = r.entries().get(copy.id());
+            EntryRefs.secrets(entry).forEach(id -> assertTrue(new String(r.secrets().get(id).value(), UTF_8).startsWith("of this device")));
+            EntryRefs.attachments(entry).forEach(id -> assertEquals(Json.text(former.attachments.get(file)),
+                    Json.text(r.attachments().get(id).header())));
+            assertEquals(copy.of().equals(files) ? 1 : 0, EntryRefs.attachments(entry).size());
+        }
+        assertEquals("another one", new String(r.secrets().get(s2).value(), UTF_8));
+        assertEquals(Json.text(authority.attachments.get(file)), Json.text(r.attachments().get(file).header()));
+    }
+
+    /** What was checked off under the former key, or by whoever had it, is open again. */
+    private void checkMarks(ArrayNode a, Snap authority) {
+        String mark = "\"rotationDone\":{\"at\":\"9999-12-31T23:59:59.999999999Z\"}";
+        String carriedId = uuid("carried");
+        String readOnly = uuid("read-only");
+        Snap former = with(B, 0, login("Mail of B").rev(4).updated("2026-12-18T08:00:00Z")
+                .set("ext", "{" + mark + ",\"sync\":" + syncJson(vv(B, 1), List.of(X), 4) + "}"));
+        former.entries.put(carriedId, new Ent("New here", null).set("kind", "\"note\"").set("username", "\"\"")
+                .set("ext", "{\"passwordSet\":{}," + mark + "}").obj());
+        former.entries.put(readOnly, new Ent("Read-only", null).set("kind", "\"note\"").set("username", "\"\"")
+                .set("ext", "{" + mark + "}").set("crit", "[\"rotationDone\"]").obj());
+        CatchUp.Result r = CatchUp.catchUp(SyncHashes.rekeyCopyKey(NEW_RK), B, NOW, former.build(true), VAULT, authority.build(false));
+        ObjectNode v = a.addObject();
+        v.put("name", "E10 a catch-up drops the check mark of the rotation list, but for one that crit names");
+        ObjectNode in = v.putObject("input");
+        in.put("recordKey", HEX.formatHex(NEW_RK));
+        in.put("localDevice", B);
+        in.put("now", NOW);
+        in.set("former", SyncVectorsJson.snapshot(former.build(true)));
+        in.set("formerVault", SyncVectorsJson.vault(VAULT));
+        in.set("authority", SyncVectorsJson.snapshot(authority.build(false)));
+        v.set("result", SyncVectorsJson.catchUpResult(r));
+        assertEquals(1, r.copies().size());
+        assertEquals(List.of("sync"), ((Obj) r.entries().get(r.copies().getFirst().id()).get("ext")).keys());
+        Obj carried = r.entries().get(carriedId);
+        assertEquals(List.of("passwordSet", "sync"), ((Obj) carried.get("ext")).keys());
+        assertEquals(java.util.Set.of(SyncHashes.contentHash(carried)), meta(carried).base());
+        assertEquals(List.of("rotationDone", "sync"), ((Obj) r.entries().get(readOnly).get("ext")).keys());
     }
 
     private void epochs() {

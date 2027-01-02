@@ -6,12 +6,15 @@ import app.hatchlock.crypto.Secret;
 import app.hatchlock.message.RefusedException;
 import app.hatchlock.sync.Envelope;
 import app.hatchlock.sync.Epochs;
+import app.hatchlock.sync.ExchangeFolder;
 import app.hatchlock.sync.LocalMerge;
 import app.hatchlock.vault.CatchUpRefusedException.Reason;
 import app.hatchlock.vault.SqliteVault.CatchUpStart;
 
 import java.security.MessageDigest;
+import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 
 /**
@@ -34,6 +37,8 @@ final class SyncCatchUp implements SyncJoin.Rules {
     private boolean checked;
     private Reason refused;
     private String refusedFile;
+    private final Set<String> earlier = new TreeSet<>();
+    private boolean idInUse;
 
     private SyncCatchUp(CatchUpStart start, Secret master, KeyFile keyFile, KeyFile formerKeyFile, Runnable stillOpen) {
         this.stillOpen = stillOpen;
@@ -63,11 +68,49 @@ final class SyncCatchUp implements SyncJoin.Rules {
      */
     static CatchUpPreview preview(SqliteVault vault, String file, Secret master, KeyFile keyFile, KeyFile formerKeyFile,
                                   Consumer<String> beforeRead) throws WrongMasterException, WrongKeyFileException {
+        return find(vault, file, master, keyFile, formerKeyFile, beforeRead, vault::previewCatchUp);
+    }
+
+    /**
+     * Takes the later epoch over that the user was shown. Everything is looked for and checked again.
+     *
+     * @param shown {@link CatchUpPreview#shown} of the preview that the user confirmed
+     * @throws CatchUpRefusedException as for {@link #preview}, or if it is not that one any more; nothing has changed
+     * @throws RefusedException        as for {@link #preview}, or if the two do not fit together; nothing has changed
+     * @throws VaultStorageException   if it cannot be written. The message says so if the vault has been taken over all the same
+     */
+    static CatchUpOutcome take(SqliteVault vault, CatchUpPreview.Shown shown, Secret master, KeyFile keyFile, KeyFile formerKeyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        return take(vault, shown, master, keyFile, formerKeyFile, name -> {
+        });
+    }
+
+    static CatchUpOutcome take(SqliteVault vault, CatchUpPreview.Shown shown, Secret master, KeyFile keyFile, KeyFile formerKeyFile,
+                               Consumer<String> beforeRead) throws WrongMasterException, WrongKeyFileException {
+        return find(vault, shown.file(), master, keyFile, formerKeyFile, beforeRead,
+                (start, found, hints) -> vault.takeOverEpoch(start, found, hints, shown));
+    }
+
+    /**
+     * What the headers in the folder say of this computer. Nothing vouches for them.
+     *
+     * @param earlier files with changes of this computer that the vault does not hold
+     * @param idInUse whether a file of an epoch that this vault never had is under this computer's present id
+     */
+    record Hints(List<String> earlier, boolean idInUse) {
+    }
+
+    private interface Then<T> {
+        T run(CatchUpStart start, SyncJoin.One found, Hints hints);
+    }
+
+    private static <T> T find(SqliteVault vault, String file, Secret master, KeyFile keyFile, KeyFile formerKeyFile,
+                              Consumer<String> beforeRead, Then<T> then) throws WrongMasterException, WrongKeyFileException {
         CatchUpStart start = vault.startCatchUp();
-        try (SyncJoin.One found = SyncJoin.findOne(new SyncCatchUp(start, master, keyFile, formerKeyFile,
-                        () -> vault.requireSyncToken(start.token())), start.exchange(), file, master, keyFile, start.kdf(),
+        SyncCatchUp rules = new SyncCatchUp(start, master, keyFile, formerKeyFile, () -> vault.requireSyncToken(start.token()));
+        try (SyncJoin.One found = SyncJoin.findOne(rules, start.exchange(), file, master, keyFile, start.kdf(),
                 start.temporary(), beforeRead)) {
-            return vault.previewCatchUp(start, found);
+            return then.run(start, found, new Hints(List.copyOf(rules.earlier), rules.idInUse));
         } finally {
             vault.endCatchUp(start);
         }
@@ -80,7 +123,13 @@ final class SyncCatchUp implements SyncJoin.Rules {
 
     @Override
     public boolean counts(Envelope.Header header) {
-        return !start.chain().contains(header.epochHex());
+        Long merged = start.earlier().get(header.devHex());
+        if (merged != null && header.epochHex().equals(start.chain().getLast()) && header.seq() > merged) {
+            earlier.add(ExchangeFolder.nameOf(header.devHex()));
+        }
+        boolean unknown = !start.chain().contains(header.epochHex());
+        idInUse |= unknown && header.devHex().equals(start.device());
+        return unknown;
     }
 
     /** Every doubt is a refusal: whoever has the former secrets chooses what the made-up snapshot asks for. */

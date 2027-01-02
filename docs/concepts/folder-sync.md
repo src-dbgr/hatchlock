@@ -616,11 +616,14 @@ purposes: "copy" (inputs: entry id || content hash of the copied version),
           "copy-secret" (copy id || secret id), "copy-attachment" (copy id || attachment id)
 ```
 
+The copies of a catch-up (7.2) use `K_rekey`, a key of the new epoch, in the place of `K_sync` (sync-1 2 and 13.4).
+
 To anyone without `K_sync` the ids look random. F7 §1 says writers use random version 4 UUIDs;
 the specification adds this exception. `K_sync` never changes, not even at a re-key: a holder of
-any former `DK` knows it and can predict derived ids. That gives nothing beyond what (K) already
+any former `DK` knows it and can predict derived ids. In an ordinary merge that gives nothing beyond what (K) already
 has (11): a record with such an id still needs the current `RK` to enter a vault of the current
-epoch.
+epoch. In a catch-up it would: (K) could put a record under the id of a copy into the former vault, or into the other one before the
+re-key, and the copy would not be made. Hence `K_rekey`.
 
 ### 4.4 Changes to the specification
 
@@ -1212,7 +1215,7 @@ else in its place. Every listed file's header is looked at before any payload is
 well, since the removal mark may be forged too. *Ignore this file* records the SHA-256 (`ignored`, at most 64; files that are together
 larger than the hourly budget for wrong files may be asked about again after a restart); if the file is gone by then, the
 sync just goes on. Not looked at are files beyond the limits of 3.6, and one that could not be read yet; and the pause cannot help
-if the new file is withheld from the start. The write is not built yet: the way on is to stop syncing and to join again (8.2), and
+if the new file is withheld from the start. Users cannot reach the catch-up yet: the way on is to stop syncing and to join again (8.2), and
 the text says that edits made here do not reach the new epoch.
 
 **As built (steps 2 to 5, not reachable for users yet):** `SyncCatchUp` shares the search with a join. It differs from the text above in
@@ -1231,6 +1234,28 @@ these points:
   So only the passphrase that the user chose at the re-key counts, and the text has to say so.
 * The preview also names what was not opened: other unknown epochs (one of them may be later than the one shown), unread files, and
   whether there are too many files. Names and times in it are the file's own claims.
+
+**As built (the catch-up, not reachable for users yet):** `SyncCatchUp.take` looks for the snapshot again, with every check of the
+preview, and writes only if it is the one that the user was shown (epoch, device, number, content). It differs from the text above in these
+points:
+
+* It is one transaction **in the vault file** (`SqliteVault.takeOverEpoch`, `VaultRepository.replaceBy`), not a new file that is moved over
+  it. Every row is replaced, the result is read back in the transaction and verified as an unlock does, and only then committed. A crash
+  is undone by SQLite's journal as in a re-key (DESIGN 9.20), and the file keeps its lock, its owner, and the links to it. Changed pages
+  stay in memory until the commit, so that before it the file is byte for byte the former one.
+* The device id stays only if the vault then holds exactly the counters that this computer gave out (3.3), so not if an edit of its own is a copy
+  now, and not if a file or the snapshot shows that the id is in use in the new epoch already. The former id is not marked as removed, for
+  the reason in 3.3; its former-epoch file stays in the folder and is not read.
+* Files of this computer that hold more than the vault (after it was restored from a backup) are not read, since they may be forged by
+  now, but the preview and the outcome name them.
+* A mark `rotationDone` of a former version is dropped, since it would keep the entry off the rotation list (sync-1 13.4).
+* If the other computer has closed its rotation list already, there is none that the carried entries could be on. The outcome says so.
+* An entry that does not fit (a key that stands for something else there, no room for its key, or no room for what sync adds to it) is
+  named, and the catch-up waits until the user has deleted it for good.
+* A secret or attachment id that stands for something else there costs a copy, never this computer's value (sync-1 13.4). The ids of
+  these copies come from a key of the new epoch, so that nobody could take one before.
+* A computer that is marked as removed in the new epoch may catch up, which saves its edits. It stays removed (7.4).
+* If this computer re-keyed the vault too (7.3), the catch-up is refused.
 
 ### 7.3 Concurrent re-keys
 

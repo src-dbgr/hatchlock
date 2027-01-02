@@ -36,6 +36,7 @@ already opened and verified.
 | `epoch(s)` | the **epoch** of a token salt `s`: the first 8 bytes of `SHA-256(s)`; 16 hex digits in JSON, 8 bytes in the envelope |
 | `K_sync` | the 32 bytes of `sync.vault` (section 8) |
 | `K_snap` | `HKDF-Expand(RK, "seed-perm-pw-mgr/v1/sync/snapshot", 64)` (F7 §2, `RK` of F7 §6) |
+| `K_rekey` | `HKDF-Expand(RK, "seed-perm-pw-mgr/v1/sync/rekey-copies", 64)`, `RK` that of the new epoch: in the place of `K_sync` for the copies of a catch-up (13.4) |
 
 **Derived ids** (FS 4.3):
 
@@ -45,7 +46,7 @@ derived(purpose, inputs) = UUID form of the first 16 bytes of
     with byte 6 = (byte 6 & 0x0f) | 0x40 and byte 8 = (byte 8 & 0x3f) | 0x80
 ```
 
-`purpose` is ASCII. `inputs` is the concatenation, without separator, of the ASCII texts of its parts: an
+For the copies of a catch-up, `K_rekey` takes the place of `K_sync` (13.4). `purpose` is ASCII. `inputs` is the concatenation, without separator, of the ASCII texts of its parts: an
 id as its 36-character canonical UUID, a content hash as its 16 hex digits. The purposes:
 
 | Purpose | Inputs | Names |
@@ -616,17 +617,37 @@ everything but the former's entries:
   * neither: `x` is **carried** under its own id, with `ext.sync` = `{"vv":{}, "base":[H(x)], "rev":
     x.rev, "rekey": now}`: its former vector is dropped, it starts a lineage of its own.
 
+  Before it is copied or carried, `x` loses `ext.rotationDone` (F7 §12.2) unless its `crit` names it: a mark made under the former
+  key must not keep the entry off the rotation list. `H(x)` above, for the base of a carried entry and the id of a copy, is that of `x`
+  without it; what `x` is compared with is not.
+
+  The input check of 5.2 for ids with two contents does not apply here: an entry that no rule excludes may be lost by it. Instead:
+  * if the authority holds another secret value or attachment header under an id that `x` names, `x` is not equal to or dominated by
+    anything (`H` covers only the ids): a copy;
+  * if neither an entry nor a tombstone has the id of `x`, but the authority holds a secret or an attachment that `x` names, `x` is not
+    carried but copied, so that its ids are its own;
+  * a copy is made from the former's values, and of the authority's attachment ids only those with an equal header are shared.
+
+  If the id of a copy is an entry or a tombstone of the authority already, no copy is made (6.5), and `x` is **listed** as not added.
+
+  The ids of these copies, their secrets and attachments are derived as in 6.5, but with `K_rekey` instead of `K_sync`. Whoever has the
+  former key has `K_sync` and could otherwise put something under the id of a copy before it is made. Every device that catches up
+  into the same epoch still makes the same ids. They differ from those of an ordinary merge: an edit that the authority holds as a
+  `purge` copy already, or held as one and deleted, is added once more.
+
   No former version ever wins: a former vector is self-asserted (FS 7.2, R2). Copies are made by 6.5
   against the ids of the authority's entries and tombstones.
 * **Tombstones:** the authority's. A former tombstone whose id is an entry of the authority is **listed**
   for review, never applied.
-* **Secrets and attachments:** as 7.5 over the result.
+* **Secrets and attachments:** as 7.5 over the result: the authority's entries with the authority's values, the others with the former's.
 * **Slots and `removedSlots`:** the authority's. Former slot ids that are not the authority's are
   **listed** as discarded.
 * **Keyring:** the authority's, then (in the order of the former's keyring, if not present) the former's
   keys that a token of a carried entry or a copy needs. If such a token uses the former vault's own token
   salt and parameters, the result says so (*former key needed*): the engine adds the former `DK` under
-  them.
+  them. If the authority holds another key under the parameters of such a token, or the keyring has no room for it, there is no
+  catch-up: the entry would show a wrong password. Nor is there one if an added entry becomes larger than a record. The refusal
+  names the entry, so that the user can purge it.
 * **State:** the authority's keys in their order, except the `local` keys of 9.1, which are the former's
   (appended in its order); in `sync`: `slots` the authority's slot ids, `pub` reset as in 13.1 with the
   authority's epoch.
