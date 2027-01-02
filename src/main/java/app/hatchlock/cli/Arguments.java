@@ -21,7 +21,8 @@ public final class Arguments {
             "--new-keyfile", "--file");
     /** Options without a value. */
     static final Set<String> FLAGS = Set.of("--trash-backups", "--show", "--copy", "--yes", "--no-browser", "--help", "--stored", "--dry-run",
-            "--version", "--plain", "--print-recovery-code", "--favorites", "--expiring", "--dev", "--select", "--at-once");
+            "--version", "--plain", "--print-recovery-code", "--favorites", "--expiring", "--dev", "--select", "--at-once",
+            "--no-keyfile");
 
     private final String command;
     private final List<String> positional;

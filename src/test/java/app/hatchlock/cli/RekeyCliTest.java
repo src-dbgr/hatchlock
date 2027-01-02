@@ -88,4 +88,14 @@ class RekeyCliTest {
         assertTrue(terminal.errors.getFirst().contains("needs a"), terminal.errors.toString());
         assertTrue(Files.exists(dir.resolve("vault.db")));
     }
+
+    @Test
+    void theKeyFileCanBeRemovedWithARekey() {
+        String key = dir.resolve("vault.key").toString();
+        ok("keyfile new " + key);
+        ok("init --keyfile " + key, MASTER, MASTER, GROUP, GROUP);
+        ScriptedTerminal rekeyed = ok("rekey --no-keyfile --keyfile " + key, "y", MASTER, NEW_MASTER, NEW_MASTER, GROUP, GROUP, "n");
+        assertTrue(String.join("\n", rekeyed.output).contains("The key file is removed"), rekeyed.output.toString());
+        ok("list", NEW_MASTER);
+    }
 }
