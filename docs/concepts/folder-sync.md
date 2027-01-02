@@ -1231,7 +1231,8 @@ these points:
   slot of the epoch that ends, and up to 3 that wait, into the local configuration (`former`, at most 6 slots), sealed under the next
   record key. Otherwise a file made with the former key would pass after a re-key here, when the user types the old passphrase. What is
   missing there or cannot be tried is no refusal but a doubt that the preview tells (`formerUnknown`), and that the user has to have
-  seen before anything is done: this vault's own chain says which epochs there were, for the file's says what its writer likes. Masters that wait
+  seen before anything is done. Only what this computer knows decides that: its own chain and what it remembers, also of epochs that it gave
+  up; the file's chain says what its writer likes. Masters that wait
   in the present epoch and cannot be tried stay a refusal.
 * Not covered: a passphrase that was changed without a re-key before the present one, which no vault remembers; one that another computer had set and that this one
   never received, since its file was replaced before; a waiting master that someone with the former
@@ -1283,7 +1284,9 @@ apply, and the message says so). Rare; the cost is one more master passphrase to
   later re-key of the one given up.
 * That list is not synced. In the vault it would let whoever has the present key end the pause that a real later re-key causes. So every
   computer that saw both asks once. After a crash right after a catch-up, this computer asks about its own former file as well.
-* The user can change their mind: a file of an epoch that was given up is found when it is named.
+* The user can change their mind: a file of an epoch that was given up is found when it is named, and the preview says so (`givenUp`). Its
+  passphrase is a former one by then, and counts only for that epoch with exactly the slot that this computer remembers: an epoch's id can be copied
+  onto a file with another key, and a former slot into an epoch with a new id.
 * If the user answers in opposite ways on two computers, they do not sync. Each shows the other as having another key.
 * The same new passphrase on both is refused as a former one; changing it on one of them first helps.
 * The epoch in a header is a hash of the public token salt, so a made-up file can carry that of a real re-key. Who keeps their own over

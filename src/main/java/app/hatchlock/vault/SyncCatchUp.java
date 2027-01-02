@@ -41,11 +41,11 @@ final class SyncCatchUp implements SyncJoin.Rules {
     private String refusedFile;
     private final Set<String> earlier = new TreeSet<>();
     private final Set<String> doubtful = new HashSet<>();
-    private final List<Envelope.UnlockSlot> openedFormer = new ArrayList<>();
+    private final List<FormerMasters.Former> openedFormer = new ArrayList<>();
     private final boolean named;
     private boolean idInUse;
 
-    private SyncCatchUp(CatchUpStart start, boolean named, Secret master, KeyFile keyFile, KeyFile formerKeyFile, Runnable stillOpen) {
+    SyncCatchUp(CatchUpStart start, boolean named, Secret master, KeyFile keyFile, KeyFile formerKeyFile, Runnable stillOpen) {
         this.stillOpen = stillOpen;
         this.start = start;
         this.named = named;
@@ -159,9 +159,9 @@ final class SyncCatchUp implements SyncJoin.Rules {
 
     /** Every doubt is a refusal: whoever has the former secrets chooses what the made-up snapshot asks for. */
     @Override
-    public void opened(Envelope.UnlockSlot slot) {
+    public void opened(String epoch, Envelope.UnlockSlot slot) {
         if (checked) {
-            requireNoneFormer(slot);
+            requireNoneFormer(epoch, slot);
             return;
         }
         KeyFile own = keyFileFor(start.own());
@@ -188,15 +188,15 @@ final class SyncCatchUp implements SyncJoin.Rules {
         tryFormer();
         step(); // the last run may have taken long
         checked = true;
-        requireNoneFormer(slot);
+        requireNoneFormer(epoch, slot);
     }
 
     /**
-     * But the very one that opened: an epoch that was given up here can still be taken over. Its id would not do, which anyone can copy
-     * onto a file with another key.
+     * But the very one that opened, in the epoch that it is of: one that was given up here can still be taken over. Neither alone will do:
+     * anyone can copy an epoch's id onto a file with another key, and whoever has a former data key can put its slot into a new epoch.
      */
-    private void requireNoneFormer(Envelope.UnlockSlot slot) {
-        if (openedFormer.stream().anyMatch(former -> !SyncJoin.isSame(former, slot))) {
+    private void requireNoneFormer(String epoch, Envelope.UnlockSlot slot) {
+        if (openedFormer.stream().anyMatch(former -> !former.epoch().equals(epoch) || !SyncJoin.isSame(former.slot(), slot))) {
             throw new CatchUpRefusedException(Reason.FORMER_MASTER, null);
         }
     }
@@ -213,15 +213,19 @@ final class SyncCatchUp implements SyncJoin.Rules {
             if (params == null || params.hasKeyFile() && its == null || params.kdf().memoryKiB() > most) {
                 doubtful.add(one.epoch());
             } else if (opens(one.slot(), its)) {
-                openedFormer.add(one.slot());
+                openedFormer.add(one);
             }
         }
     }
 
-    /** By this vault's chain alone, since the snapshot's says what its writer likes. */
+    /**
+     * By what this computer knows alone: its chain, since the snapshot's says what its writer likes, and what it remembers, also of epochs that
+     * it gave up.
+     */
     private boolean isFormerUnknown() {
-        return !start.known() || !start.chain().subList(0, start.chain().size() - 1).stream().allMatch(epoch -> !doubtful.contains(epoch)
-                && start.former().stream().anyMatch(one -> one.epoch().equals(epoch) && one.own() && one.complete()));
+        return !start.known() || !doubtful.isEmpty() || start.former().stream().anyMatch(one -> one.own() && !one.complete())
+                || !start.chain().subList(0, start.chain().size() - 1).stream().allMatch(epoch -> start.former().stream()
+                        .anyMatch(one -> one.own() && one.epoch().equals(epoch)));
     }
 
     private static boolean needsKeyFile(Envelope.UnlockSlot slot) {

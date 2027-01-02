@@ -6529,11 +6529,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
          * Which snapshot this is, for a user who is asked about it.
          *
          * @param concurrent    whether it is a re-key beside one of this computer
+         * @param givenUp       as in {@link CatchUpPreview#givenUp}
          * @param formerUnknown as in {@link CatchUpPreview#formerUnknown}
          */
-        CatchUpPreview.Shown shown(boolean concurrent, boolean formerUnknown) {
+        CatchUpPreview.Shown shown(boolean concurrent, boolean givenUp, boolean formerUnknown) {
             return new CatchUpPreview.Shown(file, epoch(), device(), header.seq(), java.util.HexFormat.of().formatHex(header.ident()),
-                    fromRemoved, concurrent, formerUnknown);
+                    fromRemoved, concurrent, givenUp, formerUnknown);
         }
 
         boolean needsKeyFile() {
@@ -6706,6 +6707,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     record CatchUpStart(long token, Path exchange, Path temporary, String syncId, List<String> chain, Set<String> registered,
                         Envelope.UnlockSlot own, List<Envelope.UnlockSlot> waiting, boolean known, KeyDerivationFunction kdf,
                         String device, List<FormerMasters.Former> former, List<String> givenUp, Map<String, Long> earlier) {
+
+        /** Whether the user decided against this epoch here, or this computer was in it and left it for one beside it. */
+        boolean hasGivenUp(String epoch) {
+            return !chain.contains(epoch) && (givenUp.contains(epoch) || former.stream().anyMatch(one -> one.epoch().equals(epoch)));
+        }
     }
 
     /**
@@ -6850,7 +6856,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                         verified.metadata));
         return new CatchUpPreview(verified.epoch(), verified.file(), verified.device(), verified.header.seq(),
                 java.util.HexFormat.of().formatHex(verified.header.ident()), verified.label(), verified.publishedAt(),
-                LocalMerge.epochSince(theirs), verdict == Epochs.Verdict.CONCURRENT, verified.isFromRemoved(),
+                LocalMerge.epochSince(theirs), verdict == Epochs.Verdict.CONCURRENT, start.hasGivenUp(verified.epoch()), verified.isFromRemoved(),
                 LocalMerge.isRemoved(theirs, deviceId), verified.needsKeyFile(), verified.recoveryCode().orElse(null),
                 verified.slots(), outlook.carried().size(), outlook.copied().size(), outlook.listedTombstones().size(),
                 hints.formerUnknown(), found.others(), found.unread(), found.tooMany(), hints.earlier());
@@ -6913,7 +6919,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             CatchUpPreview.Shown shown) {
         Verified verified = found.verified();
         Epochs.Verdict verdict = requireFollows(start, verified);
-        if (!verified.shown(verdict == Epochs.Verdict.CONCURRENT, hints.formerUnknown()).isCoveredBy(shown)) {
+        if (!verified.shown(verdict == Epochs.Verdict.CONCURRENT, start.hasGivenUp(verified.epoch()), hints.formerUnknown()).isCoveredBy(shown)) {
             throw new CatchUpRefusedException(CatchUpRefusedException.Reason.ANOTHER_SNAPSHOT, verified.file());
         }
         VaultRepository payload = new VaultRepository(verified.payload(), true);
@@ -6990,12 +6996,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     /**
      * The user keeps this computer's re-key and gives up the other's (concept folder-sync 7.3). Only this computer's record changes.
      *
-     * @throws CatchUpRefusedException if it is not the epoch that the user was shown, or not one beside this vault's
+     * @throws CatchUpRefusedException if it is not the epoch that the user was shown, or neither one beside this vault's nor one given up before
      * @throws VaultStorageException   if it cannot be recorded; then nothing has changed
      */
     synchronized void keepOwnEpoch(CatchUpStart start, SyncJoin.One found, SyncCatchUp.Hints hints, CatchUpPreview.Shown shown) {
         Verified verified = found.verified();
-        if (requireFollows(start, verified) != Epochs.Verdict.CONCURRENT || !shown.concurrent()
+        boolean concurrent = requireFollows(start, verified) == Epochs.Verdict.CONCURRENT;
+        boolean givenUp = start.hasGivenUp(verified.epoch());
+        if (!concurrent && !givenUp || concurrent != shown.concurrent() || givenUp && !shown.givenUp()
                 || hints.formerUnknown() && !shown.formerUnknown() || !verified.epoch().equals(shown.epoch())) {
             throw new CatchUpRefusedException(CatchUpRefusedException.Reason.ANOTHER_SNAPSHOT, verified.file());
         }

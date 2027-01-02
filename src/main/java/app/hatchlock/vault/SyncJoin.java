@@ -68,8 +68,8 @@ final class SyncJoin {
             return true;
         }
 
-        /** The passphrase opened a slot of a header; nothing else of any file of that epoch was read. An exception ends the search. */
-        default void opened(Envelope.UnlockSlot slot) {
+        /** The passphrase opened a slot of a header, which also names the epoch; nothing else of any file of that epoch was read. An exception ends the search. */
+        default void opened(String epoch, Envelope.UnlockSlot slot) {
         }
 
         /**
@@ -383,7 +383,7 @@ final class SyncJoin {
             tried.add(wrapped);
             try (Secret dataKey = SqliteVault.dataKeyOf(slotKey, seen.slot())) {
                 if (dataKey != null) {
-                    rules.opened(seen.slot());
+                    rules.opened(seen.epoch(), seen.slot());
                     Verified verified = firstGood(seen, dataKey, carriers.stream()
                             .filter(other -> Arrays.equals(other.slot().wrapped(), wrapped)).toList());
                     if (verified != null) {

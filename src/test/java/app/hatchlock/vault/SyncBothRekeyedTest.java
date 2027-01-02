@@ -118,6 +118,7 @@ class SyncBothRekeyedTest extends HeldSlots {
         assertEquals(SyncCycle.Problem.OTHER_KEY, cycle(mac));
         CatchUpPreview found = preview(pc, null, MACS);
         assertTrue(found.concurrent());
+        assertFalse(found.givenUp() || found.formerUnknown());
         String former = device(pc);
 
         CatchUpOutcome outcome = SyncCatchUp.take(pc, found.shown(), secret(MACS), null, null);
@@ -214,22 +215,36 @@ class SyncBothRekeyedTest extends HeldSlots {
         Files.copy(devices.exchange().resolve(fileOf(pc)), kept);
         take(pc, null, MACS);
         assertEquals(null, cycle(pc));
+        CatchUpPreview found = preview(pc, "kept.hlsync", PCS);
+        assertTrue(found.concurrent() && found.givenUp());
+        keepOwn(pc, "kept.hlsync", PCS);
         take(pc, "kept.hlsync", PCS);
         pc = reopen("pc", pc, PCS);
     }
 
-    /** Someone who knows the passphrase that was given up, and the epoch's id, which anyone can read, has another key. */
+    /** Only the slot of exactly that epoch: its id can be copied onto a file with another key, and its slot into a new epoch. */
     @Test
-    void theIdOfTheEpochThatWasGivenUpIsNoPass() throws Exception {
+    void whatWasGivenUpIsNoPassForAnythingElse() throws Exception {
         rekeyBoth();
+        String formerEpoch = pc.liveStateForTest().chain().getFirst();
+        Slot first = slot(pc, SlotKind.MASTER); // of the pc's own re-key
         take(pc, null, MACS);
-        Slot other = slot(pc, SlotKind.MASTER);
         SqliteVault.CatchUpStart start = pc.startCatchUp();
         try {
-            FormerMasters.Former own = start.former().stream().filter(FormerMasters.Former::own).toList().getLast();
+            FormerMasters.Former own = start.former().getLast();
+            assertArrayEquals(first.wrapped(), own.slot().wrapped());
             assertFalse(start.chain().contains(own.epoch()));
-            assertTrue(SyncJoin.isSame(own.slot(), own.slot()));
-            assertFalse(SyncJoin.isSame(own.slot(), new Envelope.UnlockSlot(own.slot().id(), 1, own.slot().params(), other.wrapped())));
+            Envelope.UnlockSlot another = new Envelope.UnlockSlot(own.slot().id(), own.slot().kind(), own.slot().params(), new byte[161]);
+            rules(start, PCS).opened(own.epoch(), own.slot());
+            refused(Reason.FORMER_MASTER, () -> rules(start, PCS).opened(own.epoch(), another));
+            refused(Reason.FORMER_MASTER, () -> rules(start, PCS).opened("0123456789abcdef", own.slot()));
+            SyncCatchUp twice = rules(start, PCS);
+            twice.opened(own.epoch(), own.slot());
+            refused(Reason.FORMER_MASTER, () -> twice.opened("0123456789abcdef", own.slot()));
+
+            FormerMasters.Former before = start.former().getFirst();
+            assertEquals(formerEpoch, before.epoch());
+            refused(Reason.FORMER_MASTER, () -> rules(start, MASTER).opened("0123456789abcdef", before.slot()));
         } finally {
             pc.endCatchUp(start);
         }
@@ -237,6 +252,26 @@ class SyncBothRekeyedTest extends HeldSlots {
             forge(thief, MACS, PCS);
             refused(Reason.FORMER_MASTER, () -> preview(pc, fileOf(thief), PCS));
         }
+    }
+
+    private static SyncCatchUp rules(SqliteVault.CatchUpStart start, String master) {
+        return new SyncCatchUp(start, false, secret(master), null, null, () -> {
+        });
+    }
+
+    @Test
+    void aPassphraseThatWasGivenUpAndCannotBeTriedIsADoubt() throws Exception {
+        KeyFile its = KeyFile.generate(RANDOM);
+        rekey(mac, MASTER, MACS);
+        rekey(pc, MASTER, PCS, null, its);
+        devices.publish(mac);
+        devices.publish(pc);
+        SyncCatchUp.take(pc, SyncCatchUp.preview(pc, null, secret(MACS), null, its).shown(), secret(MACS), null, its);
+        assertEquals(null, cycle(pc));
+        rekey(mac, MACS, "a later one");
+        devices.publish(mac);
+        assertTrue(preview(pc, null, "a later one").formerUnknown());
+        assertFalse(SyncCatchUp.preview(pc, null, secret("a later one"), null, its).formerUnknown());
     }
 
     /** It never knew the former passphrase, which the user is told; joining again would change nothing about that. */
@@ -314,6 +349,9 @@ class SyncBothRekeyedTest extends HeldSlots {
         Files.write(config, then[0]);
         pc = reopen("pc", pc, MACS);
         assertEquals(SyncCycle.Problem.OTHER_KEY, cycle(pc), "its own file with the key that was given up");
+        assertTrue(preview(pc, null, PCS).givenUp(), "which is known all the same");
+        keepOwn(pc, null, PCS);
+        assertEquals(null, cycle(pc));
         try (SqliteVault thief = thiefWith("pc", MACS)) {
             forge(thief, MACS, MASTER);
             refused(Reason.FORMER_MASTER, () -> preview(pc, null, MASTER));
@@ -330,14 +368,13 @@ class SyncBothRekeyedTest extends HeldSlots {
             devices.cycle(third);
             everywhere();
             rekeyBoth();
+            assertEquals(SyncCycle.Problem.OTHER_KEY, cycle(mac));
+            keepOwn(mac, null, PCS);
             take(third, fileOf(mac), MACS);
             assertEquals(SyncCycle.Problem.OTHER_KEY, cycle(third));
             assertTrue(preview(third, null, PCS).concurrent());
             keepOwn(third, null, PCS);
             take(pc, fileOf(mac), MACS);
-            if (!mac.strangers().isEmpty() || cycle(mac) == SyncCycle.Problem.OTHER_KEY) {
-                keepOwn(mac, null, PCS);
-            }
             SyncTakeOverTest.sync(third, pc, mac, third, pc, mac, third, pc);
             same(mac, third);
             same(mac, pc);
