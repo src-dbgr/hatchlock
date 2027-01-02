@@ -316,9 +316,9 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
         });
     }
 
-    /** Before {@link #takeOverRekey}, which gives the vault another key as a re-key does: the same proof. */
-    public void verifyForTakeOver(Rekeyed rekeyed, ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
-        rekeyed.vault.verifyForTakeOver(rekeyed.token, reEntry);
+    /** Before {@link #takeOverRekey}, which gives the vault another key as a re-key does, and {@link #keepOwnRekey}: the same proof. */
+    public void verifyForRekeyed(Rekeyed rekeyed, ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        rekeyed.vault.verifyForRekeyed(rekeyed.token, reEntry);
     }
 
     /**
@@ -562,6 +562,10 @@ public final class SwitchableVault implements VaultService, AutoCloseable {
     /** Never waits: a lock or an unlock that a running operation holds up must not count as earlier. */
     public Moment moment() {
         return new Moment(locks.get(), visits.get());
+    }
+
+    SqliteVault currentForTest() {
+        return current;
     }
 
     /** How often a lock was announced; never waits. */

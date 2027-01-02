@@ -158,8 +158,8 @@ class SyncRekeyApiTest {
         return frame("take", "\u0001", "", own, id, "", master);
     }
 
-    private HttpResponse<String> keep(String id, String master) throws Exception {
-        return frame("keep", id, "", "", master);
+    private HttpResponse<String> keep(String own, String id, String master) throws Exception {
+        return frame("keep", "\u0001", "", own, id, "", master);
     }
 
     private static JsonNode json(HttpResponse<String> response) throws Exception {
@@ -213,7 +213,7 @@ class SyncRekeyApiTest {
         assertEquals("master", found.get("slots").get(0).get("kind").asText());
         assertEquals(2, found.get("recoveryCode").get("sequence").asInt());
         String id = found.get("id").asText();
-        refused(409, "SYNC_REKEY_REFUSED", "ANOTHER_SNAPSHOT", keep(id, MACS)); // it re-keyed nothing itself
+        refused(409, "SYNC_REKEY_REFUSED", "ANOTHER_SNAPSHOT", keep(MASTER, id, MACS)); // it re-keyed nothing itself
 
         assertFalse(refused(401, "WRONG_MASTER", null, take("no such passphrase", id, MACS)).has("of"));
         assertEquals("rekey", refused(401, "WRONG_MASTER", null, take(MASTER, id, "no such passphrase")).get("of").asText());
@@ -237,13 +237,22 @@ class SyncRekeyApiTest {
         start(true);
         JsonNode found = found(MACS);
         assertTrue(found.get("concurrent").asBoolean());
-        assertEquals("KEPT", json(keep(found.get("id").asText(), MACS)).get("result").asText());
+        assertFalse(refused(401, "WRONG_MASTER", null, keep(MACS, found.get("id").asText(), MACS)).has("of"));
+        JsonNode kept = json(keep(OWN, found.get("id").asText(), MACS));
+        assertEquals("KEPT", kept.get("result").asText());
         until(null);
+        lock();
+        assertEquals("KEPT", json(get("/api/sync/rekey/" + kept.get("job").asText())).get("result").asText(), "which names nothing");
+        app.unlockVault(secret(OWN));
         assertEquals(2, app.entries().size());
         refused(409, "SYNC_SETUP_REFUSED", "NO_SNAPSHOT", preview("", MACS));
         JsonNode again = json(preview(found.get("file").asText(), MACS)).get("found");
         assertTrue(again.get("givenUp").asBoolean());
-        assertEquals("TAKEN", json(take(OWN, again.get("id").asText(), MACS)).get("result").asText());
+        lock();
+        app.unlockVault(secret(OWN));
+        refused(409, "SYNC_REKEY_REFUSED", "GONE", take(OWN, again.get("id").asText(), MACS));
+        String id = json(preview(found.get("file").asText(), MACS)).get("found").get("id").asText();
+        assertEquals("TAKEN", json(take(OWN, id, MACS)).get("result").asText());
     }
 
     @Test
@@ -252,7 +261,7 @@ class SyncRekeyApiTest {
         refused(401, "WRONG_MASTER", null, preview("", "no such passphrase"));
         refused(400, "VALUE_REQUIRED", null, preview("", ""));
         refused(409, "SYNC_REKEY_REFUSED", "GONE", take(MASTER, "", MACS));
-        refused(409, "SYNC_REKEY_REFUSED", "GONE", keep("0".repeat(32), MACS));
+        refused(409, "SYNC_REKEY_REFUSED", "GONE", keep(MASTER, "0".repeat(32), MACS));
         JsonNode older = json(preview("", MACS));
         String first = older.get("found").get("id").asText();
         String second = found(MACS).get("id").asText();
@@ -360,6 +369,54 @@ class SyncRekeyApiTest {
         TestVaults.create(app, secret(MASTER));
         refused(409, "VAULT_STATE", null, get(path));
         refused(409, "SYNC_OFF", null, take(MASTER, answer.get("found").get("id").asText(), MACS));
+    }
+
+    /** The write has begun, so the lock, which waits for it, does not prevent it: nobody is told that it ended. */
+    @Test
+    void aLockDuringTheWrite() throws Exception {
+        start(false);
+        String id = found(MACS).get("id").asText();
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch goOn = new CountDownLatch(1);
+        TestVaults.onTakeOver(app, "verified", () -> {
+            writing.countDown();
+            try {
+                goOn.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        server.joinAnswers(Duration.ofMillis(300));
+        java.util.concurrent.FutureTask<HttpResponse<String>> take = new java.util.concurrent.FutureTask<>(() -> take(MASTER, id, MACS));
+        Thread.ofPlatform().daemon().start(take);
+        String path;
+        try {
+            writing.await();
+            app.announceLock();
+            HttpResponse<String> answer = take.get();
+            assertEquals(202, answer.statusCode(), answer.body());
+            path = "/api/sync/rekey/" + JSON.readTree(answer.body()).get("job").asText();
+            assertEquals("RUNNING", json(get(path)).get("result").asText());
+        } finally {
+            goOn.countDown();
+        }
+        JsonNode ended = json(ended(path));
+        assertEquals("TAKEN", ended.get("result").asText());
+        assertTrue(ended.get("taken").isNull());
+        app.lockVault();
+        app.unlockVault(secret(MACS));
+    }
+
+    @Test
+    void whenThisComputerCannotGoOnWithIt() throws Exception {
+        start(false);
+        String id = found(MACS).get("id").asText();
+        TestVaults.failAfterTakeOver(app);
+        JsonNode answer = json(take(MASTER, id, MACS));
+        assertEquals("TAKEN", answer.get("result").asText());
+        assertTrue(answer.get("taken").isNull());
+        assertEquals(VaultService.State.LOCKED, app.state());
+        app.unlockVault(secret(MACS));
     }
 
     /** Nothing of it is told after a lock, but that another passphrase opens the vault now. */

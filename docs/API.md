@@ -1278,12 +1278,12 @@ by now, or there is a doubt that the preview did not tell: look again) or `GONE`
 · `409 MERGE_REFUSED` (with `title` if an entry is in the way) · `500 VAULT_STORAGE`. No error has changed anything.
 
 #### `POST /api/sync/rekey/keep` – keep this computer's own one
-The frame of the preview, with the `id` in the place of the file name, after a preview with `concurrent` or `givenUp`. The vault does not change; the other re-key pauses the sync no more. **The other computer has to take
+The frame of `take`, with the re-entry, since somebody at an open app could otherwise end the pause that a real re-key causes; after a preview with `concurrent` or `givenUp`. The vault does not change; the other re-key pauses the sync no more. **The other computer has to take
 this one over**, or the two do not sync. → `200 { "result": "KEPT", … }`; the errors of `take`.
 
 #### `GET /api/sync/rekey/<job>` – what became of one of the three
-→ `RUNNING`, or what the request would have answered, also as an error, until the next one starts. After a lock, or in another vault, `409 VAULT_STATE`; but `TAKEN` with `taken` `null`
-if the vault was taken over. `404`: not the last one. Does not count as activity for the auto-lock.
+→ `RUNNING`, or what the request would have answered, also as an error, until the next one starts. After a lock, or in another vault, a preview answers `409 VAULT_STATE`, and so does a
+`take` or `keep` that the lock prevented. One that is already writing goes on: `RUNNING`, then `TAKEN` with `taken` `null`, or `KEPT`. `404`: not the last one. Does not count as activity for the auto-lock.
 
 #### `POST /api/sync/leave` – stop syncing on this computer
 Body `{ "tellOthers": true }`: brings the last changes to the others, marks this computer as removed for them, then forgets the folder. `false`

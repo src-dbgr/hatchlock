@@ -6830,11 +6830,12 @@ public final class SqliteVault implements VaultService, AutoCloseable {
     }
 
     /**
-     * Who takes another computer's re-key over gives the vault another key, as by a re-key, and proves the same.
+     * Who takes another computer's re-key over gives the vault another key, as by a re-key, and who decides against it ends the
+     * pause that it causes: both prove the same as for a re-key.
      *
      * @param token as for {@link #startCatchUp(long)}
      */
-    synchronized void verifyForTakeOver(long token, ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+    synchronized void verifyForRekeyed(long token, ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
         requireSyncToken(token);
         requireWritable();
         verifyReEntryOnly(reEntry);
@@ -6998,7 +6999,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         try {
             continueWith(dk, rk, verified.metadata, next[0]);
             keepFormerMasters(formerMasters, own);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
             lockVault(); // never "nothing changed" here: the next unlock reads the file and the local files as they are
             throw new TakenOverException("The vault was taken over from the other computer, but Hatchlock could not continue with it ("
                     + e.getMessage() + "). Unlock it with the new master passphrase.", e);

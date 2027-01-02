@@ -42,6 +42,42 @@ public final class TestVaults {
         RekeyTest.rekey(vault, from, to, null, null, false);
     }
 
+    /** Runs something at a step of a take-over ({@link SqliteVault#takeOverHooksForTest}) of the open vault. */
+    public static void onTakeOver(SwitchableVault app, String step, Runnable run) {
+        app.currentForTest().takeOverHooksForTest(n -> {
+        }, now -> {
+            if (now.equals(step)) {
+                run.run();
+            }
+        });
+    }
+
+    /** From now on this computer cannot go on with a vault that it took over. */
+    public static void failAfterTakeOver(SwitchableVault app) {
+        app.currentForTest().syncEvents(new SqliteVault.SyncEvents() {
+            @Override
+            public void unlocked() {
+            }
+
+            @Override
+            public void committed() {
+            }
+
+            @Override
+            public void merged() {
+                throw new AssertionError("unforeseen");
+            }
+
+            @Override
+            public void slotChanges() {
+            }
+
+            @Override
+            public void locked() {
+            }
+        });
+    }
+
     public static void changeMaster(SqliteVault vault, String from, String to) throws Exception {
         vault.setMaster(new ReEntry.Master(app.hatchlock.crypto.Secret.fromPassphrase(from.toCharArray()), null),
                 app.hatchlock.crypto.Secret.fromPassphrase(to.toCharArray()), null);

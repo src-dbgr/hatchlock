@@ -527,8 +527,11 @@ final class ApiHandler implements HttpHandler {
     private record ShownRekey(String id, app.hatchlock.vault.CatchUpPreview.Shown shown, SwitchableVault.Moment when) {
     }
 
-    /** @param id what the page asks for it by: another tab may have started the last one */
-    private record RekeyJob(String id, SwitchableVault.Moment asked, SlowJob<OtherRekeyDto> work) {
+    /**
+     * @param id      what the page asks for it by: another tab may have started the last one
+     * @param decides whether it changes something, which a lock that is only announced does not prevent any more
+     */
+    private record RekeyJob(String id, boolean decides, SwitchableVault.Moment asked, SlowJob<OtherRekeyDto> work) {
     }
 
     /** {@code /api/sync/rekey…}, unless it failed; {@code found} only for {@code FOUND}, {@code taken} only for {@code TAKEN}. */
@@ -1053,6 +1056,17 @@ final class ApiHandler implements HttpHandler {
         // before anything waits for the vault: a lock from now on ends the join
         SwitchableVault.Moment asked = vaults != null && (route.equals("POST " + JOIN_PATH)
                 || route.startsWith("POST " + REKEY_PATH)) ? vaults.moment() : null;
+        // before anything asks for the state of the vault, which has to wait while a take-over writes
+        Matcher rekey = REKEY_JOB_PATH.matcher(path);
+        if (rekey.matches() && method.equals("GET")) {
+            requireVaults();
+            RekeyJob last = rekeyJob;
+            if (last == null || !last.id().equals(rekey.group(1))) {
+                throw new NotFoundException();
+            }
+            sendRekey(exchange, last, java.time.Duration.ZERO);
+            return;
+        }
         if (!ALWAYS.contains(route)) {
             VaultService.State current = vault.state();
             if (current == VaultService.State.RECOVERING && !RECOVERING_ROUTES.contains(route)) {
@@ -1226,8 +1240,8 @@ final class ApiHandler implements HttpHandler {
                 }
             }
             case "POST /api/sync/rekey/preview" -> previewRekey(exchange, asked);
-            case "POST /api/sync/rekey/take" -> takeRekey(exchange, asked);
-            case "POST /api/sync/rekey/keep" -> keepOwnRekey(exchange, asked);
+            case "POST /api/sync/rekey/take" -> decideRekey(exchange, asked, true);
+            case "POST /api/sync/rekey/keep" -> decideRekey(exchange, asked, false);
             case "GET /api/sync/slots" -> {
                 requireVaults();
                 requireUnlocked();
@@ -1262,16 +1276,6 @@ final class ApiHandler implements HttpHandler {
 
     private void routeEntry(HttpExchange exchange, String method, String path)
             throws IOException, WrongMasterException, WrongKeyFileException {
-        Matcher rekey = REKEY_JOB_PATH.matcher(path);
-        if (rekey.matches() && method.equals("GET")) {
-            requireVaults();
-            RekeyJob last = rekeyJob;
-            if (last == null || !last.id().equals(rekey.group(1))) {
-                throw new NotFoundException();
-            }
-            sendRekey(exchange, last, java.time.Duration.ZERO);
-            return;
-        }
         Matcher rotation = ROTATION_PATH.matcher(path);
         if (rotation.matches() && method.equals("POST")) {
             requireUnlocked();
@@ -1754,7 +1758,7 @@ final class ApiHandler implements HttpHandler {
         }
 
         /** Runs on a thread of its own, which owns the secrets from now on, since the folder may hang; this waits for a while. */
-        void start(HttpExchange exchange, RekeyStep step) throws IOException, WrongMasterException, WrongKeyFileException {
+        void start(HttpExchange exchange, boolean decides, RekeyStep step) throws IOException, WrongMasterException, WrongKeyFileException {
             String id = randomId();
             RekeyJob started;
             synchronized (ApiHandler.this) {
@@ -1762,7 +1766,7 @@ final class ApiHandler implements HttpHandler {
                     throw rekeying();
                 }
                 handedOver = true; // it wipes them also if it cannot start
-                started = new RekeyJob(id, asked, SlowJob.start("hatchlock-rekey", () -> step.run(id), this::wipe, vaults::lockCount, asked.locks()));
+                started = new RekeyJob(id, decides, asked, SlowJob.start("hatchlock-rekey", () -> step.run(id), this::wipe, vaults::lockCount, asked.locks()));
                 rekeyJob = started;
             }
             sendRekey(exchange, started, joinAnswers);
@@ -1794,7 +1798,7 @@ final class ApiHandler implements HttpHandler {
             String file = text(frame, 0);
             request.readTheirs(frame, 1, 3);
             request.formerKeyFile = request.keep(keyFile(frame, 2));
-            request.start(exchange, job -> {
+            request.start(exchange, false, job -> {
                 shownRekey = null;
                 app.hatchlock.vault.CatchUpPreview found = vaults.previewRekey(request.vault, file, request.master, request.keyFile, request.formerKeyFile);
                 String id = randomId();
@@ -1804,8 +1808,14 @@ final class ApiHandler implements HttpHandler {
         }
     }
 
-    /** Frame: a re-entry (three fields), (4) the id of the preview, (5) the key file of the other master passphrase, (6) that passphrase. */
-    private void takeRekey(HttpExchange exchange, SwitchableVault.Moment asked) throws IOException, WrongMasterException, WrongKeyFileException {
+    /**
+     * Frame: a re-entry (three fields), (4) the id of the preview, (5) the key file of the other master passphrase, (6) that passphrase.
+     *
+     * @param take whether the other computer's re-key is taken over, which gives the vault another key. Else this computer's own one is kept: then
+     *             nothing of the other one pauses the sync any more, which somebody at an open app must not bring about either
+     */
+    private void decideRekey(HttpExchange exchange, SwitchableVault.Moment asked, boolean take)
+            throws IOException, WrongMasterException, WrongKeyFileException {
         requireVaults();
         requireUnlocked();
         int next = ReEntryFields.MASTER_FIELDS;
@@ -1815,27 +1825,16 @@ final class ApiHandler implements HttpHandler {
             request.wipes.add(reEntry::close);
             request.readTheirs(frame, next + 1, next + 2);
             request.formerKeyFile = reEntry.master().keyFile();
-            vaults.verifyForTakeOver(request.vault, reEntry.reEntry());
-            request.start(exchange, job -> {
-                app.hatchlock.vault.CatchUpOutcome taken = vaults.takeOverRekey(request.vault, shown.shown(), request.master, request.keyFile, request.formerKeyFile);
+            vaults.verifyForRekeyed(request.vault, reEntry.reEntry());
+            request.start(exchange, true, job -> {
+                RekeyTakenDto taken = null;
+                if (take) {
+                    taken = RekeyTakenDto.of(vaults.takeOverRekey(request.vault, shown.shown(), request.master, request.keyFile, request.formerKeyFile));
+                } else {
+                    vaults.keepOwnRekey(request.vault, shown.shown(), request.master, request.keyFile, request.formerKeyFile);
+                }
                 shownRekey = null;
-                return new OtherRekeyDto("TAKEN", job, null, RekeyTakenDto.of(taken));
-            });
-        }
-    }
-
-    /** Frame: (1) the id of the preview, the rest as for the preview. The vault does not change. */
-    private void keepOwnRekey(HttpExchange exchange, SwitchableVault.Moment asked) throws IOException, WrongMasterException, WrongKeyFileException {
-        requireVaults();
-        requireUnlocked();
-        try (SecretFrame frame = readFrame(exchange, 4); RekeyRequest request = new RekeyRequest(asked)) {
-            ShownRekey shown = requireShown(text(frame, 0), asked);
-            request.readTheirs(frame, 1, 3);
-            request.formerKeyFile = request.keep(keyFile(frame, 2));
-            request.start(exchange, job -> {
-                vaults.keepOwnRekey(request.vault, shown.shown(), request.master, request.keyFile, request.formerKeyFile);
-                shownRekey = null;
-                return new OtherRekeyDto("KEPT", job, null, null);
+                return new OtherRekeyDto(take ? "TAKEN" : "KEPT", job, null, taken);
             });
         }
     }
@@ -1872,10 +1871,12 @@ final class ApiHandler implements HttpHandler {
         } catch (Exception e) {
             failure = e;
         }
-        boolean taken = failure instanceof app.hatchlock.vault.TakenOverException || done != null && done.result().equals("TAKEN");
         if (!vaults.moment().equals(job.asked())) { // an outcome names computers and entries of that vault
-            if (taken) { // but from now on another passphrase opens it
-                Http.sendJson(exchange, 200, new OtherRekeyDto("TAKEN", job.id(), null, null));
+            String bare = failure instanceof app.hatchlock.vault.TakenOverException ? "TAKEN"
+                    : job.decides() && done != null ? done.result()
+                    : job.decides() && failure == null ? "RUNNING" : null; // a lock that is announced waits for a write that began before
+            if (bare != null) {
+                Http.sendJson(exchange, bare.equals("RUNNING") && !longest.isZero() ? 202 : 200, new OtherRekeyDto(bare, job.id(), null, null));
             } else {
                 Http.sendError(exchange, 409, "The app was locked meanwhile", Code.VAULT_STATE.name(),
                         Map.of("state", VaultService.State.LOCKED.name()));
