@@ -390,6 +390,11 @@ public final class Commands {
                 needs.what(), needs.minimum());
     }
 
+    /** Every command. */
+    static java.util.Collection<Command> all() {
+        return COMMANDS.values();
+    }
+
     public static Optional<Command> find(String name) {
         return Optional.ofNullable(COMMANDS.get(name));
     }
