@@ -47,6 +47,7 @@ hatch sync enable ~/Dropbox family          # sync the vault through a folder (a
 hatch sync join ~/Dropbox/family --vault family  # on another computer: add that vault
 hatch sync now                              # take in the others' changes, bring this computer's there
 hatch sync status                           # also: devices, conflicts, leave
+hatch sync rekeyed                          # the vault was re-keyed on another computer: look at it, take it over
 hatch rekey                                 # something leaked: new data key, master and recovery code
 hatch rotation                              # after a re-key: the entries whose passwords to change
 hatch rotation done github                  # ... checked off once changed at the site; then: hatch rotation forget
@@ -77,14 +78,18 @@ An option a command does not use is an error, not ignored.
   SHA-512) before `hatch save` writes anything; a damaged one is refused on its own and the rest of
   the vault stays usable.
 - **Folder sync** (`hatch sync`, see [Sync a vault between your computers](user-guide.md#sync-a-vault-between-your-computers)):
-  on the command line a vault syncs only while `hatch sync enable`, `join`, `now` or `leave` runs; the app syncs by itself while
-  the vault is open. These four need a terminal, so a script never syncs. `enable` takes the sync folder, `join` the vault's own
+  on the command line a vault syncs only while `hatch sync enable`, `join`, `now`, `rekeyed`, `ignore` or `leave` runs; the app syncs by itself while
+  the vault is open. These need a terminal, so a script never syncs. `enable` takes the sync folder, `join` the vault's own
   folder inside it. `enable` never starts a second folder for a vault that syncs already. `now` ends with 0 only if this computer's changes are in the folder and everything there was taken in; else
   with 1 and the reason. `status`, `devices` and `conflicts` do not look into the folder. If this computer's own file there
   cannot be read, or another one's is being written, a sync waits up to two minutes. New computers and changed unlock methods are confirmed in the app.
   `devices` says when each computer made the latest state that this vault holds, and warns after 14 days without one.
   `devices remove <computer>` takes another computer out of the sync for good, after it took in what that one put into the folder;
   it needs a terminal too. A computer in someone else's hands can still open the copies it has: then also re-key the vault.
+  If a file in the folder is made with a key that this vault does not know, `now` and `status` name it, and nothing of the other computers is taken in
+  until you decide. `rekeyed` asks for the master passphrase chosen at the re-key (`--new-keyfile` for its key file, if it is another one than that of
+  `--keyfile`), shows what the file says and what would change, and only then asks whether to take it over; if both computers re-keyed, which one stays.
+  `ignore <file>` goes on without a file that none of you made. Neither has a `--yes`.
 - **Order of `hatch list`:** `--sort name` (A–Z) or `-name` (Z–A) sorts as people do in the
   language of the system: umlauts with their letter ("Ärzte" with the A), case ignored, numbers by
   their value ("Bank 2" before "Bank 10"). `created`/`-created` sorts by when an entry was created,

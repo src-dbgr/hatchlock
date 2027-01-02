@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SyncCliTest {
 
     private static final String MASTER = "a long master passphrase";
+    private static final String NEXT = "a new master passphrase";
     private static final SecureRandom RANDOM = new SecureRandom();
 
     @TempDir
@@ -87,7 +88,11 @@ class SyncCliTest {
     }
 
     private Run sync(String computer, boolean interactive, List<String> typed, String... words) {
-        ScriptedTerminal terminal = new ScriptedTerminal(Stream.concat(Stream.of(MASTER), typed.stream()).toArray(String[]::new));
+        return sync(computer, MASTER, interactive, typed, words);
+    }
+
+    private Run sync(String computer, String master, boolean interactive, List<String> typed, String... words) {
+        ScriptedTerminal terminal = new ScriptedTerminal(Stream.concat(Stream.of(master), typed.stream()).toArray(String[]::new));
         try (SqliteVault vault = SqliteVault.open(folder(computer).fileOf("vault"), new FastTestKdf(), RANDOM, interactive)) {
             int code = new VaultCli(terminal, vault, RANDOM, new VaultHint(folder(computer), "vault", false))
                     .interactive(interactive).run(arguments(words));
@@ -195,7 +200,8 @@ class SyncCliTest {
     @Test
     void wrongUsageIsSaidBeforeThePassphraseIsAskedFor() {
         for (String[] words : List.of(new String[]{"nonsense"}, new String[]{"enable"}, new String[]{"now", "x"},
-                new String[]{"now", "--at-once"}, new String[]{"status", "--label", "x"}, new String[]{"now", "--file", "x"})) {
+                new String[]{"now", "--at-once"}, new String[]{"ignore"}, new String[]{"ignore", "x", "--yes"}, new String[]{"rekeyed", "x"},
+                new String[]{"rekeyed", "--yes"}, new String[]{"now", "--new-keyfile", "x"}, new String[]{"status", "--label", "x"}, new String[]{"now", "--file", "x"})) {
             Run run = sync("mac", words);
             assertEquals(VaultCli.USAGE, run.code(), String.join(" ", words));
             assertEquals(List.of(), run.terminal().prompts);
@@ -414,6 +420,7 @@ class SyncCliTest {
     void joinChecksHowItWasTyped() {
         assertTrue(SyncCli.joinRefusal(arguments("join"), false).isPresent());
         assertTrue(SyncCli.joinRefusal(arguments("join", "x", "--at-once"), false).isPresent());
+        assertTrue(SyncCli.joinRefusal(arguments("join", "x", "--new-keyfile", "y"), false).isPresent());
         assertTrue(SyncCli.joinRefusal(arguments("join", "x"), true).isPresent());
         assertTrue(SyncCli.joinRefusal(arguments("join", "x", "--file", "y"), false).isEmpty());
     }
@@ -439,11 +446,14 @@ class SyncCliTest {
                     .failed("not everything there could be taken in"); // as what the pc changes does not arrive
             assertTrue(String.join("\n", now.output).contains("seems not to have taken over the re-key yet"), now.output::toString);
         }
-        sync("pc", "now").failed("take it over in the app");
+        sync("pc", "now").failed("hatch sync rekeyed");
     }
 
     private Run rekey(String computer) {
-        String next = "a new master passphrase";
+        return rekey(computer, NEXT);
+    }
+
+    private Run rekey(String computer, String next) {
         ScriptedTerminal terminal = new ScriptedTerminal("y", MASTER, next, next, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP, "n");
         try (SqliteVault vault = SqliteVault.open(folder(computer).fileOf("vault"), new FastTestKdf(), RANDOM, true)) {
             return new Run(new VaultCli(terminal, vault, RANDOM, new VaultHint(folder(computer), "vault", false)).interactive(true)
@@ -471,7 +481,348 @@ class SyncCliTest {
         try (SqliteVault vault = SqliteVault.open(folder("mac").fileOf("vault"), new FastTestKdf(), RANDOM, true)) {
             new VaultCli(terminal, vault, RANDOM, new VaultHint(folder("mac"), "vault", false)).interactive(true).run(arguments("now"));
         }
-        sync("pc", "now").failed("take it over in the app");
+        sync("pc", "now").failed("hatch sync rekeyed");
         rekey("pc").ok().says("already has another key").says("sync folder now: hatch sync now");
+    }
+
+    // ---- a file with another key
+
+    private void add(String computer, String master, String site) throws Exception {
+        try (SqliteVault vault = SqliteVault.open(folder(computer).fileOf("vault"), new FastTestKdf(), RANDOM)) {
+            vault.unlockVault(Secret.fromPassphrase(master.toCharArray()));
+            vault.add(new EntryDraft(site, "", "user", ""), PasswordPolicy.DEFAULT);
+        }
+    }
+
+    private List<String> sites(String computer, String master) throws Exception {
+        try (SqliteVault vault = SqliteVault.open(folder(computer).fileOf("vault"), new FastTestKdf(), RANDOM)) {
+            vault.unlockVault(Secret.fromPassphrase(master.toCharArray()));
+            return vault.entries().stream().map(entry -> entry.draft().site()).sorted().toList();
+        }
+    }
+
+    private Run rekeyed(String computer, String... typed) {
+        return sync(computer, List.of(typed), "rekeyed");
+    }
+
+    /** The mac re-keyed the vault, and the pc has found out. */
+    private void theMacReKeyed() throws Exception {
+        twoComputers();
+        sync("mac", "now").ok();
+        rekey("mac").ok();
+        sync("mac", NEXT, true, List.of(), "now");
+        sync("pc", "now").failed("hatch sync rekeyed").failed("hatch sync ignore <file>");
+    }
+
+    @Test
+    void theOtherComputersReKeyIsTakenOverAndBothSyncAgain() throws Exception {
+        twoComputers();
+        sync("mac", "now").ok();
+        rekey("mac").ok();
+        add("mac", NEXT, "mac.example");
+        sync("mac", NEXT, true, List.of(), "now");
+        sync("pc", "now").failed("another computer");
+        add("pc", MASTER, "pc.example");
+        edit("pc", "changed here");
+        String pc = deviceOf("pc", "pc", MASTER);
+
+        Run declined = rekeyed("pc", NEXT, "n").ok().says("nobody vouches").says("Made by:    \"mac\", 20").says("Re-keyed:   20")
+                .says("master passphrase, recovery code 2").says("only this computer has, which are added: 1").says("as a second one: 1")
+                .says("No backup is made").says("Nothing changed.");
+        assertFalse(declined.text().contains("cannot rule out"), declined::text);
+        assertFalse(declined.text().contains("Which one stays"), declined::text);
+        assertEquals(List.of("a.example", "pc.example"), sites("pc", MASTER));
+
+        Run taken = rekeyed("pc", NEXT, "y").says("only the master passphrase chosen at the re-key opens this vault")
+                .says("Destroy the former sheet").says("They are on the rotation list").says("  pc.example (user)").says("  a.example (user)")
+                .says("Backups of this vault");
+        assertEquals(VaultCli.OK, taken.code(), () -> taken.errors() + taken.text());
+        assertEquals(List.of("a.example", "a.example", "mac.example", "pc.example"), sites("pc", NEXT));
+        sync("pc", "status").failed("Wrong master passphrase");
+
+        sync("mac", NEXT, true, List.of(), "now").failed("not everything").says(pc + ".hlsync: made with a former key");
+        assertEquals(List.of("a.example", "a.example", "mac.example", "pc.example"), sites("mac", NEXT));
+        taken.says(pc + ".hlsync: this computer's own file from before").says("hatch sync devices remove " + pc + " --at-once");
+        sync("mac", NEXT, true, List.of("y"), "devices", "remove", pc, "--at-once").ok();
+        sync("mac", NEXT, true, List.of(), "now").ok();
+        sync("pc", NEXT, true, List.of(), "now").ok();
+    }
+
+    @Test
+    void whatIsNoReKeyOfThisVaultIsRefusedWithAWayOn() throws Exception {
+        twoComputers();
+        rekeyed("pc", NEXT).failed("No file in the sync folder is made with a key that this vault does not know").failed("Nothing was changed.");
+        rekey("mac").ok();
+        sync("mac", NEXT, true, List.of(), "now");
+        rekeyed("pc", "none of them at all").failed("opens no re-keyed vault");
+        sync("pc", "none of them at all", true, List.of(NEXT, "y"), "rekeyed").failed("Wrong master passphrase");
+        assertEquals(List.of("a.example"), sites("pc", MASTER));
+        sync("pc", false, List.of(NEXT, "y"), "rekeyed").failed("needs a terminal");
+    }
+
+    /** Whoever knows the former secrets can make a file that opens with them. */
+    @Test
+    void aFileThatOpensWithTheFormerPassphraseIsNotTakenOver() throws Exception {
+        theMacReKeyed();
+        changeMaster("mac", NEXT, MASTER);
+        sync("mac", MASTER, true, List.of(), "now");
+        Run run = rekeyed("pc", MASTER, "y", "y").failed("from before the re-key").failed("Nothing was changed.");
+        assertFalse(run.text().contains("was found"), run::text);
+    }
+
+    private void changeMaster(String computer, String from, String to) throws Exception {
+        try (SqliteVault vault = SqliteVault.open(folder(computer).fileOf("vault"), new FastTestKdf(), RANDOM);
+             Secret old = Secret.fromPassphrase(from.toCharArray()); Secret next = Secret.fromPassphrase(to.toCharArray())) {
+            vault.unlockVault(old);
+            vault.setMaster(new app.hatchlock.vault.ReEntry.Master(old, null), next, null);
+        }
+    }
+
+    private static final String PCS = "the one that the pc got";
+
+    private void bothReKeyed() throws Exception {
+        twoComputers();
+        sync("mac", "now").ok();
+        rekey("mac").ok();
+        sync("mac", NEXT, true, List.of(), "now");
+        rekey("pc", PCS).ok();
+        sync("pc", PCS, true, List.of(), "now").failed("another computer");
+    }
+
+    @Test
+    void ifBothReKeyedTheUserPicksTheOtherOne() throws Exception {
+        bothReKeyed();
+        String file = deviceOf("pc", "pc", PCS) + ".hlsync";
+        sync("pc", PCS, true, List.of(NEXT, "y"), "rekeyed").ok().says("re-keyed on this computer too").says("Nothing changed.");
+        assertEquals(List.of("a.example"), sites("pc", PCS));
+        sync("pc", PCS, true, List.of(NEXT, "other"), "rekeyed").ok().says("Taken over.").says("have it ignored there");
+        assertEquals(List.of("a.example"), sites("pc", NEXT));
+        sync("mac", NEXT, true, List.of(), "now").failed("another computer");
+        sync("mac", NEXT, true, List.of("y"), "ignore", file).says("The sync goes on without this file.");
+        assertFalse(sync("mac", NEXT, true, List.of(), "status").ok().text().contains("another key"));
+    }
+
+    @Test
+    void ifBothReKeyedTheUserPicksThisOne() throws Exception {
+        bothReKeyed();
+        Run kept = sync("pc", PCS, true, List.of(NEXT, "this"), "rekeyed").says("This computer's re-key stays");
+        assertFalse(kept.text().contains("Taken over."), kept::text);
+        assertFalse(sync("pc", PCS, true, List.of(), "status").ok().text().contains("another computer"));
+        sync("pc", PCS, true, List.of(), "rekeyed").failed("Input ended");
+        String file = deviceOf("mac", "pc", PCS) + ".hlsync";
+        sync("pc", PCS, true, List.of(NEXT, ""), "rekeyed", "--file", file).ok().says("you decided against this re-key before").says("Nothing changed.");
+        sync("mac", NEXT, true, List.of(PCS, "other"), "rekeyed").says("Taken over.");
+        assertEquals(List.of("a.example"), sites("mac", PCS));
+    }
+
+    private String deviceOf(String label, String on, String master) {
+        return sync(on, master, true, List.of(), "devices").terminal().output.stream().filter(line -> line.contains('"' + label + '"'))
+                .findFirst().orElseThrow().substring(0, 8);
+    }
+
+    private static void keyFile(Path file) {
+        try (app.hatchlock.crypto.KeyFile made = app.hatchlock.crypto.KeyFile.generate(RANDOM)) {
+            made.write(file);
+        }
+    }
+
+    @Test
+    void theKeyFilesOfBothSides() throws Exception {
+        Path own = dir.resolve("own.key");
+        Path next = dir.resolve("next.key");
+        keyFile(own);
+        keyFile(next);
+        twoComputers();
+        sync("mac", "now").ok();
+        ScriptedTerminal terminal = new ScriptedTerminal("y", MASTER, NEXT, NEXT, ScriptedTerminal.GROUP, ScriptedTerminal.GROUP, "n");
+        try (SqliteVault vault = SqliteVault.open(folder("mac").fileOf("vault"), new FastTestKdf(), RANDOM, true)) {
+            new Run(new VaultCli(terminal, vault, RANDOM, new VaultHint(folder("mac"), "vault", false)).interactive(true)
+                    .run(Arguments.parse(new String[] {"rekey", "--new-keyfile", next.toString()})), terminal).ok();
+        }
+        sync("mac", NEXT, true, List.of(), "now", "--keyfile", next.toString());
+        rekeyed("pc", NEXT).failed("--new-keyfile <file>");
+        sync("pc", List.of(NEXT), "rekeyed", "--new-keyfile", own.toString()).failed("another key file");
+        sync("pc", List.of(NEXT, "y"), "rekeyed", "--new-keyfile", next.toString()).ok().says("with a key file").says("Taken over.");
+        sync("pc", NEXT, true, List.of(), "now").failed("Add --keyfile");
+        sync("pc", NEXT, true, List.of(), "now", "--keyfile", next.toString()).ok();
+    }
+
+    @Test
+    void aComputerThatWasRemovedIsToldBeforeItTypesMore() throws Exception {
+        twoComputers();
+        sync("mac", List.of("y"), "devices", "remove", "pc").ok();
+        sync("pc", "now").failed("was removed from the sync");
+        for (String[] words : List.of(new String[] {"rekeyed"}, new String[] {"ignore", "x"})) {
+            Run run = sync("pc", words).failed("was removed from the sync");
+            assertEquals(1, run.terminal().prompts.size(), run.terminal().prompts::toString);
+        }
+    }
+
+    /** A key file that only an earlier master passphrase needs still tells that passphrase. */
+    @Test
+    void aFormerKeyFileThatIsGivenIsTried() throws Exception {
+        Path own = dir.resolve("own.key");
+        keyFile(own);
+        try (SqliteVault vault = SqliteVault.open(folder("mac").fileOf("vault"), new FastTestKdf(), RANDOM); Secret master = master();
+             app.hatchlock.crypto.KeyFile file = app.hatchlock.crypto.KeyFile.read(own)) {
+            vault.unlockVault(master);
+            vault.setMaster(new app.hatchlock.vault.ReEntry.Master(master, null), master, file);
+        }
+        sync("mac", "enable", cloud.toString(), "family", "--label", "mac", "--yes", "--keyfile", own.toString()).ok();
+        join("pc", MASTER, List.of(), "--keyfile", own.toString()).ok();
+        sync("mac", "now", "--keyfile", own.toString()).ok();
+        for (String computer : List.of("mac", "pc")) {
+            ScriptedTerminal terminal = new ScriptedTerminal("y", MASTER, computer + NEXT, computer + NEXT, ScriptedTerminal.GROUP,
+                    ScriptedTerminal.GROUP, "n");
+            try (SqliteVault vault = SqliteVault.open(folder(computer).fileOf("vault"), new FastTestKdf(), RANDOM, true)) {
+                new Run(new VaultCli(terminal, vault, RANDOM, new VaultHint(folder(computer), "vault", false)).interactive(true)
+                        .run(Arguments.parse(new String[] {"rekey", "--no-keyfile", "--keyfile", own.toString()})), terminal).ok();
+            }
+        }
+        sync("mac", "mac" + NEXT, true, List.of(), "now");
+        sync("pc", "pc" + NEXT, true, List.of(), "now").failed("another computer");
+        sync("pc", "pc" + NEXT, true, List.of("mac" + NEXT, "n"), "rekeyed").ok().says("cannot rule out");
+        Run tried = sync("pc", "pc" + NEXT, true, List.of("mac" + NEXT, ""), "rekeyed", "--keyfile", own.toString()).ok().says("was found");
+        assertFalse(tried.text().contains("cannot rule out"), tried::text);
+    }
+
+    // ---- what is told, field by field
+
+    private static final List<String> NAMES = List.of("file\nRun this", "pc\nRun this", "own\nRun this");
+
+    private static app.hatchlock.vault.CatchUpPreview preview(boolean doubts) {
+        List<String> none = List.of();
+        return new app.hatchlock.vault.CatchUpPreview("e".repeat(16), NAMES.get(0), "d".repeat(8), 7, "ab".repeat(32), NAMES.get(1), "2027-01-02T10:00:00Z",
+                "2027-01-01T10:00:00Z", doubts, doubts, doubts, doubts, doubts, new app.hatchlock.vault.RecoveryCodeInfo(9, null), List.of(),
+                doubts ? 11 : 0, doubts ? 12 : 0, doubts ? 13 : 0, doubts, doubts ? List.of(new app.hatchlock.vault.JoinChoiceException.Unopened(
+                        "f".repeat(16), List.of("x"), false)) : List.of(), doubts ? List.of("y") : none, doubts, doubts ? List.of(NAMES.get(2)) : none);
+    }
+
+    /** Every field of the preview has its text, or a reason here why not: a doubt that is added later must not go missing. */
+    @Test
+    void everyDoubtOfThePreviewIsTold() {
+        java.util.Map<String, String> texts = java.util.Map.ofEntries(java.util.Map.entry("file", "File:       file"),
+                java.util.Map.entry("device", "\"pc"), java.util.Map.entry("publishedAt", ", 2027-01-02 "), java.util.Map.entry("rekeyedAt", "Re-keyed:   2027-01-01"),
+                java.util.Map.entry("concurrent", "on this computer too"), java.util.Map.entry("givenUp", "you decided against this re-key before"),
+                java.util.Map.entry("fromRemoved", "that made it was removed"), java.util.Map.entry("thisComputerRemoved", "There, this computer is removed"),
+                java.util.Map.entry("needsKeyFile", "with a key file"), java.util.Map.entry("recoveryCode", "recovery code 9"),
+                java.util.Map.entry("added", "which are added: 11"), java.util.Map.entry("copies", "second one: 12"), java.util.Map.entry("deletedHere", "come back: 13"),
+                java.util.Map.entry("formerUnknown", "cannot rule out"), java.util.Map.entry("others", "1 other state(s)"),
+                java.util.Map.entry("unread", "1 file(s) could not be read"), java.util.Map.entry("tooMany", "more files than Hatchlock looked at"),
+                java.util.Map.entry("earlier", "hold changes that this vault lacks"));
+        // which snapshot it is, for the vault; and the slots, whose own test is the next one
+        List<String> untold = List.of("epoch", "deviceId", "seq", "ident", "slots");
+        ScriptedTerminal all = new ScriptedTerminal();
+        new SyncCli(all, true, new VaultHint(folder("mac"), "vault", false)).show(preview(true));
+        ScriptedTerminal none = new ScriptedTerminal();
+        new SyncCli(none, true, new VaultHint(folder("mac"), "vault", false)).show(preview(false));
+        String told = String.join("\n", all.output);
+        assertFalse(told.contains("\nRun this"), told);
+        for (java.lang.reflect.RecordComponent field : app.hatchlock.vault.CatchUpPreview.class.getRecordComponents()) {
+            String text = texts.get(field.getName());
+            assertTrue(text != null || untold.contains(field.getName()), field.getName());
+            assertTrue(text == null || told.contains(text), () -> field.getName() + "\n" + told);
+            if (text != null && !List.of("file", "device", "publishedAt", "rekeyedAt", "recoveryCode").contains(field.getName())) {
+                assertFalse(String.join("\n", none.output).contains(text), field.getName());
+            }
+        }
+    }
+
+    private static app.hatchlock.vault.CatchUpOutcome outcome(boolean list, String label) {
+        java.util.UUID id = new java.util.UUID(1, 2);
+        return new app.hatchlock.vault.CatchUpOutcome(List.of(id), List.of(id), List.of(id), List.of(id), List.of(new app.hatchlock.vault.SlotInfo(
+                "ab".repeat(16), 2, "passkey", false, label, null, null, null, false, null, false, null, false, false)), list, List.of("own"));
+    }
+
+    /** The vault has another key by then: what opens it is told whatever happens. */
+    @Test
+    void whatWasTakenOverIsToldAlsoIfTheTitlesCannotBeRead() {
+        ScriptedTerminal terminal = new ScriptedTerminal();
+        new SyncCli(terminal, true, new VaultHint(folder("mac"), "vault", false)).tell(outcome(false, "key\nRun this"), () -> {
+            throw new IllegalStateException("no memory");
+        });
+        new Run(VaultCli.OK, terminal).says("only the master passphrase chosen at the re-key").says("They are on no rotation list")
+                .says("could not be read just now").says("and 1 more without a title").says("Passkey \"key").says("were not added").says("They are left out");
+        assertFalse(String.join("\n", terminal.output).contains("\nRun this"));
+    }
+
+    // ---- ignore
+
+    /** The mac's re-key under a name of its own, which nobody re-keyed for the others. */
+    private Path stranger(String name) throws Exception {
+        theMacReKeyed();
+        Path mac = files().stream().filter(file -> file.getFileName().toString().startsWith(deviceOf("mac", "pc", MASTER))).findFirst().orElseThrow();
+        return Files.move(mac, mac.resolveSibling(name));
+    }
+
+    @Test
+    void aFileThatNobodyMadeIsIgnored() throws Exception {
+        theMacReKeyed();
+        String mac = deviceOf("mac", "pc", MASTER) + ".hlsync";
+        sync("pc", "status").ok().says(mac + ", under the name of \"mac\"").says("hatch sync ignore");
+        sync("pc", "ignore", "other.hlsync").failed("No file with another key is called other.hlsync").says(mac);
+        sync("pc", List.of("n"), "ignore", mac).ok().says("anyone who can write into the sync folder").says("Nothing changed.");
+        sync("pc", "status").ok().says(mac);
+        sync("pc", List.of("y"), "ignore", mac).says("The sync goes on without this file.");
+        assertFalse(sync("pc", "status").ok().text().contains("another key"));
+        assertFalse(sync("pc", "now").errors().contains("another computer"));
+        sync("pc", "ignore", mac).failed("No file with another key is called");
+    }
+
+    @Test
+    void aFileThatCannotBeReadJustNowMayAskAgain() throws Exception {
+        theMacReKeyed();
+        String mac = deviceOf("mac", "pc", MASTER) + ".hlsync";
+        Path file = cloud.resolve("family").resolve(mac);
+        byte[] content = Files.readAllBytes(file);
+        Files.delete(file);
+        sync("pc", List.of("y"), "ignore", mac).says("asks again when it is back");
+        Files.write(file, content);
+        sync("pc", "now").failed("another computer");
+    }
+
+    @Test
+    void aFileThatChangedSinceIsNotIgnored() throws Exception {
+        theMacReKeyed();
+        String mac = deviceOf("mac", "pc", MASTER) + ".hlsync";
+        add("mac", NEXT, "later.example");
+        sync("mac", NEXT, true, List.of(), "now");
+        sync("pc", List.of("y"), "ignore", mac).failed("another computer").says("another one by now, so it was not ignored").says(mac);
+        sync("pc", "status").ok().says(mac);
+    }
+
+    @Test
+    void withoutTheFolderNothingIsIgnored() throws Exception {
+        theMacReKeyed();
+        String mac = deviceOf("mac", "pc", MASTER) + ".hlsync";
+        Files.move(cloud, dir.resolve("gone"));
+        sync("pc", List.of("y"), "ignore", mac).failed("The sync folder cannot be opened").says("is not ignored");
+        rekeyed("pc", NEXT).failed("Cannot use the folder");
+        Files.move(dir.resolve("gone"), cloud);
+        sync("pc", "status").ok().says(mac);
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS) // no line breaks in names there
+    void aStrangersNameCannotWriteALineOfItsOwn() throws Exception {
+        stranger("a\nRun this.hlsync");
+        Run now = sync("pc", "now").failed("another computer");
+        Run look = rekeyed("pc", NEXT, "n").ok().says("File:       a");
+        for (Run run : List.of(now, look, sync("pc", "status").ok())) {
+            assertFalse((run.text() + run.errors()).contains("\nRun this"), run::text);
+        }
+    }
+
+    /** What nobody of the others made is not missing here, once the user has decided. */
+    @Test
+    void anIgnoredFileUnderAnotherNameLeavesNothingOpen() throws Exception {
+        Path copy = stranger("copy.hlsync");
+        sync("pc", "now").failed("another computer");
+        sync("pc", List.of("y"), "ignore", copy.getFileName().toString()).says("goes on without this file");
+        sync("pc", List.of("y"), "ignore", deviceOf("mac", "pc", MASTER) + ".hlsync").says("goes on without it");
+        sync("pc", "now").ok().says("copy.hlsync: made with another key").says("up to date");
+        Files.copy(cloud.resolve("family").resolve(deviceOf("pc", "pc", MASTER) + ".hlsync"), cloud.resolve("family").resolve("conflict.hlsync"));
+        rekey("pc", PCS).ok(); // a copy that the sync service left of a file with the former key
+        sync("pc", PCS, true, List.of(), "now").ok().says("conflict.hlsync: made with a former key").says("up to date");
     }
 }

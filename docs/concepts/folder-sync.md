@@ -1221,10 +1221,9 @@ else in its place. Every listed file's header is looked at before any payload is
 well, since the removal mark may be forged too. *Ignore this file* records the SHA-256 (`ignored`, at most 64; files that are together
 larger than the hourly budget for wrong files may be asked about again after a restart); if the file is gone by then, the
 sync just goes on. Not looked at are files beyond the limits of 3.6, and one that could not be read yet; and the pause cannot help
-if the new file is withheld from the start. The way on is the catch-up in the web app's sync
-dialog (below).
+if the new file is withheld from the start. The way on is the catch-up (below).
 
-**As built (steps 2 to 5, in the web app; the command line follows):** `SyncCatchUp` shares the search with a join. It differs from the text above in
+**As built (steps 2 to 5, in the web app and as `hatch sync rekeyed`):** `SyncCatchUp` shares the search with a join. It differs from the text above in
 these points:
 
 * A file of another vault, or one whose epochs do not continue this vault's, is refused by name. It does not end the pause, which only the
@@ -1248,7 +1247,7 @@ these points:
 * The preview also names what was not opened: other unknown epochs (one of them may be later than the one shown), unread files, and
   whether there are too many files. Names and times in it are the file's own claims.
 
-**As built (the catch-up, in the web app; the command line follows):** `SyncCatchUp.take` looks for the snapshot again, with every check of the
+**As built (the catch-up, in the web app and as `hatch sync rekeyed`):** `SyncCatchUp.take` looks for the snapshot again, with every check of the
 preview, and writes only if it is the one that the user was shown (epoch, device, number, content). It differs from the text above in these
 points:
 
@@ -1281,7 +1280,7 @@ slots, and the user picks the epoch to keep. The device whose epoch was not pick
 the chosen one as in 7.2, its own re-key discarded (its new recovery code and master no longer
 apply, and the message says so). Rare; the cost is one more master passphrase to type.
 
-**As built (in the web app; the command line follows):** the preview says `concurrent`, and nothing happens unless the user was shown that.
+**As built (in the web app and as `hatch sync rekeyed`):** the preview says `concurrent`, and nothing happens unless the user was shown that.
 
 * *Keep the other one* is the catch-up (`SyncCatchUp.take`). *Keep this one* (`SyncCatchUp.keepOwn`) changes nothing in the vault.
 * Nobody in the epoch that is kept knows the other one, and its files stay in the folder. So this computer remembers it as given up (`givenUp`
@@ -1494,8 +1493,13 @@ file holds what its device had taken in from others as well, so it never says wh
 ### 9.4 Command line
 
 `hatch sync status`, `hatch sync now`, `hatch sync enable <folder>`, `hatch sync join <folder>`,
-`hatch sync leave`, `hatch sync devices [remove <label>]`, `hatch sync conflicts`, and
+`hatch sync leave`, `hatch sync devices [remove <label>]`, `hatch sync conflicts`,
+`hatch sync rekeyed`, `hatch sync ignore <file>` (7.2, 7.3), and
 `hatch vaults merge <file> <vault>` (8.4). Writing subcommands need a terminal (as the re-key).
+
+**As built:** `rekeyed` proves the master passphrase of this vault again before it asks for the other one, for both answers, and has no `--yes`: what the
+file is has to be seen. This computer's own files from before a take-over stay in the folder (3.7); its syncs do not count them as another computer
+that is behind, while the others list the former id until somebody removes it, which the command says.
 
 ## 10. Limits
 

@@ -6329,6 +6329,17 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return live.chain().contains(header.epochHex()) && !live.epoch().equals(header.epochHex());
     }
 
+    /** The names of this computer's file in the folder: under its id, and under those that it used before. None after a leave. */
+    synchronized Set<String> ownFiles() {
+        FolderSetup setup = identity == null ? null : identity.record().folder();
+        if (setup == null) {
+            return Set.of();
+        }
+        Set<String> files = new HashSet<>(Set.of(app.hatchlock.sync.ExchangeFolder.nameOf(deviceId)));
+        setup.retire().forEach(id -> files.add(app.hatchlock.sync.ExchangeFolder.nameOf(id)));
+        return files;
+    }
+
     /** SHA-256 of the files of an unknown epoch that the user ignores on this computer. */
     synchronized List<String> ignoredFiles() {
         return requireSyncing().ignored();

@@ -2,15 +2,21 @@ package app.hatchlock.cli;
 
 import app.hatchlock.crypto.KeyFile;
 import app.hatchlock.crypto.Secret;
+import app.hatchlock.message.RefusedException;
 import app.hatchlock.sync.SyncSetupException;
+import app.hatchlock.vault.CatchUpOutcome;
+import app.hatchlock.vault.CatchUpPreview;
+import app.hatchlock.vault.CatchUpRefusedException;
 import app.hatchlock.vault.EntryDetails;
 import app.hatchlock.vault.FolderSync;
 import app.hatchlock.vault.HeapCheck;
 import app.hatchlock.vault.JoinChoiceException;
 import app.hatchlock.vault.KeyFileRequiredException;
 import app.hatchlock.vault.ReEntry;
+import app.hatchlock.vault.SlotInfo;
 import app.hatchlock.vault.SwitchableVault;
 import app.hatchlock.vault.SyncDetails;
+import app.hatchlock.vault.TakenOverException;
 import app.hatchlock.vault.VaultDirectory;
 import app.hatchlock.vault.VaultExistsException;
 import app.hatchlock.vault.VaultInUseException;
@@ -26,6 +32,7 @@ import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * {@code hatch sync}: the folder sync from the command line (concept folder-sync 9.4). A command syncs while it runs, never
@@ -37,9 +44,10 @@ import java.util.Set;
 public final class SyncCli {
 
     static final String USAGE = "Usage: hatch sync [status] | now | enable <folder> [<name>] [--label <computer>]"
-            + " | join <folder> [--label <computer>] [--file <file>] | leave [--at-once] | devices [remove <computer>] | conflicts";
+            + " | join <folder> [--label <computer>] [--file <file>] | leave [--at-once] | devices [remove <computer>] | conflicts"
+            + " | rekeyed [--file <file>] [--new-keyfile <file>] | ignore <file>";
     /** What writes the vault or the sync folder; the others only read the vault. */
-    private static final Set<String> WRITING = Set.of("now", "enable", "leave");
+    private static final Set<String> WRITING = Set.of("now", "enable", "leave", "rekeyed", "ignore");
     private static final Set<String> READING = Set.of("", "status", "devices", "conflicts");
     private static final int SHOWN = 20;
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
@@ -63,8 +71,8 @@ public final class SyncCli {
             Map.entry("CANNOT_PUBLISH", "Hatchlock cannot write into the sync folder. Check its free space and your permissions."),
             Map.entry("OTHER_KEY", "A file in the sync folder is made with a key that this vault does not know, as after a re-key on"
                     + " another computer. The changes of the other computers are not taken in; those of this one still go into the folder."
-                    + " If you re-keyed the vault there, take it over in the app (Sync, \"Look at the re-keyed vault\"). If nobody did, have the"
-                    + " file ignored there."),
+                    + " If you re-keyed the vault there, look at it and take it over: hatch sync rekeyed{vault}. If nobody did, someone else put"
+                    + " the file there: hatch sync ignore <file>{vault}"),
             Map.entry("LOCAL_FILES", "Hatchlock cannot read or write its own files on this computer. Check the free space and"
                     + " your permissions."),
             Map.entry("READ_ONLY", "The vault is read-only here, so nothing is synced."));
@@ -77,7 +85,9 @@ public final class SyncCli {
             Map.entry("NOT_DOWNLOADED", "not downloaded yet"),
             Map.entry("UNREADABLE", "cannot be read"),
             Map.entry("OTHER_EPOCH", "made with another key (after a re-key)"),
-            Map.entry("FORMER_KEY", "made with a former key: that computer seems not to have taken over the re-key yet. Do that there in the app (Sync)"),
+            Map.entry("FORMER_KEY", "made with a former key: that computer seems not to have taken over the re-key yet. Do that there: hatch sync rekeyed, or in the"
+                    + " app (Sync). If it has and is listed twice, remove the one with these 8 digits: hatch sync devices remove"),
+            Map.entry(FolderSync.OWN_FORMER_KEY, "this computer's own file from before the vault got another key; it is not read"),
             Map.entry("NEWER_FORMAT", "made by a newer version of Hatchlock: update this one"),
             Map.entry("OLDER", "an older state than the one merged before"),
             Map.entry("OWN_OLDER", "an older state of this computer"),
@@ -104,8 +114,13 @@ public final class SyncCli {
         return WRITING.contains(action(args)) || removes(args);
     }
 
-    /** {@code devices remove <computer>}, which also asks for the master passphrase itself. */
-    static boolean removes(Arguments args) {
+    /** Whether the subcommand needs the master passphrase as it was typed for it, as a re-entry. */
+    static boolean reEnters(Arguments args) {
+        return removes(args) || action(args).equals("rekeyed");
+    }
+
+    /** {@code devices remove <computer>}. */
+    private static boolean removes(Arguments args) {
         return action(args).equals("devices") && args.positional().size() > 1;
     }
 
@@ -118,12 +133,14 @@ public final class SyncCli {
         String action = action(args);
         int words = args.positional().size();
         boolean right = action.equals("enable") ? words == 2 || words == 3
+                : action.equals("ignore") ? words == 2
                 : removes(args) ? words == 3 && args.positional().get(1).equals("remove")
                 : (WRITING.contains(action) || READING.contains(action)) && words <= 1;
         if (!right) {
             return USAGE;
         }
-        String foreign = args.value("--file").isPresent() ? "--file" : args.flag("--at-once") && !action.equals("leave") && !removes(args) ? "--at-once"
+        String foreign = args.value("--file").isPresent() && !action.equals("rekeyed") ? "--file"
+                : args.value("--new-keyfile").isPresent() && !action.equals("rekeyed") ? "--new-keyfile" : args.flag("--at-once") && !action.equals("leave") && !removes(args) ? "--at-once"
                 : args.flag("--yes") && !Set.of("leave", "enable").contains(action) && !removes(args) ? "--yes"
                 : args.value("--label").isPresent() && !action.equals("enable") ? "--label" : null;
         return foreign == null ? null : foreign + " does not apply to hatch sync " + action + ".\n" + USAGE;
@@ -144,11 +161,11 @@ public final class SyncCli {
     /**
      * Runs the subcommand on the open vault.
      *
-     * @param reEntry the master passphrase as it was typed for this command; only for {@link #removes}, else null
-     * @param entries the entries of the vault, for the conflicts
+     * @param reEntry the master passphrase as it was typed for this command; only if {@link #reEnters}, else null
+     * @param entries the entries of the vault, for the conflicts; for {@code rekeyed} also those in the trash
      * @return the exit code
      */
-    int run(Arguments args, FolderSync sync, ReEntry reEntry, java.util.function.Supplier<List<EntryDetails>> entries)
+    int run(Arguments args, FolderSync sync, ReEntry.Master reEntry, java.util.function.Supplier<List<EntryDetails>> entries)
             throws WrongMasterException, WrongKeyFileException {
         try {
             if ("TAKEN_OVER".equals(sync.masterAtUnlock())) {
@@ -164,6 +181,8 @@ public final class SyncCli {
                 case "now" -> now(sync);
                 case "enable" -> enable(args, sync);
                 case "leave" -> leave(args, sync);
+                case "rekeyed" -> rekeyed(args, sync, reEntry, entries);
+                case "ignore" -> ignore(args, sync);
                 default -> throw new IllegalArgumentException(USAGE);
             };
         } catch (SyncSetupException e) {
@@ -190,7 +209,7 @@ public final class SyncCli {
             }
             if (sync.isPausedByAnotherKey()) {
                 terminal.warning("A file in the sync folder already has another key. If you re-keyed this vault on another computer, press Ctrl+C and take"
-                        + " that one over in the app (Sync). If you re-key here as well, only one of the two can stay.");
+                        + " that one over: hatch sync rekeyed" + hint.option() + ". If you re-key here as well, only one of the two can stay.");
             }
             terminal.warning("This vault syncs. Changes of another computer that have not arrived here are lost if that computer is gone: Ctrl+C,"
                     + " then hatch sync now" + hint.option() + ", brings them first. What is changed there until it takes the re-key over is protected by"
@@ -205,7 +224,8 @@ public final class SyncCli {
         terminal.warning("Your other computers do not know of the re-key yet and go on with the former key. Bring it into the sync folder now: "
                 + (heard ? "hatch sync now" + hint.option() : "hatch sync leave --at-once" + hint.option() + ", then set the sync up again through the"
                         + " same folder: hatch sync enable <folder> <name>" + hint.option()));
-        terminal.info("Then take it over on each of them in the app: Sync, \"Look at the re-keyed vault\", with the new master passphrase. Your sync"
+        terminal.info("Then take it over on each of them, with the new master passphrase: hatch sync rekeyed, or in the app (Sync, \"Look at the"
+                + " re-keyed vault\"). Your sync"
                 + " service may keep earlier files of the folder; they still open with the former secrets.");
     }
 
@@ -228,6 +248,10 @@ public final class SyncCli {
                     ? "Changes made here may not be in the folder yet: hatch sync now" + hint.option()
                     : "Nothing was changed here since this computer last made a file for the folder. Whether it arrived, and what"
                             + " the others changed, only a sync tells: hatch sync now" + hint.option());
+            if (sync.isPausedByAnotherKey()) {
+                terminal.warning(problem("OTHER_KEY", null));
+                pausing(sync);
+            }
         }
         waiting(sync);
         return VaultCli.OK;
@@ -326,9 +350,15 @@ public final class SyncCli {
                     + " [<name>]" + hint.option());
         }
         terminal.info("Syncing ... (Ctrl+C ends it if the folder does not answer)");
-        FolderSync.Outcome outcome = sync.now(this::waitsForFile);
+        return finish(sync, sync.now(this::waitsForFile));
+    }
+
+    private int finish(FolderSync sync, FolderSync.Outcome outcome) {
         tell(outcome, true);
         if (outcome.problem() != null) {
+            if (outcome.problem().equals("OTHER_KEY")) {
+                pausing(sync);
+            }
             terminal.error(problem(outcome.problem(), outcome.detail()));
             return VaultCli.FAILED;
         }
@@ -339,6 +369,18 @@ public final class SyncCli {
         }
         terminal.info("This vault and the folder are up to date.");
         return VaultCli.OK;
+    }
+
+    /** The files that wait for the user's decision, by the names that {@code ignore} takes. */
+    private void pausing(FolderSync sync) {
+        terminal.warning("Files with another key:");
+        sync.pausing().forEach(file -> terminal.warning("  " + shown(sync, file)));
+    }
+
+    private static String shown(FolderSync sync, SyncDetails.Pausing file) {
+        String label = sync.details().devices().stream().filter(device -> device.id().equals(file.device())).findFirst()
+                .map(device -> ", under the name of " + name(device.label())).orElse("");
+        return Printable.of(file.file()) + label;
     }
 
     private void waitsForFile() {
@@ -499,10 +541,7 @@ public final class SyncCli {
      * in first; if that fails, only {@code --at-once} goes on.
      */
     private int remove(Arguments args, FolderSync sync, ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
-        String ended = sync.standing().problem();
-        if (ended != null) {
-            throw new IllegalStateException(problem(ended, null));
-        }
+        requireNotEnded(sync);
         int code = now(sync); // also tells which computers there are
         if (sync.standing().problem() != null) {
             return code; // this computer learned right now that it was removed itself, and said so
@@ -556,6 +595,293 @@ public final class SyncCli {
         return found.getFirst();
     }
 
+    // ---- a file with another key (concept folder-sync 7.2, 7.3)
+
+    private int ignore(Arguments args, FolderSync sync) {
+        requireNotEnded(sync);
+        String wanted = args.positional().get(1);
+        List<SyncDetails.Pausing> pausing = sync.pausing();
+        List<SyncDetails.Pausing> found = pausing.stream().filter(one -> one.file().equals(wanted)).toList();
+        if (found.isEmpty()) { // a name that cannot be typed as it is
+            found = pausing.stream().filter(one -> Printable.of(one.file()).equals(wanted)).toList();
+        }
+        if (found.size() != 1) {
+            if (!pausing.isEmpty()) {
+                pausing(sync);
+            }
+            throw new IllegalArgumentException((found.isEmpty() ? "No file with another key is called " : "Several files with another key are called ")
+                    + Printable.of(wanted) + ", as far as the last sync found. Nothing was changed. To look again: hatch sync now" + hint.option());
+        }
+        SyncDetails.Pausing file = found.getFirst();
+        terminal.info(shown(sync, file));
+        terminal.info("This file is made with another key, as after a re-key on another computer. But anyone who can write into the sync folder can"
+                + " put such a file there. If it is ignored, the sync goes on without it. If the file changes, Hatchlock asks again.");
+        terminal.warning("Only do this if nobody re-keyed this vault on another computer. After a re-key because something leaked, whoever has the"
+                + " old key could otherwise slip changes into this vault.");
+        if (!terminal.readLine("Ignore this file? [y/N]:").equalsIgnoreCase("y")) {
+            terminal.info("Nothing changed.");
+            return VaultCli.OK;
+        }
+        terminal.info("Syncing ... (Ctrl+C ends it if the folder does not answer)");
+        FolderSync.IgnoreOutcome done = sync.ignore(file, this::waitsForFile);
+        switch (done.ignored()) {
+            case DONE -> terminal.info("The sync goes on without this file.");
+            case UNREADABLE -> terminal.warning("The file could not be read just now. The sync goes on without it, but Hatchlock asks again when it is"
+                    + " back.");
+            case ANOTHER -> terminal.warning("The file is another one by now, so it was not ignored.");
+            case NOT_LOOKED_AT -> terminal.warning("The file is not ignored, since Hatchlock could not look at it in the folder.");
+        }
+        return finish(sync, done.outcome());
+    }
+
+    private void requireNotEnded(FolderSync sync) {
+        String ended = sync.standing().problem();
+        if (ended != null) {
+            throw new IllegalStateException(problem(ended, null));
+        }
+    }
+
+    /** Looks at the re-key of another computer, shows it with every doubt, and takes it over or keeps this computer's own one. */
+    private int rekeyed(Arguments args, FolderSync sync, ReEntry.Master reEntry, java.util.function.Supplier<List<EntryDetails>> entries)
+            throws WrongMasterException, WrongKeyFileException {
+        requireNotEnded(sync);
+        if ("WAITS".equals(sync.masterAtUnlock())) {
+            throw new IllegalStateException("Start again with the master passphrase that this vault had on this computer until now.");
+        }
+        sync.verifyForRekeyed(reEntry);
+        terminal.info("Hatchlock looks for the re-keyed vault in the sync folder and shows what it is. Nothing changes yet. Enter the master passphrase"
+                + " that was newly chosen at the re-key, no other: if a file opens with an earlier one, somebody may have forged it.");
+        String before = ownId(sync);
+        try (KeyFile former = args.value("--keyfile").map(path -> KeyFile.read(Path.of(path))).orElse(null); // also if only a former passphrase needs it
+             KeyFile next = args.value("--new-keyfile").or(() -> args.value("--keyfile")).map(path -> KeyFile.read(Path.of(path))).orElse(null);
+             Secret master = Prompts.master(terminal, "Master passphrase chosen at the re-key:")) {
+            terminal.info("Reading the folder ... (Ctrl+C ends it if it does not answer)");
+            CatchUpPreview found = sync.previewRekey(args.value("--file").orElse(null), master, next, former);
+            show(found);
+            Boolean take = decide(found);
+            if (take == null) {
+                terminal.info("Nothing changed.");
+                return VaultCli.OK;
+            }
+            if (take) {
+                terminal.info("Taking it over ... If this is interrupted and the master passphrase used so far no longer opens the vault, use the one"
+                        + " chosen at the re-key.");
+                tell(sync.takeOverRekey(found.shown(), master, next, former), entries);
+            } else {
+                sync.keepOwnRekey(found.shown(), master, next, former);
+                terminal.info("This computer's re-key stays. Take it over on the other computer.");
+            }
+        } catch (WrongMasterException e) {
+            terminal.error("This master passphrase opens no re-keyed vault in the folder. Enter the one that was chosen at the re-key. Nothing was changed.");
+            return VaultCli.FAILED;
+        } catch (WrongKeyFileException e) {
+            terminal.error("The re-keyed vault needs another key file: the one chosen at the re-key. Give it with --new-keyfile <file>. Nothing was changed.");
+            return VaultCli.FAILED;
+        } catch (KeyFileRequiredException e) {
+            terminal.error("The re-keyed vault needs its key file. Give it with --new-keyfile <file>. Nothing was changed.");
+            return VaultCli.FAILED;
+        } catch (CatchUpRefusedException e) {
+            terminal.error(refusal(e));
+            return VaultCli.FAILED;
+        } catch (SyncSetupException e) {
+            terminal.error(switch (e.problem()) {
+                case NO_SNAPSHOT -> "No file in the sync folder is made with a key that this vault does not know. If you re-keyed the vault on another"
+                        + " computer, run hatch sync now there, or open the app, and wait until your sync service has finished. To look at a re-key that"
+                        + " you decided against here, name its file with --file <file>.";
+                case NOT_ALL_TRIED, NAME_A_FILE -> setUpProblem(e) + " If the re-keyed vault has a key file: --new-keyfile <file>.";
+                default -> setUpProblem(e);
+            } + " Nothing was changed.");
+            return VaultCli.FAILED;
+        } catch (TakenOverException e) { // never "nothing was changed"
+            terminal.error(Printable.of(e.getMessage()));
+            return VaultCli.FAILED;
+        } catch (RefusedException e) {
+            terminal.error(e.data().get("title") instanceof String title ? "The entry \"" + Printable.of(title) + "\" cannot be added to the re-keyed vault, so"
+                    + " nothing was changed. Delete it for good on this computer, also from the trash. If you need it, export it first."
+                    : Printable.of(e.getMessage()));
+            return VaultCli.FAILED;
+        }
+        int code = now(sync);
+        if (!before.equals(ownId(sync))) { // the registry names the new one from this sync on
+            terminal.info("This computer now syncs under a new id. Your other computers still list the former one, " + before + ": when they show the"
+                    + " new one, remove it on one of them: hatch sync devices remove " + before + " --at-once. If one of them asks about the file "
+                    + before + ".hlsync, have it ignored there.");
+        }
+        if (code != VaultCli.OK) {
+            terminal.warning("Your decision about the re-key stands; only the sync after it is not complete.");
+        }
+        return code;
+    }
+
+    private static String ownId(FolderSync sync) {
+        return sync.details().devices().stream().filter(SyncDetails.Device::self).map(SyncDetails.Device::id).findFirst().orElse("");
+    }
+
+    /** What the file says, every doubt about it, and what taking it over would do. */
+    void show(CatchUpPreview found) {
+        String made = time(found.publishedAt());
+        String rekeyed = time(found.rekeyedAt());
+        terminal.info("A re-keyed vault was found. This is what its file says about itself; nobody vouches for its names and times:");
+        terminal.info("  Made by:    " + name(found.device()) + (made == null ? "" : ", " + made));
+        terminal.info("  Re-keyed:   " + (rekeyed == null ? "it does not say when" : rekeyed));
+        terminal.info("  Opens with: " + methods(found));
+        terminal.info("  File:       " + Printable.of(found.file()));
+        if (found.formerUnknown()) {
+            terminal.warning("Hatchlock cannot rule out that the master passphrase you entered is an earlier one of this vault. Whoever knows an"
+                    + " earlier one can make such a file.");
+        }
+        if (found.concurrent()) {
+            terminal.warning("This vault was re-keyed on this computer too. Only one of the two can stay. If you take the other one over, the master"
+                    + " passphrase and recovery code made here at the re-key are no longer valid.");
+        }
+        if (found.givenUp()) {
+            terminal.warning("On this computer, you decided against this re-key before, or moved from it to another one.");
+        }
+        if (found.fromRemoved()) {
+            terminal.warning("Another file says that the computer that made it was removed from the sync since: it may be out of date.");
+        }
+        if (found.thisComputerRemoved()) {
+            terminal.warning("There, this computer is removed from the sync. It can take the vault over, but does not sync any more afterwards.");
+        }
+        if (!found.others().isEmpty()) {
+            terminal.warning(found.others().size() + " other state(s) in the folder do not open with this master passphrase. One may be a later re-key. If so,"
+                    + " stop here and start again with its master passphrase.");
+        }
+        if (!found.unread().isEmpty()) {
+            terminal.warning(found.unread().size() + " file(s) could not be read: not downloaded yet, or damaged. They may hold a newer state.");
+        }
+        if (found.tooMany()) {
+            terminal.warning("The folder holds more files than Hatchlock looked at.");
+        }
+        terminal.info("If you take it over:");
+        terminal.info("  This vault gets the master passphrase, recovery code, unlock methods and settings of the re-keyed one. Those of this computer"
+                + " no longer open it.");
+        if (found.added() > 0) {
+            terminal.info("  Entries that only this computer has, which are added: " + found.added());
+        }
+        if (found.copies() > 0) {
+            terminal.info("  Entries that differ or were deleted there, of which this computer's version is added as a second one: " + found.copies());
+        }
+        if (found.deletedHere() > 0) {
+            terminal.info("  Entries that were deleted here and come back: " + found.deletedHere());
+        }
+        if (found.added() + found.copies() + found.deletedHere() == 0) {
+            terminal.info("  This computer has no changes that are missing there.");
+        }
+        terminal.info("  No backup is made.");
+        leftOut(found.earlier());
+    }
+
+    private static String methods(CatchUpPreview found) {
+        List<String> methods = new java.util.ArrayList<>();
+        methods.add(found.needsKeyFile() ? "master passphrase with a key file" : "master passphrase");
+        if (found.recoveryCode() != null) {
+            methods.add("recovery code " + found.recoveryCode().sequence());
+        }
+        long passkeys = found.slots().stream().filter(slot -> slot.kind().equals("passkey")).count();
+        long devices = found.slots().stream().filter(slot -> slot.kind().equals("device")).count();
+        if (passkeys > 0) {
+            methods.add(passkeys + " passkey(s)");
+        }
+        if (devices > 0) {
+            methods.add(devices + " device(s)");
+        }
+        return String.join(", ", methods);
+    }
+
+    private void leftOut(List<String> earlier) {
+        if (!earlier.isEmpty()) {
+            terminal.warning("These files of this computer hold changes that this vault lacks, as after a restored backup. They are left out:");
+            earlier.forEach(file -> terminal.warning("  " + Printable.of(file)));
+        }
+    }
+
+    /** @return true to take the other one over, false to keep this computer's; null to change nothing */
+    private Boolean decide(CatchUpPreview found) {
+        terminal.info("Take it over only if you know that this vault was re-keyed on your other computer at this time.");
+        if (found.formerUnknown() && !terminal.readLine("Is the master passphrase you entered for it the one that was chosen at the re-key, not an earlier"
+                + " one? [y/N]:").equalsIgnoreCase("y")) {
+            return null;
+        }
+        if (!found.concurrent() && !found.givenUp()) {
+            return terminal.readLine("Take the re-keyed vault over? [y/N]:").equalsIgnoreCase("y") ? true : null;
+        }
+        terminal.info("  other: this computer takes over the re-key of the other one.");
+        terminal.info("  this:  this vault does not change. The other computer then has to take this one over, or the two do not sync. If the file only"
+                + " pretends to be a re-key of yours, this may also decide against the real one.");
+        return switch (terminal.readLine("Which one stays? [other/this, or nothing to stop]:").strip().toLowerCase(java.util.Locale.ROOT)) {
+            case "other" -> true;
+            case "this" -> false;
+            default -> null;
+        };
+    }
+
+    /** What was taken over, with all titles: nothing else tells them again. */
+    void tell(CatchUpOutcome taken, java.util.function.Supplier<List<EntryDetails>> all) {
+        terminal.info("Taken over. From now on, only the master passphrase chosen at the re-key opens this vault.");
+        terminal.info("Only the recovery code made at the re-key is valid. Destroy the former sheet of this computer.");
+        if (!taken.added().isEmpty() || !taken.copies().isEmpty()) {
+            terminal.warning("Whoever has the former key may know the passwords of the entries added from here. " + (taken.rotationList()
+                    ? "They are on the rotation list: change them, see hatch rotation" + hint.option()
+                    : "Change them. They are on no rotation list, and they are listed only now: note them down."));
+        }
+        List<EntryDetails> entries = List.of();
+        if (!taken.added().isEmpty() || !taken.copies().isEmpty() || !taken.deletedHere().isEmpty()) {
+            try {
+                entries = all.get();
+            } catch (RuntimeException e) { // the vault is the other one by now: that must not look like a failure of the take-over
+                terminal.warning("The titles of these entries could not be read just now.");
+            }
+        }
+        titles("Entries added:", taken.added(), entries);
+        titles("Second versions added (compare them: hatch sync conflicts" + hint.option() + "):", taken.copies(), entries);
+        titles("Entries deleted here that are back:", taken.deletedHere(), entries);
+        if (!taken.notAdded().isEmpty()) {
+            terminal.info("Versions of this computer that were not added, since the re-keyed vault has them already or had them and deleted them: "
+                    + taken.notAdded().size());
+        }
+        List<SlotInfo> dropped = taken.droppedSlots().stream().filter(slot -> Set.of("passkey", "device").contains(slot.kind())).toList();
+        if (!dropped.isEmpty()) {
+            terminal.info("No longer opens this vault:");
+            dropped.forEach(slot -> terminal.info("  " + (slot.kind().equals("passkey") ? "Passkey " : "Device ")
+                    + (slot.label().isBlank() ? "without a name" : "\"" + Printable.of(slot.label()) + "\"")));
+        }
+        leftOut(taken.earlier());
+        terminal.warning("Backups of this vault from before still open with the former master passphrase and recovery code.");
+    }
+
+    private void titles(String heading, List<UUID> ids, List<EntryDetails> entries) {
+        if (ids.isEmpty()) {
+            return;
+        }
+        terminal.info(heading);
+        List<EntryDetails> known = entries.stream().filter(entry -> ids.contains(entry.id())).toList();
+        known.forEach(entry -> terminal.info("  " + Printable.of(entry.title())
+                + (entry.username() == null || entry.username().isEmpty() ? "" : " (" + Printable.of(entry.username()) + ")")));
+        if (known.size() < ids.size()) {
+            terminal.info("  and " + (ids.size() - known.size()) + " more without a title here");
+        }
+    }
+
+    private String refusal(CatchUpRefusedException e) {
+        String file = e.file() == null ? "" : " (" + Printable.of(e.file()) + ")";
+        return switch (e.reason()) {
+            case FORMER_MASTER -> "This master passphrase is from before the re-key. Enter the one that was chosen for it. If the former one really opens the"
+                    + " file, somebody may have forged it. If you did choose this one at the re-key, change the master passphrase on the computer that"
+                    + " re-keyed, let it sync, then look again.";
+            case FORMER_KEY_FILE_NEEDED -> "Also give the key file that unlocks this vault on this computer: --keyfile <file>. Without it, Hatchlock cannot"
+                    + " check whether the file is genuine.";
+            case WAITING_MASTER -> "Another computer changed the master passphrase before, and you have not decided about that here yet. Do that first, in"
+                    + " the app (Sync). If that is not possible, add the synced vault anew: hatch sync join <folder> --vault <new name>.";
+            case NOT_THIS_VAULT -> "The file" + file + " belongs to another vault.";
+            case TOO_FAR_BEHIND -> "The vault was re-keyed too often since this computer last synced" + file + ". Add the synced vault anew: hatch sync join"
+                    + " <folder> --vault <new name>.";
+            case CHANGED_MEANWHILE -> "This vault has changed meanwhile. Try again.";
+            case ANOTHER_SNAPSHOT -> "The folder holds another state by now. Look at that one first: hatch sync rekeyed" + hint.option() + ".";
+        } + (e.isPartly() ? " Other files were not tried or could not be read, and one of them may be the right one: wait until your sync service has"
+                + " finished, or name it with --file <file>." : "") + " Nothing was changed.";
+    }
+
     // ---- join
 
     /**
@@ -594,7 +920,7 @@ public final class SyncCli {
 
     /** Why {@code hatch sync join} cannot run as it was typed. */
     public static java.util.Optional<String> joinRefusal(Arguments args, boolean byPath) {
-        if (args.positional().size() != 2 || args.flag("--at-once") || args.flag("--yes")) {
+        if (args.positional().size() != 2 || args.value("--new-keyfile").isPresent() || args.flag("--at-once") || args.flag("--yes")) {
             return java.util.Optional.of("Usage: hatch sync join <folder> [--vault <name>] [--label <computer>] [--file <file>]");
         }
         return byPath ? java.util.Optional.of("--vault needs the name of the new vault: 1-40 characters a-z, 0-9, - and _.")
