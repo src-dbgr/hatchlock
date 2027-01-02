@@ -1,3 +1,4 @@
+Approved: 2027-01-02 (reviewer)
 # Plan: take over another computer's re-key, or ignore a file, on the command line
 
 ## Task
