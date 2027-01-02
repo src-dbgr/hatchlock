@@ -1,7 +1,5 @@
 package app.hatchlock.web;
 
-import app.hatchlock.vault.SwitchableVault.Joined;
-
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -9,39 +7,40 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 /**
- * One join of a synced vault ({@link app.hatchlock.vault.SwitchableVault#join}) on a thread of its own: its folder may never
- * answer, and a request must not wait for that. Whoever has the job can ask for what became of it.
+ * Something that reads a sync folder, as a join of a synced vault ({@link app.hatchlock.vault.SwitchableVault#join}), on a thread of its
+ * own: its folder may never answer, and a request must not wait for that. Whoever has the job can ask for what became of it.
  */
-final class JoinJob {
+final class SlowJob<T> {
 
-    /** The join itself. */
-    interface Join {
-        Joined run() throws Exception;
+    /** What it does. */
+    interface Work<T> {
+        T run() throws Exception;
     }
 
     private final CountDownLatch ended = new CountDownLatch(1);
     private final LongSupplier locks;
     /** Written before {@link #ended}. */
-    private Joined joined;
+    private T result;
     private Throwable failure;
     /** When the user asked for it. */
     private final long locksBefore;
 
-    private JoinJob(LongSupplier locks, long locksBefore) {
+    private SlowJob(LongSupplier locks, long locksBefore) {
         this.locks = locks;
         this.locksBefore = locksBefore;
     }
 
     /**
-     * @param wipe  wipes the secrets of the join; runs once, when it has ended or could not start
+     * @param name        of its thread
+     * @param wipe        wipes its secrets; runs once, when it has ended or could not start
      * @param locks       how often the app was locked
-     * @param locksBefore the same when the user asked for the join
+     * @param locksBefore the same when the user asked for it
      */
-    static JoinJob start(Join join, Runnable wipe, LongSupplier locks, long locksBefore) {
-        JoinJob job = new JoinJob(locks, locksBefore);
+    static <T> SlowJob<T> start(String name, Work<T> work, Runnable wipe, LongSupplier locks, long locksBefore) {
+        SlowJob<T> job = new SlowJob<>(locks, locksBefore);
         boolean started = false;
         try {
-            Thread.ofPlatform().daemon().name("hatchlock-join").start(() -> job.run(join, wipe));
+            Thread.ofPlatform().daemon().name(name).start(() -> job.run(work, wipe));
             started = true;
         } finally {
             if (!started) {
@@ -51,9 +50,9 @@ final class JoinJob {
         return job;
     }
 
-    private void run(Join join, Runnable wipe) {
+    private void run(Work<T> work, Runnable wipe) {
         try {
-            joined = join.run();
+            result = work.run();
         } catch (Throwable e) {
             failure = e;
         } finally {
@@ -77,9 +76,9 @@ final class JoinJob {
     /**
      * What became of it, or null if it still runs after this time.
      *
-     * @throws Exception what the join threw, at every call; an {@link ExecutionException} for an {@link Error}
+     * @throws Exception what it threw, at every call; an {@link ExecutionException} for an {@link Error}
      */
-    Joined outcome(Duration longest) throws Exception {
+    T outcome(Duration longest) throws Exception {
         try {
             if (!ended.await(longest.toMillis(), TimeUnit.MILLISECONDS)) {
                 return null;
@@ -90,7 +89,7 @@ final class JoinJob {
         }
         switch (failure) {
             case null -> {
-                return joined;
+                return result;
             }
             case Exception e -> throw e;
             default -> throw new ExecutionException(failure);

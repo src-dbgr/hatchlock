@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Timeout(30)
-class JoinJobTest {
+class SlowJobTest {
 
     private static final Duration LONG = Duration.ofSeconds(20);
     private final AtomicInteger wiped = new AtomicInteger();
@@ -29,7 +29,7 @@ class JoinJobTest {
     void aFolderThatHangsKeepsNoRequestAndItsOutcomeIsToldLater() throws Exception {
         CountDownLatch folder = new CountDownLatch(1);
         Joined joined = new Joined("Mac", "2026-12-31T10:00:00Z", false);
-        JoinJob job = JoinJob.start(() -> {
+        SlowJob<Joined> job = SlowJob.start("test", () -> {
             folder.await();
             return joined;
         }, wiped::incrementAndGet, locks::get, 0);
@@ -48,12 +48,12 @@ class JoinJobTest {
 
     @Test
     void whateverFailsIsToldAndTheSecretsAreWiped() {
-        JoinJob wrong = JoinJob.start(() -> {
+        SlowJob<Joined> wrong = SlowJob.start("test", () -> {
             throw new WrongMasterException();
         }, wiped::incrementAndGet, locks::get, 0);
         assertThrows(WrongMasterException.class, () -> wrong.outcome(LONG));
         assertThrows(WrongMasterException.class, () -> wrong.outcome(LONG));
-        JoinJob full = JoinJob.start(() -> {
+        SlowJob<Joined> full = SlowJob.start("test", () -> {
             throw new OutOfMemoryError("full");
         }, wiped::incrementAndGet, locks::get, 0);
         assertThrows(ExecutionException.class, () -> full.outcome(LONG));
@@ -63,7 +63,7 @@ class JoinJobTest {
     /** The new vault is there already, and the lock waits for the monitor that the end of the join holds. */
     @Test
     void aLockWhileItEndsCounts() throws Exception {
-        JoinJob job = JoinJob.start(() -> {
+        SlowJob<Joined> job = SlowJob.start("test", () -> {
             locks.incrementAndGet();
             return new Joined("Mac", null, false);
         }, wiped::incrementAndGet, locks::get, 0);
