@@ -87,7 +87,8 @@ public final class SyncCli {
             Map.entry("OTHER_EPOCH", "made with another key (after a re-key)"),
             Map.entry("FORMER_KEY", "made with a former key: that computer seems not to have taken over the re-key yet. Do that there: hatch sync rekeyed, or in the"
                     + " app (Sync). If it has and is listed twice, remove the one with these 8 digits: hatch sync devices remove"),
-            Map.entry(FolderSync.OWN_FORMER_KEY, "this computer's own file from before the vault got another key; it is not read"),
+            Map.entry(FolderSync.OWN_FORMER_KEY, "made with another key, under an id that this computer used before. If no other computer uses that id, remove it on"
+                    + " another one: hatch sync devices remove <these 8 digits> --at-once"),
             Map.entry("NEWER_FORMAT", "made by a newer version of Hatchlock: update this one"),
             Map.entry("OLDER", "an older state than the one merged before"),
             Map.entry("OWN_OLDER", "an older state of this computer"),
@@ -380,7 +381,7 @@ public final class SyncCli {
     private static String shown(FolderSync sync, SyncDetails.Pausing file) {
         String label = sync.details().devices().stream().filter(device -> device.id().equals(file.device())).findFirst()
                 .map(device -> ", under the name of " + name(device.label())).orElse("");
-        return Printable.of(file.file()) + label;
+        return (file.file().startsWith("-") ? "./" : "") + Printable.of(file.file()) + label; // else it would be an option
     }
 
     private void waitsForFile() {
@@ -599,7 +600,8 @@ public final class SyncCli {
 
     private int ignore(Arguments args, FolderSync sync) {
         requireNotEnded(sync);
-        String wanted = args.positional().get(1);
+        String typed = args.positional().get(1);
+        String wanted = typed.startsWith("./") ? typed.substring(2) : typed;
         List<SyncDetails.Pausing> pausing = sync.pausing();
         List<SyncDetails.Pausing> found = pausing.stream().filter(one -> one.file().equals(wanted)).toList();
         if (found.isEmpty()) { // a name that cannot be typed as it is
@@ -610,7 +612,8 @@ public final class SyncCli {
                 pausing(sync);
             }
             throw new IllegalArgumentException((found.isEmpty() ? "No file with another key is called " : "Several files with another key are called ")
-                    + Printable.of(wanted) + ", as far as the last sync found. Nothing was changed. To look again: hatch sync now" + hint.option());
+                    + Printable.of(wanted) + ", as far as the last sync found. Nothing was changed. To look again: hatch sync now" + hint.option()
+                    + ". A name that cannot be typed can be picked in the app (Sync).");
         }
         SyncDetails.Pausing file = found.getFirst();
         terminal.info(shown(sync, file));
@@ -629,6 +632,8 @@ public final class SyncCli {
             case UNREADABLE -> terminal.warning("The file could not be read just now. The sync goes on without it, but Hatchlock asks again when it is"
                     + " back.");
             case ANOTHER -> terminal.warning("The file is another one by now, so it was not ignored.");
+            case ENDED -> { // told below
+            }
             case NOT_LOOKED_AT -> terminal.warning("The file is not ignored, since Hatchlock could not look at it in the folder.");
         }
         return finish(sync, done.outcome());
@@ -651,7 +656,6 @@ public final class SyncCli {
         sync.verifyForRekeyed(reEntry);
         terminal.info("Hatchlock looks for the re-keyed vault in the sync folder and shows what it is. Nothing changes yet. Enter the master passphrase"
                 + " that was newly chosen at the re-key, no other: if a file opens with an earlier one, somebody may have forged it.");
-        String before = ownId(sync);
         try (KeyFile former = args.value("--keyfile").map(path -> KeyFile.read(Path.of(path))).orElse(null); // also if only a former passphrase needs it
              KeyFile next = args.value("--new-keyfile").or(() -> args.value("--keyfile")).map(path -> KeyFile.read(Path.of(path))).orElse(null);
              Secret master = Prompts.master(terminal, "Master passphrase chosen at the re-key:")) {
@@ -666,7 +670,7 @@ public final class SyncCli {
             if (take) {
                 terminal.info("Taking it over ... If this is interrupted and the master passphrase used so far no longer opens the vault, use the one"
                         + " chosen at the re-key.");
-                tell(sync.takeOverRekey(found.shown(), master, next, former), entries);
+                tell(sync.takeOverRekey(found.shown(), master, next, former), entries, found);
             } else {
                 sync.keepOwnRekey(found.shown(), master, next, former);
                 terminal.info("This computer's re-key stays. Take it over on the other computer.");
@@ -683,7 +687,7 @@ public final class SyncCli {
         } catch (CatchUpRefusedException e) {
             terminal.error(refusal(e));
             return VaultCli.FAILED;
-        } catch (SyncSetupException e) {
+        } catch (SyncSetupException e) { // never after the write: only what looks for the file throws it
             terminal.error(switch (e.problem()) {
                 case NO_SNAPSHOT -> "No file in the sync folder is made with a key that this vault does not know. If you re-keyed the vault on another"
                         + " computer, run hatch sync now there, or open the app, and wait until your sync service has finished. To look at a re-key that"
@@ -692,29 +696,31 @@ public final class SyncCli {
                 default -> setUpProblem(e);
             } + " Nothing was changed.");
             return VaultCli.FAILED;
-        } catch (TakenOverException e) { // never "nothing was changed"
-            terminal.error(Printable.of(e.getMessage()));
-            return VaultCli.FAILED;
-        } catch (RefusedException e) {
-            terminal.error(e.data().get("title") instanceof String title ? "The entry \"" + Printable.of(title) + "\" cannot be added to the re-keyed vault, so"
-                    + " nothing was changed. Delete it for good on this computer, also from the trash. If you need it, export it first."
-                    : Printable.of(e.getMessage()));
+        } catch (TakenOverException | RefusedException e) {
+            terminal.error(failure(e));
             return VaultCli.FAILED;
         }
-        int code = now(sync);
-        if (!before.equals(ownId(sync))) { // the registry names the new one from this sync on
-            terminal.info("This computer now syncs under a new id. Your other computers still list the former one, " + before + ": when they show the"
-                    + " new one, remove it on one of them: hatch sync devices remove " + before + " --at-once. If one of them asks about the file "
-                    + before + ".hlsync, have it ignored there.");
+        int code;
+        try {
+            code = now(sync);
+        } catch (RuntimeException e) {
+            terminal.warning(DECIDED);
+            throw e;
         }
         if (code != VaultCli.OK) {
-            terminal.warning("Your decision about the re-key stands; only the sync after it is not complete.");
+            terminal.warning(DECIDED);
         }
         return code;
     }
 
-    private static String ownId(FolderSync sync) {
-        return sync.details().devices().stream().filter(SyncDetails.Device::self).map(SyncDetails.Device::id).findFirst().orElse("");
+    private static final String DECIDED = "Your decision about the re-key stands; only the sync after it is not complete.";
+
+    /** {@link TakenOverException} says that the vault was taken over, never that nothing was changed. */
+    static String failure(RuntimeException e) {
+        return e instanceof RefusedException refused && refused.data().get("title") instanceof String title
+                ? "The entry \"" + Printable.of(title) + "\" cannot be added to the re-keyed vault, so nothing was changed. Delete it for good on this"
+                        + " computer, also from the trash. If you need it, export it first."
+                : Printable.of(e.getMessage());
     }
 
     /** What the file says, every doubt about it, and what taking it over would do. */
@@ -817,7 +823,7 @@ public final class SyncCli {
     }
 
     /** What was taken over, with all titles: nothing else tells them again. */
-    void tell(CatchUpOutcome taken, java.util.function.Supplier<List<EntryDetails>> all) {
+    void tell(CatchUpOutcome taken, java.util.function.Supplier<List<EntryDetails>> all, CatchUpPreview found) {
         terminal.info("Taken over. From now on, only the master passphrase chosen at the re-key opens this vault.");
         terminal.info("Only the recovery code made at the re-key is valid. Destroy the former sheet of this computer.");
         if (!taken.added().isEmpty() || !taken.copies().isEmpty()) {
@@ -848,6 +854,12 @@ public final class SyncCli {
         }
         leftOut(taken.earlier());
         terminal.warning("Backups of this vault from before still open with the former master passphrase and recovery code.");
+        if (taken.formerId() != null && !found.thisComputerRemoved()) {
+            String id = taken.formerId();
+            terminal.info("This computer now syncs under a new id. Your other computers go on listing the former one, " + id + ". When they show the new one as"
+                    + " well, remove it on one of them: hatch sync devices remove " + id + " --at-once." + (found.concurrent() || found.givenUp()
+                            ? " If one of them asks about the file " + id + ".hlsync, it is this computer's re-key that you gave up: have it ignored there." : ""));
+        }
     }
 
     private void titles(String heading, List<UUID> ids, List<EntryDetails> entries) {

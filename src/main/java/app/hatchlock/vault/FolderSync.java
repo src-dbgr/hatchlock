@@ -71,7 +71,7 @@ public final class FolderSync {
     public record Refused(String file, String why, boolean harmless) {
     }
 
-    /** This computer's own file from before the vault got another key. Nobody is behind because of it; it is not read. */
+    /** A file with another key under an id that this computer used before. Not harmless: a copy of this computer may go on using that id. */
     public static final String OWN_FORMER_KEY = "OWN_FORMER_KEY";
 
     /** Waits between two looks at the folder; tests move their clock instead. */
@@ -86,6 +86,8 @@ public final class FolderSync {
     private final SyncCycle cycle;
     private final InstantSource clock;
     private final Pause pause;
+    /** This computer's files of the former key, once a take-over found that they hold nothing that the vault lacks: for this command only. */
+    private Set<String> carriedOver = Set.of();
     /** When the running call stops waiting; null before it began to. */
     private Instant waitUntil;
 
@@ -152,8 +154,10 @@ public final class FolderSync {
         UNREADABLE,
         /** The file is another one by now, which pauses the sync. */
         ANOTHER,
-        /** Nobody could look into the folder, or this computer syncs no more: the outcome says why. */
-        NOT_LOOKED_AT
+        /** Nobody could look into the folder: the outcome says why. */
+        NOT_LOOKED_AT,
+        /** This computer learned that it was removed: nothing pauses it any more. */
+        ENDED
     }
 
     /** @param outcome of the sync that did it */
@@ -171,7 +175,7 @@ public final class FolderSync {
         List<String> before = vault.ignoredFiles();
         Outcome outcome = ignoreAndSync(file.id(), waits);
         if (standing().problem() != null) {
-            return new IgnoreOutcome(Ignored.NOT_LOOKED_AT, outcome);
+            return new IgnoreOutcome(Ignored.ENDED, outcome);
         }
         List<SyncDetails.Pausing> left = pausing();
         return new IgnoreOutcome(left.stream().anyMatch(one -> one.id().equals(file.id())) ? Ignored.NOT_LOOKED_AT
@@ -181,7 +185,7 @@ public final class FolderSync {
 
     private Outcome ignoreAndSync(String id, Runnable waits) {
         List<SyncCycle.Report> reports = new ArrayList<>(reports(waits)); // the first cycle of an unlock drops every wish from before it
-        if (reports.getLast().problem() == SyncCycle.Problem.OTHER_KEY) {
+        if (standing().problem() == null && pausing().stream().anyMatch(one -> one.id().equals(id))) {
             cycle.ignore(Set.of(id));
             reports.addAll(reports(waits));
         }
@@ -207,7 +211,12 @@ public final class FolderSync {
     public CatchUpOutcome takeOverRekey(CatchUpPreview.Shown shown, Secret master, KeyFile keyFile, KeyFile formerKeyFile)
             throws WrongMasterException, WrongKeyFileException {
         vault.requireSynced();
-        return SyncCatchUp.take(vault, shown, master, keyFile, formerKeyFile);
+        String own = vault.ownFile();
+        CatchUpOutcome outcome = SyncCatchUp.take(vault, shown, master, keyFile, formerKeyFile);
+        if (outcome.earlier().isEmpty() && (outcome.formerId() != null || own.equals(vault.ownFile()))) {
+            carriedOver = Set.of(own);
+        }
+        return outcome;
     }
 
     /** As {@link SwitchableVault#keepOwnRekey}, but without a sync. */
@@ -389,14 +398,15 @@ public final class FolderSync {
         boolean published = false;
         List<Refused> refused = new ArrayList<>();
         Set<String> removed = filesOfRemoved();
-        Set<String> own = vault.ownFiles();
+        Set<String> former = vault.formerOwnFiles();
         for (SyncCycle.Report report : reports) {
             if (report.merged() != null) {
                 merged = merged == null ? report.merged() : merged.and(report.merged());
             }
             published |= report.published();
-            report.refused().stream().filter(file -> !removed.contains(file.name())).forEach(file -> refused.add(
-                    own.contains(file.name()) && isOfAnotherKey(file) ? new Refused(file.name(), OWN_FORMER_KEY, true)
+            report.refused().stream().filter(file -> !removed.contains(file.name())
+                    && !(carriedOver.contains(file.name()) && isOfAnotherKey(file))).forEach(file -> refused.add(
+                    former.contains(file.name()) && isOfAnotherKey(file) ? new Refused(file.name(), OWN_FORMER_KEY, false)
                             : new Refused(file.name(), file.why().name(), isHarmless(file))));
         }
         SyncCycle.Report last = reports.getLast();

@@ -6329,15 +6329,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         return live.chain().contains(header.epochHex()) && !live.epoch().equals(header.epochHex());
     }
 
-    /** The names of this computer's file in the folder: under its id, and under those that it used before. None after a leave. */
-    synchronized Set<String> ownFiles() {
+    /** The names of files under ids that this computer used before. Another one may use such an id: a copy of this computer. None after a leave. */
+    synchronized Set<String> formerOwnFiles() {
         FolderSetup setup = identity == null ? null : identity.record().folder();
-        if (setup == null) {
-            return Set.of();
-        }
-        Set<String> files = new HashSet<>(Set.of(app.hatchlock.sync.ExchangeFolder.nameOf(deviceId)));
-        setup.retire().forEach(id -> files.add(app.hatchlock.sync.ExchangeFolder.nameOf(id)));
-        return files;
+        return setup == null ? Set.of() : setup.retire().stream().map(app.hatchlock.sync.ExchangeFolder::nameOf)
+                .collect(java.util.stream.Collectors.toSet());
     }
 
     /** SHA-256 of the files of an unknown epoch that the user ignores on this computer. */
@@ -6992,8 +6988,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         }
         VaultRepository payload = new VaultRepository(verified.payload(), true);
         requireHeap(takeOverCost(repository.records(), payload.records()));
-        if (hints.idInUse() || deviceId.equals(verified.device())
-                || LocalMerge.seenIn(verified.rows.state().json(), verified.epoch()).containsKey(deviceId)) {
+        String formerId = deviceId;
+        boolean inUse = hints.idInUse() || deviceId.equals(verified.device())
+                || LocalMerge.seenIn(verified.rows.state().json(), verified.epoch()).containsKey(deviceId);
+        if (inUse) {
             // the id is in use in that epoch already: its numbers and counters would stand for two things
             use(identity.renewed(heldVersions(entries.values(), tombstoneRecords), liveState(), random));
             requireSyncing();
@@ -7058,7 +7056,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 result.listedTombstones().stream().map(UUID::fromString).toList(),
                 result.notAdded().stream().map(UUID::fromString).toList(),
                 formerSlots.stream().filter(slot -> dropped.contains(slot.id())).toList(), state.rotation().isPresent(),
-                hints.earlier());
+                hints.earlier(), inUse || !hints.earlier().isEmpty() || formerId.equals(deviceId) ? null : formerId);
     }
 
     /**

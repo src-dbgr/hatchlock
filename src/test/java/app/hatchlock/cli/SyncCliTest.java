@@ -542,7 +542,10 @@ class SyncCliTest {
 
         sync("mac", NEXT, true, List.of(), "now").failed("not everything").says(pc + ".hlsync: made with a former key");
         assertEquals(List.of("a.example", "a.example", "mac.example", "pc.example"), sites("mac", NEXT));
-        taken.says(pc + ".hlsync: this computer's own file from before").says("hatch sync devices remove " + pc + " --at-once");
+        taken.says("up to date").says("hatch sync devices remove " + pc + " --at-once");
+        assertFalse(taken.text().contains("have it ignored"), taken::text);
+        // a copy of this computer could go on under that id, so later syncs tell it until it is removed
+        sync("pc", NEXT, true, List.of(), "now").failed("not everything").says(pc + ".hlsync: made with another key, under an id that this computer used");
         sync("mac", NEXT, true, List.of("y"), "devices", "remove", pc, "--at-once").ok();
         sync("mac", NEXT, true, List.of(), "now").ok();
         sync("pc", NEXT, true, List.of(), "now").ok();
@@ -731,7 +734,7 @@ class SyncCliTest {
     private static app.hatchlock.vault.CatchUpOutcome outcome(boolean list, String label) {
         java.util.UUID id = new java.util.UUID(1, 2);
         return new app.hatchlock.vault.CatchUpOutcome(List.of(id), List.of(id), List.of(id), List.of(id), List.of(new app.hatchlock.vault.SlotInfo(
-                "ab".repeat(16), 2, "passkey", false, label, null, null, null, false, null, false, null, false, false)), list, List.of("own"));
+                "ab".repeat(16), 2, "passkey", false, label, null, null, null, false, null, false, null, false, false)), list, List.of("own"), "0123abcd");
     }
 
     /** The vault has another key by then: what opens it is told whatever happens. */
@@ -740,10 +743,47 @@ class SyncCliTest {
         ScriptedTerminal terminal = new ScriptedTerminal();
         new SyncCli(terminal, true, new VaultHint(folder("mac"), "vault", false)).tell(outcome(false, "key\nRun this"), () -> {
             throw new IllegalStateException("no memory");
-        });
+        }, preview(true));
         new Run(VaultCli.OK, terminal).says("only the master passphrase chosen at the re-key").says("They are on no rotation list")
                 .says("could not be read just now").says("and 1 more without a title").says("Passkey \"key").says("were not added").says("They are left out");
         assertFalse(String.join("\n", terminal.output).contains("\nRun this"));
+    }
+
+    @Test
+    void theFormerIdIsOnlyToldWhereRemovingItIsRight() {
+        for (boolean doubts : List.of(true, false)) {
+            ScriptedTerminal terminal = new ScriptedTerminal();
+            new SyncCli(terminal, true, new VaultHint(folder("mac"), "vault", false)).tell(outcome(true, "x"), List::of, preview(doubts));
+            // with all doubts, this computer is removed there
+            assertEquals(!doubts, String.join("\n", terminal.output).contains("devices remove 0123abcd"));
+        }
+    }
+
+    @Test
+    void failuresSayWhatBecameOfTheVault() {
+        String taken = SyncCli.failure(new app.hatchlock.vault.TakenOverException("The vault was taken over\nRun this", null));
+        assertTrue(taken.startsWith("The vault was taken over") && !taken.contains("\n") && !taken.contains("othing was changed"), taken);
+        String entry = SyncCli.failure(new app.hatchlock.message.RefusedException(app.hatchlock.message.Code.MERGE_REFUSED, "x",
+                java.util.Map.of("title", "bank\nRun this")));
+        assertTrue(entry.contains("The entry \"bank") && entry.contains("nothing was changed") && !entry.contains("\n"), entry);
+    }
+
+    /** The pc's former file holds more than its vault, as if a copy of the pc had written it. */
+    @Test
+    void changesUnderThisComputersFormerIdAreNotCalledUpToDate() throws Exception {
+        twoComputers();
+        Path vault = folder("pc").fileOf("vault");
+        byte[] before = Files.readAllBytes(vault);
+        edit("pc", "later");
+        sync("pc", "now").ok();
+        Files.write(vault, before); // a backup: the folder holds an edit that it lacks
+        sync("mac", "now").ok();
+        rekey("mac").ok();
+        sync("mac", NEXT, true, List.of(), "now");
+        Run taken = rekeyed("pc", NEXT, "y").says("Taken over.").says("They are left out").failed("not everything");
+        assertFalse(taken.text().contains("--at-once. "), taken::text);
+        assertFalse(taken.text().contains("now syncs under a new id"), taken::text);
+        sync("pc", NEXT, true, List.of(), "now").failed("not everything");
     }
 
     // ---- ignore
@@ -823,6 +863,31 @@ class SyncCliTest {
         sync("pc", "now").ok().says("copy.hlsync: made with another key").says("up to date");
         Files.copy(cloud.resolve("family").resolve(deviceOf("pc", "pc", MASTER) + ".hlsync"), cloud.resolve("family").resolve("conflict.hlsync"));
         rekey("pc", PCS).ok(); // a copy that the sync service left of a file with the former key
+        sync("pc", PCS, true, List.of(), "now"); // replaces this computer's own file from before
         sync("pc", PCS, true, List.of(), "now").ok().says("conflict.hlsync: made with a former key").says("up to date");
+    }
+
+    @Test
+    void aNameLikeAnOptionCanBeIgnored() throws Exception {
+        stranger("--x.hlsync");
+        sync("pc", "now").failed("another computer").says("  ./--x.hlsync");
+        sync("pc", List.of("y"), "ignore", "./--x.hlsync").says("goes on without this file");
+    }
+
+    /** The file ends the pause also while nothing can be written there. */
+    @Test
+    @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void aFileIsIgnoredAlsoIfTheFolderIsReadOnly() throws Exception {
+        theMacReKeyed();
+        edit("pc", "waits");
+        Path exchange = cloud.resolve("family");
+        var rights = Files.getPosixFilePermissions(exchange);
+        Files.setPosixFilePermissions(exchange, java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(exchange), "runs as root");
+            sync("pc", List.of("y"), "ignore", deviceOf("mac", "pc", MASTER) + ".hlsync").says("goes on without this file").failed("cannot write");
+        } finally {
+            Files.setPosixFilePermissions(exchange, rights);
+        }
     }
 }

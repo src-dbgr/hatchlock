@@ -1498,8 +1498,9 @@ file holds what its device had taken in from others as well, so it never says wh
 `hatch vaults merge <file> <vault>` (8.4). Writing subcommands need a terminal (as the re-key).
 
 **As built:** `rekeyed` proves the master passphrase of this vault again before it asks for the other one, for both answers, and has no `--yes`: what the
-file is has to be seen. This computer's own files from before a take-over stay in the folder (3.7); its syncs do not count them as another computer
-that is behind, while the others list the former id until somebody removes it, which the command says.
+file is has to be seen. If a take-over gave this computer a new id, its former file stays in the folder (3.7), and later syncs go on telling it, since a copy of this
+computer could use that id. So the command says to remove the former id on another computer, but only if nobody uses it in the new epoch and its file holds
+nothing that the vault lacks.
 
 ## 10. Limits
 
