@@ -19,41 +19,45 @@ risky: security (which key a vault ends up under), stored user data, concurrency
    that is the new one, so a "re-key" that somebody made with the former key and the former passphrase would pass it: the
    user types the old passphrase, and the vault goes under the forger's key.
 
-## Design
-**Former masters (3).** At a re-key and at a catch-up this computer remembers the master slots of the epoch that ends: its own and those
-that waited (5.8), each with its epoch. They are kept in the local configuration (`FolderSetup.former`) as one record sealed
-with the record key of the new epoch (aad: sync id and epoch), so neither the file nor the former key gives them away. They wrap the former
-data key, which the keyring under the same key usually holds as well. At most 6 slots, whole epochs dropped, the oldest first; only
-epochs of the vault's chain. An epoch is recorded only if it is known what waited (the sync index is there) and at most 3 did.
-- `SyncCatchUp.opened` tries the typed passphrase on these too; if one opens: `FORMER_MASTER`. This closes the gap for the ordinary
-  catch-up as well (a forger can read the chain in the plain header and extend it).
-- For `CONCURRENT`, every epoch of this vault from the last common one up to the one before the present must have been tried, else
-  the file is refused with the new reason `FORMER_UNKNOWN` (it fails closed; the way on is to join again). For `CATCH_UP` a gap is no refusal, as today.
-- A slot that needs a key file that was not given, or more memory than the default and than this vault's own, counts as not tried.
-- Written after the commit. If that fails or a crash comes between, the old record does not open under the new key: the same as none.
+## Design (second version, after the review of the first)
+**Former masters (3).** Right before the commit of a re-key or a catch-up this computer remembers the master slots of the epoch that ends: its
+own always, and the first 3 of those that waited (5.8), with a flag whether that was all. They are kept in the local configuration
+(`FolderSetup.former`), sealed with the record key of the next epoch (aad: sync id and epoch), beside the earlier record under the
+present key; after the commit only the new one stays. So a crash at any point loses nothing. At most 6 slots: those that waited give way first
+(others can bring any number), then the oldest.
+- `SyncCatchUp.opened` tries the typed passphrase on these too, for both verdicts alike; if one opens: `FORMER_MASTER`. Except the slot of exactly
+  the epoch that is being opened: one that was given up here can be taken back.
+- A gap is a doubt, not a refusal: an epoch of **this vault's own chain** (never the peer's, which a forger writes) without its own
+  master, not complete, or with a slot that cannot be tried (key file not given, memory). It is told in the preview (`formerUnknown`, which
+  takes in the former `waitingUnknown`) and bound in `Shown`: taking or keeping with a doubt that the user was not shown is refused. Refusing
+  outright would let a planted slot, or having joined later, block a user for good.
 
 **Given-up epochs (2).** `FolderSetup.givenUp`: epochs (16 hex digits, at most 64, the oldest give way) that the user decided against on this
 computer. Their files are not read and do not pause, as those of a former epoch. Only local: a list in the vault would let whoever has the
-present key end the pause that a real later re-key causes, which is the one thing the pause is for. So each computer asks once.
-- What goes in is the part of a chain after the last common element, from a snapshot whose tag verified under a passphrase that is no
-  former one. Never from a header alone; for that there is *Ignore this file*.
-- A given-up file is still found if it is named, so the user can change their mind; a search without a name passes over it.
+present key end the pause that a real later re-key causes. So each computer asks once.
+- Keeping the own one: only the epoch of the opened snapshot, never others that its chain names. Taking the other's: the own epochs after the
+  last common one, in the same write after the commit that drops the former record. After a crash before that write the left-over file pauses
+  until the user ignores it.
+- Strangers of a given-up epoch leave the record in that write; `pausedBy` first drops those of the vault's chain. So neither
+  fills the 16 places that a later re-key needs.
+- A given-up file is still found if it is named; a search without a name passes over it.
 
 **Keeping the other's (1).** `takeOverEpoch` allows `CONCURRENT` if the user was shown that (`Shown.concurrent`, compared like the rest:
-a re-key here after the preview is refused as `ANOTHER_SNAPSHOT`). Before the commit the own epochs after the last common one
-go into `givenUp`. Harmless if the commit then fails: an epoch of the present chain never counts as unknown. The rest is the ordinary catch-up.
+a re-key here after the preview is refused as `ANOTHER_SNAPSHOT`). The rest is the ordinary catch-up.
 
 **Keeping the own one.** `SyncCatchUp.keep(shown, …)` looks for the snapshot with every check again, requires `CONCURRENT` and the epoch
-that was shown (a newer snapshot of it is fine: the chain decides), and puts the other's epochs into `givenUp`. The vault does not change.
+that was shown (a newer snapshot of it is fine: the chain decides), and puts that epoch into `givenUp`. The vault does not change.
 
 **Known and documented, not solved here:** the other computer pauses too and asks its user; if the two are answered in opposite ways the
 computers do not sync and show each other as having another key; the same new passphrase on both is refused as `FORMER_MASTER`
-(change one of them first).
+(change one of them first);
+an epoch id is a hash of the public token salt, so a forger can reuse that of a real re-key: who keeps their own over such a file gives up
+the real one too. It needs a passphrase that the user types and that is no former one.
 
 ## Changes at a glance
 - `sync/Epochs.java`: `afterCommon(chain, other)`; `sync/FolderSetup.java`, `LocalRecord.java`: `givenUp`, `former`
 - `vault/FormerMasters.java` (new): the sealed list
-- `vault/SyncCatchUp.java`, `CatchUpPreview.Shown` (+`concurrent`), `CatchUpRefusedException.Reason` (+`FORMER_UNKNOWN`, −`REKEYED_HERE`)
+- `vault/SyncCatchUp.java`, `CatchUpPreview.Shown` (+`concurrent`), `CatchUpRefusedException.Reason` (−`REKEYED_HERE`), `SyncJoin.Rules.opened(epoch)`
 - `vault/SqliteVault.java`: `rekey`, `takeOverEpoch`, `continueWith`, `strangers`, `isUnknownEpoch`, `CatchUpStart.former/givenUp`, `keepOwnEpoch`
 - tests: `SyncBothRekeyedTest` (new), `LocalRecordTest`, `TakeOverCrashTest`, two changed expectations of `REKEYED_HERE`
 - docs: concept 7.2, 7.3; sync-1 13.3; DESIGN
@@ -61,7 +65,7 @@ computers do not sync and show each other as having another key; the same new pa
 ## Slices
 | # | Slice | Check command | expected |
 |---|-------|---------------|----------|
-| 1 | Former masters: remembered, tried, fail closed | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest='SyncBothRekeyedTest,SyncCatchUpTest,LocalRecordTest'` | exit 0 |
+| 1 | Former masters: remembered, tried, gaps told; forged continuation, 4 planted that wait, crash | `mvn -B -q test-compile surefire:test@default-test -Dexec.skip=true -Dtest='SyncBothRekeyedTest,SyncCatchUpTest,LocalRecordTest'` | exit 0 |
 | 2 | Pick the other's: take over, given-up epochs, crash at each step | the same with `SyncBothRekeyedTest,SyncTakeOverTest,TakeOverCrashTest,SyncPauseTest` | exit 0 |
 | 3 | Keep the own one; three computers; change of mind | the same with `SyncBothRekeyedTest` | exit 0 |
 | 4 | Docs | `mvn -B -q test-compile` | exit 0 |
@@ -74,6 +78,6 @@ takes a new device id, as with every member added before. No release can set up 
 `REKEYED_HERE`.
 
 ## Risks
-- A legitimate choice refused because something was not remembered: `FORMER_UNKNOWN` says so, joining again still works.
+- `formerUnknown` told too often (each computer that joined after a re-key): the text of the later change has to be calm and exact.
 - A real later re-key hidden by `givenUp`: only epochs of an authenticated chain that branches off; tests re-key again after the choice and expect a pause.
 - More Argon2id runs per prompt (at most 6 more, only after a slot opened).
