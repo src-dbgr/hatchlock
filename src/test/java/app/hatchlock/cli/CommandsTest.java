@@ -68,6 +68,17 @@ class CommandsTest {
         assertTrue(Commands.find("--cli").isEmpty());
     }
 
+    /** {@code hatch rekey --no-keyfile} was in the help, and refused as unknown. */
+    @Test
+    void everyOptionOfACommandCanBeTyped() {
+        for (Commands.Command command : Commands.all()) {
+            for (String option : command.options()) {
+                assertTrue(Arguments.FLAGS.contains(option) || Arguments.VALUE_OPTIONS.contains(option), command.name() + " " + option);
+                assertTrue(command.usage().contains(option) || Set.of("--vault", "--keyfile").contains(option), command.name() + " documents " + option);
+            }
+        }
+    }
+
     @Test
     void theOptionsOfACommandLine() {
         assertEquals(Set.of("--show", "--vault"), Arguments.parse(new String[]{"get", "x", "--show", "--vault", "w"}).options());
