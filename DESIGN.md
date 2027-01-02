@@ -2727,6 +2727,8 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
 * **The command line** (`hatch sync`, `SyncCli`). `FolderSync` runs the cycles of a command on its own thread before it returns; the file
   lock keeps the app out meanwhile. Since a cycle remembers in memory only since when this device's own file cannot be read,
   a command waits for the two minutes itself, and does not take for granted that its last snapshot arrived. `join` uses a `SwitchableVault.withoutBackgroundSync`, whose schedule never runs a cycle.
+  `rekeyed` and `ignore` decide about a file with another key (next to "pauses" above) through the same `SyncCatchUp` and `SyncCycle.ignore` as the app; since a new
+  `SyncCycle` drops every wish from before its first run, `FolderSync.ignore` runs one cycle first.
 * **This device's snapshot.** `SqliteVault.makeSnapshot` writes the publisher block, copies the vault to
   `sync/tmp`, compares the copy with the manifest (computed anew over its rows), wraps it in the envelope of
   docs/sync-1.md 14, and records its number locally before it hands the file out.

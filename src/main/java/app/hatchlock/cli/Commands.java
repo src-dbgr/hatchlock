@@ -305,7 +305,7 @@ public final class Commands {
                     hatch keyfile off           remove the protection - no password changes
                       --trash-backups   on and off: move the copies made before to the trash folder without asking
                       A key file is a second secret in a file, e.g. on a USB stick. Keep a backup."""),
-            vaultCommand("sync", Set.of("--label", "--file", "--at-once", "--yes"), """
+            vaultCommand("sync", Set.of("--label", "--file", "--new-keyfile", "--at-once", "--yes"), """
                     hatch sync [status]          how this computer syncs the vault; does not look into the folder
                     hatch sync enable <folder> [<name>] [--label <computer>] [--yes]
                                                  sync the vault through an existing folder that your sync service
@@ -322,16 +322,22 @@ public final class Commands {
                                                  broken or lost. In someone else's hands it can still open its
                                                  copies: then also re-key the vault
                     hatch sync conflicts         entries that were changed on two computers: both versions are kept
+                    hatch sync rekeyed [--file <file>] [--new-keyfile <file>]
+                                                 another computer re-keyed the vault: look at what it put into the
+                                                 folder, then take it over, or keep the re-key of this computer
+                    hatch sync ignore <file>     go on without a file with another key, if nobody re-keyed the vault
                     hatch sync leave [--at-once] [--yes]
                                                  stop on this computer; the vault stays
                       --label <computer>   the name of this computer for the others (asked for without it)
-                      --file <file>        join: the file to open, if Hatchlock asks for one
+                      --file <file>        join, rekeyed: the file to open, if Hatchlock asks for one
+                      --new-keyfile <file> rekeyed: the key file chosen at the re-key, if it is another one
+                                           than that of this vault (--keyfile)
                       --at-once            leave: without a last sync, if the folder is gone; the others may miss
                                            the last changes made here. devices remove: also if the last changes
                                            of that computer could not be taken in
                       --yes                enable, leave, devices remove: do not ask for confirmation
                       On the command line a vault syncs only while hatch sync now runs; the app syncs by itself.
-                      enable, join, now, leave and devices remove need a terminal. Unlock methods changed on another computer and
+                      enable, join, now, rekeyed, ignore, leave and devices remove need a terminal. Unlock methods changed on another computer and
                       new computers are confirmed in the app."""),
             command("vaults", Set.of("--vault", "--yes"), """
                     hatch vaults                        list the vaults
@@ -388,6 +394,11 @@ public final class Commands {
         return new Command(name, Stream.concat(options.stream(), VAULT.stream()).collect(Collectors.toUnmodifiableSet()),
                 usage + "\n  --vault <name>   another vault (default: vault); --keyfile <file>  its key file",
                 needs.what(), needs.minimum());
+    }
+
+    /** Every command. */
+    static java.util.Collection<Command> all() {
+        return COMMANDS.values();
     }
 
     public static Optional<Command> find(String name) {

@@ -9,7 +9,7 @@ public final class TakenOverException extends VaultStorageException {
     @java.io.Serial
     private static final long serialVersionUID = 1L;
 
-    TakenOverException(String message, Throwable cause) {
+    public TakenOverException(String message, Throwable cause) {
         super(message, cause);
     }
 }

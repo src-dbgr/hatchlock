@@ -2291,7 +2291,7 @@ public final class VaultCli {
             "its time, and the passwords in it stay valid at the sites until you change them there. The leak is closed",
             "only when every site has a new password: work through the list with hatch rotation.",
             "If the vault syncs: run hatch sync now first. Afterwards your other computers take in no more changes until you",
-            "take the re-keyed vault over on each of them, in the app (Sync).",
+            "take the re-keyed vault over on each of them (hatch sync rekeyed, or Sync in the app).",
             "");
 
     /**
@@ -2420,10 +2420,12 @@ public final class VaultCli {
             throw new IllegalStateException("This vault cannot be synced");
         }
         app.hatchlock.vault.FolderSync folder = new app.hatchlock.vault.FolderSync(file);
-        if (SyncCli.removes(args)) {
+        if (SyncCli.reEnters(args)) {
             try (Secret master = unlockWithMaster("Master passphrase:");
                  KeyFile keyFile = vault.requiresKeyFile() ? KeyFile.read(keyFilePath) : null) {
-                return sync.run(args, folder, new app.hatchlock.vault.ReEntry.Master(master, keyFile), List::of);
+                return sync.run(args, folder, new app.hatchlock.vault.ReEntry.Master(master, keyFile),
+                        () -> java.util.stream.Stream.concat(vault.entries().stream(), vault.trash().stream())
+                                .map(entry -> vault.details(entry.id())).toList());
             }
         }
         unlock();

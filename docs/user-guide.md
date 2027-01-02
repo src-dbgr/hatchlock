@@ -430,7 +430,7 @@ if it has one).
   file in the folder, and what was taken in since you unlocked the vault. A computer in use makes a new state every day; after 14 days without
   one there is a warning. If that computer is in use, its changes may not get here: check its sync, its clock and your sync service.
 - **Stop syncing here…** in the same dialog ends it on this computer. The vault stays, and the other computers go on.
-- **On the command line:** `hatch sync enable`, `join`, `now`, `status`, `devices`, `conflicts` and `leave` do the same; see
+- **On the command line:** `hatch sync enable`, `join`, `now`, `status`, `devices`, `conflicts`, `rekeyed`, `ignore` and `leave` do the same; see
   [the command line](cli.md). There a vault syncs only while such a command runs.
 - **If something leaked**, re-key the vault on one computer (see above). Run a sync first: what another computer changed and this one has not got yet is lost if
   that computer is gone. Choose a master passphrase that you never used for this vault; the other computers refuse an earlier one. Then open *Sync* on **each** other computer and
@@ -445,7 +445,7 @@ if it has one).
   - If you re-keyed the vault on both computers, only one of the two can stay, and you choose which.
   - If nobody re-keyed it, someone else put the file there: choose *Ignore…* beside it.
 
-  The command line only tells about such files.
+  On the command line: `hatch sync rekeyed` and `hatch sync ignore <file>`.
 
 ## Share some logins with someone
 

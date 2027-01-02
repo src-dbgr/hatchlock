@@ -1,5 +1,7 @@
 package app.hatchlock.vault;
 
+import app.hatchlock.crypto.KeyFile;
+import app.hatchlock.crypto.Secret;
 import app.hatchlock.message.Code;
 import app.hatchlock.message.RefusedException;
 import app.hatchlock.sync.ExchangeFolder;
@@ -63,11 +65,17 @@ public final class FolderSync {
 
     /**
      * @param file the name in the folder, which anyone who can write there chose
-     * @param why      a name of {@code ExchangeFolder.Status} or {@code SnapshotsOutcome.Verdict}
+     * @param why      a name of {@code ExchangeFolder.Status} or {@code SnapshotsOutcome.Verdict}, {@code FORMER_KEY}, {@link #OWN_FORMER_KEY} or {@link #OWN_REPLACED}
      * @param harmless whether the vault misses nothing because of it
      */
     public record Refused(String file, String why, boolean harmless) {
     }
+
+    /** A file with another key under an id that this computer used before. Not harmless: a copy of this computer may go on using that id. */
+    public static final String OWN_FORMER_KEY = "OWN_FORMER_KEY";
+
+    /** This computer's present file, with the key that the vault had before: the sync that finds it replaces it. */
+    public static final String OWN_REPLACED = "OWN_REPLACED";
 
     /** Waits between two looks at the folder; tests move their clock instead. */
     interface Pause {
@@ -81,6 +89,8 @@ public final class FolderSync {
     private final SyncCycle cycle;
     private final InstantSource clock;
     private final Pause pause;
+    /** This computer's files of the former key, once a take-over found that they hold nothing that the vault lacks: for this command only. */
+    private Set<String> carriedOver = Set.of();
     /** When the running call stops waiting; null before it began to. */
     private Instant waitUntil;
 
@@ -128,8 +138,95 @@ public final class FolderSync {
 
     /** Whether a sync found a file with an unknown key that the user has not decided about: another computer may have re-keyed the vault. */
     public boolean isPausedByAnotherKey() {
+        return !pausing().isEmpty();
+    }
+
+    /** The files with an unknown key that pause the sync, as the last one found them. Does not look into the folder. */
+    public List<SyncDetails.Pausing> pausing() {
         vault.requireSynced();
-        return !vault.strangers().isEmpty();
+        List<String> computers = vault.syncDetails().devices().stream().map(SyncDetails.Device::id).toList();
+        return vault.strangers().stream().map(one -> new SyncDetails.Pausing(one.id(), one.file(), computers.stream()
+                .filter(id -> ExchangeFolder.nameOf(id).equals(one.file())).findFirst().orElse(null))).toList();
+    }
+
+    /** What became of the wish to ignore a file. */
+    public enum Ignored {
+        /** It is ignored as long as its content stays the same. */
+        DONE,
+        /** It could not be read, so it pauses nothing now, but does so again when it is found. */
+        UNREADABLE,
+        /** The file is another one by now, which pauses the sync. */
+        ANOTHER,
+        /** Nobody could look into the folder: the outcome says why. */
+        NOT_LOOKED_AT,
+        /** This computer learned that it was removed: nothing pauses it any more. */
+        ENDED
+    }
+
+    /** @param outcome of the sync that did it */
+    public record IgnoreOutcome(Ignored ignored, Outcome outcome) {
+    }
+
+    /**
+     * Ignores a file that pauses the sync from now on, as long as its content stays the same (concept folder-sync 7.2), and syncs as
+     * {@link #now}.
+     *
+     * @param file one of {@link #pausing}
+     */
+    public IgnoreOutcome ignore(SyncDetails.Pausing file, Runnable waits) {
+        vault.requireSynced();
+        List<String> before = vault.ignoredFiles();
+        Outcome outcome = ignoreAndSync(file.id(), waits);
+        if (standing().problem() != null) {
+            return new IgnoreOutcome(Ignored.ENDED, outcome);
+        }
+        List<SyncDetails.Pausing> left = pausing();
+        return new IgnoreOutcome(left.stream().anyMatch(one -> one.id().equals(file.id())) ? Ignored.NOT_LOOKED_AT
+                : left.stream().anyMatch(one -> one.file().equals(file.file())) ? Ignored.ANOTHER
+                : vault.ignoredFiles().equals(before) ? Ignored.UNREADABLE : Ignored.DONE, outcome);
+    }
+
+    private Outcome ignoreAndSync(String id, Runnable waits) {
+        List<SyncCycle.Report> reports = new ArrayList<>(reports(waits)); // the first cycle of an unlock drops every wish from before it
+        if (standing().problem() == null && pausing().stream().anyMatch(one -> one.id().equals(id))) {
+            cycle.ignore(Set.of(id));
+            reports.addAll(reports(waits));
+        }
+        return outcome(reports);
+    }
+
+    // ---- the re-key of another computer (concept folder-sync 7.2, 7.3); as in SwitchableVault, on the caller's thread
+
+    /** As {@link SwitchableVault#verifyForRekeyed}: before {@link #takeOverRekey} and {@link #keepOwnRekey}. */
+    public void verifyForRekeyed(ReEntry reEntry) throws WrongMasterException, WrongKeyFileException {
+        vault.requireSynced();
+        vault.verifyForRekeyed(vault.syncToken(), reEntry);
+    }
+
+    /** As {@link SwitchableVault#previewRekey}. */
+    public CatchUpPreview previewRekey(String file, Secret master, KeyFile keyFile, KeyFile formerKeyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        vault.requireSynced();
+        return SyncCatchUp.preview(vault, file, master, keyFile, formerKeyFile);
+    }
+
+    /** As {@link SwitchableVault#takeOverRekey}, but without a sync. */
+    public CatchUpOutcome takeOverRekey(CatchUpPreview.Shown shown, Secret master, KeyFile keyFile, KeyFile formerKeyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        vault.requireSynced();
+        String own = vault.ownFile();
+        CatchUpOutcome outcome = SyncCatchUp.take(vault, shown, master, keyFile, formerKeyFile);
+        if (outcome.earlier().isEmpty() && (outcome.formerId() != null || own.equals(vault.ownFile()))) {
+            carriedOver = Set.of(own);
+        }
+        return outcome;
+    }
+
+    /** As {@link SwitchableVault#keepOwnRekey}, but without a sync. */
+    public void keepOwnRekey(CatchUpPreview.Shown shown, Secret master, KeyFile keyFile, KeyFile formerKeyFile)
+            throws WrongMasterException, WrongKeyFileException {
+        vault.requireSynced();
+        SyncCatchUp.keepOwn(vault, shown, master, keyFile, formerKeyFile);
     }
 
     /** The unlock methods of other computers that wait for the user ({@link SqliteVault#heldSlotChanges}). */
@@ -159,6 +256,10 @@ public final class FolderSync {
      * @throws VaultStorageException  if this computer's files cannot be read or written
      */
     public Outcome now(Runnable waits) {
+        return outcome(reports(waits));
+    }
+
+    private List<SyncCycle.Report> reports(Runnable waits) {
         vault.requireSynced();
         vault.deleteTemporaryFiles(); // what a sync that was killed left
         List<SyncCycle.Report> reports = new ArrayList<>();
@@ -167,7 +268,7 @@ public final class FolderSync {
         do {
             reports.addAll(patiently(cycle::runAsked, true, waits));
         } while (reports.getLast().problem() == null && reports.getLast().more() && ++cycles < MAX_CYCLES);
-        return outcome(reports);
+        return reports;
     }
 
     /**
@@ -300,13 +401,18 @@ public final class FolderSync {
         boolean published = false;
         List<Refused> refused = new ArrayList<>();
         Set<String> removed = filesOfRemoved();
+        Set<String> former = vault.formerOwnFiles();
+        String present = vault.ownFile();
         for (SyncCycle.Report report : reports) {
             if (report.merged() != null) {
                 merged = merged == null ? report.merged() : merged.and(report.merged());
             }
             published |= report.published();
-            report.refused().stream().filter(file -> !removed.contains(file.name())).forEach(file -> refused.add(new Refused(file.name(), file.why().name(),
-                    isHarmless(file))));
+            report.refused().stream().filter(file -> !removed.contains(file.name())
+                    && !(carriedOver.contains(file.name()) && isOfAnotherKey(file))).forEach(file -> refused.add(
+                    isOfAnotherKey(file) && file.name().equals(present) ? new Refused(file.name(), OWN_REPLACED, false)
+                            : former.contains(file.name()) && isOfAnotherKey(file) ? new Refused(file.name(), OWN_FORMER_KEY, false)
+                            : new Refused(file.name(), file.why().name(), isHarmless(file))));
         }
         SyncCycle.Report last = reports.getLast();
         return new Outcome(last.problem() == null ? null : last.problem().name(), last.detail(),
@@ -335,11 +441,17 @@ public final class FolderSync {
         return vault.removedDevices().stream().map(ExchangeFolder::nameOf).collect(Collectors.toSet());
     }
 
+    private static boolean isOfAnotherKey(SyncCycle.Refused file) {
+        return file.why() == SyncDetails.DeviceFile.FORMER_KEY || file.why() == ExchangeFolder.Status.OTHER_EPOCH;
+    }
+
     private static boolean isHarmless(SyncCycle.Refused file) {
         return switch ((Object) file.why()) {
             case SnapshotsOutcome.Verdict.OLDER, SnapshotsOutcome.Verdict.OWN_OLDER,
                  SnapshotsOutcome.Verdict.MERGED_IMPLAUSIBLE -> true;
-            case ExchangeFolder.Status.NOT_A_SNAPSHOT, ExchangeFolder.Status.NOT_REGULAR ->
+            // one with another key that the user has not decided about is a problem of its own
+            case ExchangeFolder.Status.NOT_A_SNAPSHOT, ExchangeFolder.Status.NOT_REGULAR, ExchangeFolder.Status.OTHER_EPOCH,
+                 SyncDetails.DeviceFile.FORMER_KEY ->
                     !file.name().matches("[0-9a-f]{8}\\.hlsync");
             default -> false;
         };
