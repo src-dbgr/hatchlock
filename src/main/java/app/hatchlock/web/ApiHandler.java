@@ -142,7 +142,7 @@ final class ApiHandler implements HttpHandler {
         if (!method.equals("GET")) {
             return false;
         }
-        if (PASSIVE_PATHS.contains(path) || REKEY_JOB_PATH.matcher(path).matches()) {
+        if (PASSIVE_PATHS.contains(path) || REKEY_JOB_PATH.matcher(path).matches() || VAULT_REKEY_PATH.matcher(path).matches()) {
             return true;
         }
         Matcher fields = FIELD_PATH.matcher(path);
@@ -170,6 +170,7 @@ final class ApiHandler implements HttpHandler {
     /** What the user was shown last, which alone can be said yes to; null for none. */
     private volatile ShownRekey shownRekey;
     private static final String REKEY_PATH = "/api/sync/rekey/";
+    private static final Pattern VAULT_REKEY_PATH = Pattern.compile("/api/vault/rekey/([0-9a-f]{32})");
     private static final Pattern REKEY_JOB_PATH = Pattern.compile(REKEY_PATH + "([0-9a-f]{32})");
     private static final String JOIN_PATH = "/api/sync/join";
     private static final java.util.Set<String> PASSIVE_PATHS = java.util.Set.of(WebServer.STATE_PATH, JOIN_PATH,
@@ -1061,6 +1062,15 @@ final class ApiHandler implements HttpHandler {
         SwitchableVault.Moment asked = vaults != null && (route.equals("POST " + JOIN_PATH)
                 || route.startsWith("POST " + REKEY_PATH)) ? vaults.moment() : null;
         // before anything asks for the state of the vault, which has to wait while a take-over writes
+        Matcher own = VAULT_REKEY_PATH.matcher(path);
+        if (own.matches() && method.equals("GET")) {
+            VaultRekey last = vaultRekey;
+            if (last == null || !last.id().equals(own.group(1))) {
+                throw new NotFoundException();
+            }
+            sendVaultRekey(exchange, last, java.time.Duration.ZERO);
+            return;
+        }
         Matcher rekey = REKEY_JOB_PATH.matcher(path);
         if (rekey.matches() && method.equals("GET")) {
             requireVaults();
@@ -1821,15 +1831,15 @@ final class ApiHandler implements HttpHandler {
     private void decideRekey(HttpExchange exchange, SwitchableVault.Moment asked, boolean take)
             throws IOException, WrongMasterException, WrongKeyFileException {
         requireVaults();
-        requireUnlocked();
         int next = ReEntryFields.MASTER_FIELDS;
         try (SecretFrame frame = readFrame(exchange, next + 3)) {
             String decision = (take ? "take " : "keep ") + text(frame, next);
             RekeyJob last = rekeyJob;
-            if (last != null && decision.equals(last.decision()) && !last.work().hasFailed()) {
+            if (last != null && decision.equals(last.decision()) && !last.work().hasFailed(e -> !(e instanceof app.hatchlock.vault.TakenOverException))) {
                 sendRekey(exchange, last, joinAnswers); // a browser repeats a request by itself whose connection was cut: the same answer, done once
                 return;
             }
+            requireUnlocked(); // after it: a lock may have come between the two
             decideRekey(exchange, asked, take, decision, frame);
         }
     }
@@ -2135,25 +2145,77 @@ final class ApiHandler implements HttpHandler {
 
     /**
      * The re-key (docs/API.md, POST /api/vault/rekey). Frame: the fields of POST /api/vault/rekey/new, then (8) and (9)
-     * the two groups of the offered recovery code. Answers what it did.
+     * the two groups of the offered recovery code. Answers what it did, or after a while that it goes on: a large vault takes longer
+     * than the server lets a request last ({@link JdkServerLimits#SLOW_ANSWERS}), and a repeated request would find the offered code used.
      */
     private void rekey(HttpExchange exchange) throws IOException, WrongMasterException, WrongKeyFileException {
         requireUnlocked();
-        RekeyOutcome outcome;
-        try (SecretFrame frame = readFrame(exchange, REKEY_FIELDS + 2);
-             ReEntryFields reEntry = ReEntryFields.read(frame, 0, preloadedKeyFile);
-             KeyFile newKeyFile = newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS);
-             Secret next = frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase");
-             Groups groups = Groups.read(frame, REKEY_FIELDS)) {
+        java.util.Deque<AutoCloseable> secrets = new java.util.ArrayDeque<>();
+        Runnable wipe = () -> secrets.forEach(ApiHandler::closeQuietly);
+        boolean handedOver = false;
+        try (SecretFrame frame = readFrame(exchange, REKEY_FIELDS + 2)) {
+            ReEntryFields reEntry = keep(secrets, ReEntryFields.read(frame, 0, preloadedKeyFile));
+            KeyFile newKeyFile = keep(secrets, newKeyFileOf(frame, ReEntryFields.MASTER_FIELDS));
+            Secret next = keep(secrets, frame.passphrase(ReEntryFields.MASTER_FIELDS + 2, "new master passphrase"));
+            Groups groups = keep(secrets, Groups.read(frame, REKEY_FIELDS));
+            boolean removeOtherSlots = removeOtherSlots(frame, REKEY_FIELDS - 1);
             MasterPassphrase.requireStrongEnough(next);
             if (!MasterPassphrase.same(reEntry.master().passphrase(), next)) {
                 checkLeaks(exchange, next); // the same master is SAME_MASTER, refused first by the vault
             }
-            outcome = vault.rekey(reEntry.reEntry(), next, newKeyFile, removeOtherSlots(frame, REKEY_FIELDS - 1),
-                    groups.confirmation());
+            handedOver = true; // it wipes them also if it cannot start
+            VaultRekey started = new VaultRekey(randomId(), SlowJob.start("hatchlock-vault-rekey",
+                    () -> vault.rekey(reEntry.reEntry(), next, newKeyFile, removeOtherSlots, groups.confirmation()), wipe, () -> 0, 0));
+            vaultRekey = started;
+            sendVaultRekey(exchange, started, joinAnswers);
+        } finally {
+            if (!handedOver) {
+                wipe.run();
+            }
+        }
+    }
+
+    /** A re-key that was asked for, by the id that the page asks for it. */
+    private record VaultRekey(String id, SlowJob<RekeyOutcome> work) {
+    }
+
+    private volatile VaultRekey vaultRekey;
+
+    /** Nothing in the answer is secret, and it stays true after a lock. An error is the one that the request itself would have got. */
+    private static void sendVaultRekey(HttpExchange exchange, VaultRekey rekey, java.time.Duration longest) throws IOException {
+        RekeyOutcome outcome;
+        try {
+            outcome = rekey.work().outcome(longest);
+        } catch (Exception e) {
+            throw ApiHandler.<RuntimeException>unchecked(e);
+        }
+        if (outcome == null) {
+            Http.sendJson(exchange, longest.isZero() ? 200 : 202, Map.of("result", "RUNNING", "job", rekey.id()));
+            return;
         }
         Http.sendJson(exchange, 200, new RekeyDto(outcome.since().toString(), outcome.open(), outcome.removedPasskeys(),
                 outcome.removedDevices(), outcome.recoverySequence()));
+    }
+
+    /** For the caller's own handling of errors, which knows the checked ones of the vault. */
+    @SuppressWarnings("unchecked")
+    private static <E extends Exception> E unchecked(Exception e) throws E {
+        throw (E) e;
+    }
+
+    private static <T extends AutoCloseable> T keep(java.util.Deque<AutoCloseable> secrets, T secret) {
+        if (secret != null) {
+            secrets.push(secret);
+        }
+        return secret;
+    }
+
+    private static void closeQuietly(AutoCloseable secret) {
+        try {
+            secret.close();
+        } catch (Exception e) {
+            throw new IllegalStateException(e); // none of them throws
+        }
     }
 
     private static final Pattern CHANGE_TOKEN = Pattern.compile("[0-9a-f]{64}");

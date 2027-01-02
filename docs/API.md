@@ -1069,9 +1069,16 @@ code stay valid). Pause sync clients of the vault folder during a re-key (DESIGN
   "recoverySequence": 3 }
 ```
 
+→ `202 { "result": "RUNNING", "job": "<32 hex digits>" }` after about 4 seconds: it goes on, so ask `GET /api/vault/rekey/<job>`. Without an answer (to
+either) **nobody knows whether the vault was re-keyed**: do not tell the user to destroy a sheet.
+
 The vault stays unlocked under the new key. The browser bridge ends every session opened before (a new unlock
 number, as a lock does); pairings stay (concept browser-extension 4.1). Takes a few seconds: three Argon2id
 runs (re-entry, new master, recovery code) and every record sealed anew.
+
+#### `GET /api/vault/rekey/<job>` – what became of it
+→ `200 { "result": "RUNNING", "job": "…" }`, or what `POST /api/vault/rekey` would have answered, also as an error, until the next one starts, also after a lock. `404`: not the last
+one. Does not wait for the vault, and does not count as activity for the auto-lock.
 
 #### `GET /api/rotation` – the rotation list
 Vault must be unlocked. → `200`, the open entries sorted by title, never a secret:

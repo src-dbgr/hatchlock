@@ -67,6 +67,10 @@ export const rekey = {
   "rekey.sync.copies": "Your sync service may keep earlier files of the sync folder. They still open with the former secrets.",
 
   // Step 3: done
+  "rekey.unknown.title": "Was the vault re-keyed?",
+  "rekey.unknown.lead": "No answer came, so it is not known whether the vault was re-keyed. Destroy no recovery sheet yet, neither the new nor the former one.",
+  "rekey.unknown.how": "Lock the vault and unlock it with the new master passphrase. If that opens it, the vault is re-keyed and the sheet you just wrote is the valid one: destroy the former one. If only the former master passphrase opens it, nothing was changed: destroy the new sheet and start again.",
+  "rekey.unknown.lock": "Lock the vault",
   "rekey.done.title": "Vault re-keyed",
   "rekey.done.lead": "The vault has a new data key, a new master passphrase and recovery code {sequence}. Every password is still the same.",
   "rekey.done.rotation": {

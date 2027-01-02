@@ -68,8 +68,9 @@ final class SlowJob<T> {
         return ended.getCount() > 0;
     }
 
-    boolean hasFailed() {
-        return !isRunning() && failure != null;
+    /** @param counts whether what it threw is a failure at all */
+    boolean hasFailed(java.util.function.Predicate<Throwable> counts) {
+        return !isRunning() && failure != null && counts.test(failure);
     }
 
     /** Whether the app was locked since the user asked: an outcome that names computers of the vault is not told any more. */

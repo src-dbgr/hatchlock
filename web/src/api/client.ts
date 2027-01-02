@@ -38,6 +38,7 @@ import type {
   RecoveryOffer,
   RekeyAnswer,
   RekeyOutcome,
+  RekeyRunning,
   RotationList,
   ForgetOutcome,
   StateInfo,
@@ -678,12 +679,16 @@ export const api = {
   },
 
   /** The re-key (POST /api/vault/rekey): the fields of offerRekey and the two groups of the offered code. */
-  rekey: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string, removeOtherSlots: boolean, groups: [string, string]): Promise<RekeyOutcome> =>
-    json<RekeyOutcome>(
+  rekey: async (reEntry: ReEntry, keyFile: KeyFileChoice, master: string, removeOtherSlots: boolean, groups: [string, string]): Promise<RekeyOutcome | RekeyRunning> =>
+    json<RekeyOutcome | RekeyRunning>(
       await sendSecret("POST", "/api/vault/rekey",
         buildSecretFrame([...reEntryFields(reEntry), ...keyFileChoiceFields(keyFile), master, Uint8Array.of(removeOtherSlots ? 1 : 0), groups[0], groups[1]]),
         leakCheckHeaders()),
     ),
+
+  /** What became of a re-key that goes on; an error if it failed. */
+  rekeyOutcome: async (job: string): Promise<RekeyOutcome | RekeyRunning> =>
+    json<RekeyOutcome | RekeyRunning>(await request("GET", `/api/vault/rekey/${encodeURIComponent(job)}`)),
 
   /** Every key slot of the unlocked vault: master, passkeys, recovery code, devices (GET /api/slots). */
   slots: async (): Promise<SlotInfo[]> => json<SlotInfo[]>(await request("GET", "/api/slots")),

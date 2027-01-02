@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, hasReason, isReadOnlyRefusal, UNLOCK_FAILURE_MESSAGES, unlockFailure } from "../api/client";
-import type { KeyFileChoice, RecoveryOffer, RekeyOutcome, StateInfo, SyncInfo } from "../api/types";
+import type { KeyFileChoice, RecoveryOffer, RekeyOutcome, RekeyRunning, StateInfo, SyncInfo } from "../api/types";
 import { useApp } from "../context";
 import { leakCheckNotice } from "../lib/leakCheck";
+import { isOutcome } from "../lib/rekeyRecord";
+import { slowOutcome } from "../lib/slowRequest";
 import { formatList, useI18n } from "../i18n";
 import { Dialog } from "./Dialog";
 import { AlertIcon } from "./Icons";
@@ -15,7 +17,7 @@ import { useReadOnlyControl, writeTitle } from "./ReadOnly";
 import { deviceName, PROBLEMS, textOf } from "./SyncDialog";
 import { RecoveryCodeSteps } from "./RecoveryCode";
 
-type Step = "known" | "form" | "code" | "done";
+type Step = "known" | "form" | "code" | "done" | "unknown";
 type Known = "secret" | "copy" | null;
 type ErrorField = "current" | "next" | "keyFile" | "consent" | null;
 
@@ -38,7 +40,7 @@ export function RekeyDialog({
   onNewRecoveryCode: () => void;
   onOpenRotation: () => void;
 }) {
-  const { info, notify, handleError, refreshInfo, trackRekey } = useApp();
+  const { info, notify, handleError, refreshInfo, trackRekey, lock } = useApp();
   const latestInfo = useRef(info);
   latestInfo.current = info;
   /** The state when the re-key was made. */
@@ -172,6 +174,36 @@ export function RekeyDialog({
     }
   };
 
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
+
+  /**
+   * What the re-key did; an error if it did nothing. Null if the dialog is gone, or if nobody knows: then the vault may be re-keyed, and the sheet with the
+   * new code the only valid one, so the user is told how to find out.
+   */
+  const outcomeOf = async (send: () => Promise<RekeyOutcome | RekeyRunning>): Promise<RekeyOutcome | null> => {
+    let asked = false;
+    try {
+      const first = await send();
+      asked = true;
+      const last = await slowOutcome(first, () => api.rekeyOutcome((first as RekeyRunning).job), () => gone.current, handleError);
+      return last === null || last.result === "RUNNING" ? null : last;
+    } catch (err) {
+      if (isOutcome(err, asked) && !hasReason(err, "VAULT_STORAGE")) throw err; // that one may come after the commit
+      if (gone.current) return null;
+      clearAll();
+      setOffer(null);
+      setStep("unknown");
+      handleError(err); // finds out whether the app is gone
+      return null;
+    }
+  };
+
   /** The code is confirmed: the re-key with the same fields and the two groups. */
   const commit = async (groups: [string, string]) => {
     const form = await readForm();
@@ -182,7 +214,8 @@ export function RekeyDialog({
     }
     setBusy(true);
     try {
-      const done = await api.rekey({ master: form.master, keyFile: form.bytes }, form.choice, form.next, consent, groups);
+      const done = await outcomeOf(() => api.rekey({ master: form.master, keyFile: form.bytes }, form.choice, form.next, consent, groups));
+      if (done === null) return;
       trackRekey(info.vault.name, { kind: "over" }); // what the lock screen was to say of the passphrase is outdated
       clearAll();
       setOffer(null);
@@ -227,7 +260,7 @@ export function RekeyDialog({
       </p>
     ) : null;
 
-  const title = step === "done" ? t("rekey.done.title") : t("rekey.title");
+  const title = step === "done" ? t("rekey.done.title") : step === "unknown" ? t("rekey.unknown.title") : t("rekey.title");
 
   return (
     <Dialog title={title} onClose={onClose} busy={busy} dirty={(step === "form" && dirty) || step === "code"} viewKey={step}>
@@ -411,6 +444,20 @@ export function RekeyDialog({
             </p>
           ) : null}
         </>
+      ) : null}
+
+      {step === "unknown" ? (
+        <div className="form">
+          <p className="warning small" role="alert">
+            <AlertIcon /> <span>{t("rekey.unknown.lead")}</span>
+          </p>
+          <p className="small">{t("rekey.unknown.how")}</p>
+          <div className="dialog-actions">
+            <button type="button" className="button button-primary" onClick={() => void lock("manual")} data-autofocus>
+              {t("rekey.unknown.lock")}
+            </button>
+          </div>
+        </div>
       ) : null}
 
       {step === "done" && outcome !== null ? (

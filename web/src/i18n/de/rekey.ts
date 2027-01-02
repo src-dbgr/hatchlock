@@ -63,6 +63,10 @@ export const rekey: Translation<typeof en> = {
   "rekey.sync.lost": "Ist einer davon verloren? Dann entfernen Sie ihn aus der Synchronisation.",
   "rekey.sync.copies": "Ihr Synchronisationsdienst behält vielleicht frühere Dateien des Ordners. Sie öffnen sich weiterhin mit den früheren Geheimnissen.",
 
+  "rekey.unknown.title": "Wurde der Tresor neu verschlüsselt?",
+  "rekey.unknown.lead": "Es kam keine Antwort. Ob der Tresor neu verschlüsselt wurde, ist darum nicht bekannt. Vernichten Sie noch kein Blatt mit einem Wiederherstellungscode, weder das neue noch das bisherige.",
+  "rekey.unknown.how": "Sperren Sie den Tresor, und entsperren Sie ihn mit dem neuen Master-Passwort. Öffnet es ihn, ist er neu verschlüsselt, und das eben geschriebene Blatt gilt: Vernichten Sie das bisherige. Öffnet ihn nur das bisherige Master-Passwort, wurde nichts geändert: Vernichten Sie das neue Blatt, und beginnen Sie nochmals.",
+  "rekey.unknown.lock": "Tresor sperren",
   "rekey.done.title": "Tresor neu verschlüsselt",
   "rekey.done.lead": "Der Tresor hat einen neuen Datenschlüssel, ein neues Master-Passwort und den Wiederherstellungscode {sequence}. Jedes Passwort ist noch dasselbe.",
   "rekey.done.rotation": {

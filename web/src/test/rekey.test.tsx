@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { PUBLISHED_POLL_MS } from "../components/RekeyDialog";
+import { POLL_MS } from "../lib/slowRequest";
 import { parseSecretFrame } from "../lib/secretFrame";
 import { axeViolations } from "./axe";
 import { confirmRecoveryCode, formError, installMock, renderApp, SAMPLE_MASTER, text, waitForVault } from "./harness";
@@ -103,6 +104,48 @@ describe("re-key", () => {
     await waitFor(() => expect(formError()).toBe("The master passphrase is wrong."));
     expect(screen.queryByRole("button", { name: "I have written it down" })).toBeNull();
   });
+});
+
+describe("a re-key that takes longer than a request", () => {
+  const JOB = "ab".repeat(16);
+  const answer = (value: object, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+
+  async function commit(answers: (method: string, url: string) => Response | null) {
+    const mock = installMock();
+    const { user, dialog } = await openRekey();
+    await user.click(within(dialog).getByRole("radio", { name: /A copy of the vault file may be elsewhere/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Continue" }));
+    await fillForm(user, dialog);
+    mock.overrides.push((method, url) => (url.startsWith("/api/vault/rekey") && !url.endsWith("/new") ? answers(method, url) : null));
+    await confirmRecoveryCode(user);
+    return { mock, user };
+  }
+
+  it("is asked for until it has ended", async () => {
+    const { mock } = await commit((method) => (method === "POST" ? answer({ result: "RUNNING", job: JOB }, 202)
+      : answer({ since: "2026-12-12T10:00:00Z", open: 3, removedPasskeys: 0, removedDevices: 0, recoverySequence: 2 })));
+    await screen.findByRole("dialog", { name: "Vault re-keyed" }, { timeout: 3 * POLL_MS });
+    expect(mock.callsTo("GET", `/api/vault/rekey/${JOB}`)).toHaveLength(1);
+  }, 20_000);
+
+  it.each([
+    ["no answer", () => { throw new TypeError("Failed to fetch"); }],
+    ["an error after the commit, maybe", () => answer({ error: "x", reason: "VAULT_STORAGE" }, 500)],
+  ])("never has the user destroy the new sheet when nobody knows what became of it: %s", async (_, fails) => {
+    const { user } = await commit((method) => (method === "POST" ? fails() : null));
+    const dialog = await screen.findByRole("dialog", { name: "Was the vault re-keyed?" });
+    expect(within(dialog).getByRole("alert").textContent).toMatch(/Destroy no recovery sheet yet/);
+    expect(document.body.textContent).not.toMatch(/Nothing was saved/);
+    expect({ violations: await axeViolations() }).toEqual({ violations: [] });
+    await user.click(within(dialog).getByRole("button", { name: "Lock the vault" }));
+    await screen.findByRole("button", { name: "Unlock" });
+  });
+
+  it("says that nothing was changed if the app says so", async () => {
+    await commit((method) => (method === "POST" ? answer({ result: "RUNNING", job: JOB }, 202) : answer({ error: "x", reason: "RECOVERY_CODE_NOT_SAVED" }, 500)));
+    await waitFor(() => expect(formError()).toMatch(/could not be saved/), { timeout: 3 * POLL_MS });
+    expect(screen.getByRole("dialog", { name: "Something leaked?" })).toBeTruthy();
+  }, 20_000);
 });
 
 describe("re-key of a vault that syncs", () => {
