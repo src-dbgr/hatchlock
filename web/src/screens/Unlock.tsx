@@ -11,6 +11,7 @@ import { VaultSwitcher } from "../components/VaultSwitcher";
 import { useApp } from "../context";
 import { useI18n } from "../i18n";
 import { readKeyFileInput } from "../lib/keyFileInput";
+import type { RekeyRecord } from "../lib/rekeyRecord";
 
 export function Unlock({
   notice,
@@ -21,7 +22,7 @@ export function Unlock({
 }: {
   notice: string | null;
   /** The vault took another computer's re-key over, or may have: then only that one's master passphrase opens it. */
-  rekeyed: "taken" | "unknown" | null;
+  rekeyed: RekeyRecord | null;
   onUnlocked: () => void;
   onNoVault: () => void;
   /** "Forgot your master passphrase?": the recover flow with the recovery code. */
@@ -125,9 +126,9 @@ export function Unlock({
           <LockIcon />
         </div>
         <h1 id="unlock-title">{rich("auth.unlock.title", { name: <span className="vault-name">{info.vault.name}</span> })}</h1>
-        {rekeyed !== null ? (
+        {rekeyed !== null && rekeyed.changed !== null ? (
           <p className="warning small" role="status">
-            <AlertIcon /> <span>{t(rekeyed === "taken" ? "sync.rekey.lockedTaken" : "sync.rekey.lockedUnknown")}</span>
+            <AlertIcon /> <span>{t(rekeyed.decision === "rekey" ? "rekey.unknown.locked" : rekeyed.changed === "taken" ? "sync.rekey.lockedTaken" : "sync.rekey.lockedUnknown")}</span>
           </p>
         ) : null}
         {notice ? (

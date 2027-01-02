@@ -188,13 +188,26 @@ export function RekeyDialog({
    */
   const outcomeOf = async (send: () => Promise<RekeyOutcome | RekeyRunning>): Promise<RekeyOutcome | null> => {
     let asked = false;
+    const vault = info.vault.name;
+    const unknown = () => trackRekey(vault, { kind: "changed", changed: "unknown" }); // the lock screen says it as well
+    trackRekey(vault, { kind: "sent", decision: "rekey" });
     try {
       const first = await send();
       asked = true;
       const last = await slowOutcome(first, () => api.rekeyOutcome((first as RekeyRunning).job), () => gone.current, handleError);
-      return last === null || last.result === "RUNNING" ? null : last;
+      if (last !== null && last.result !== "RUNNING") {
+        trackRekey(vault, { kind: "over" });
+        return last;
+      }
+      unknown(); // the vault was locked from elsewhere, and this dialog is gone
+      return null;
     } catch (err) {
-      if (isOutcome(err, asked) && !hasReason(err, "VAULT_STORAGE")) throw err; // that one may come after the commit
+      // these two may come after the commit: the second from a request that the browser repeated by itself
+      if (isOutcome(err, asked) && !hasReason(err, "VAULT_STORAGE") && !hasReason(err, "RECOVERY_CODE_EXPIRED")) {
+        trackRekey(vault, { kind: "over" });
+        throw err;
+      }
+      unknown();
       if (gone.current) return null;
       clearAll();
       setOffer(null);
@@ -216,7 +229,6 @@ export function RekeyDialog({
     try {
       const done = await outcomeOf(() => api.rekey({ master: form.master, keyFile: form.bytes }, form.choice, form.next, consent, groups));
       if (done === null) return;
-      trackRekey(info.vault.name, { kind: "over" }); // what the lock screen was to say of the passphrase is outdated
       clearAll();
       setOffer(null);
       setOutcome(done);

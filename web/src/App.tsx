@@ -384,6 +384,7 @@ export function App() {
     const running = jobs.find(([, record]) => record.changed === null) ?? jobs[0]; // one that still runs comes first
     if (running === undefined) return null;
     const [vault, { decision, job, changed }] = running;
+    if (decision === "rekey") return null; // its id is never kept
     return { vault, decision, first: { result: "RUNNING", job: job!, found: null, taken: null }, known: changed === "taken" };
   });
   /** Raised after a take-over that this page did not see: the list of entries is another one. */
@@ -394,7 +395,7 @@ export function App() {
   // From the lock screen into the vault, by whatever way: whoever is in knows what opens it.
   const lockedOut = useRef(false);
   const openVault = info?.state === "UNLOCKED" ? info.vault.name : null;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (screen.kind === "locked" || screen.kind === "recover") lockedOut.current = true;
     if (screen.kind !== "vault" || openVault === null || !lockedOut.current) return;
     lockedOut.current = false;
@@ -476,7 +477,7 @@ export function App() {
         {screen.kind === "locked" ? (
           <Unlock
             notice={screen.notice}
-            rekeyed={info !== null && Object.hasOwn(rekeys, info.vault.name) ? rekeys[info.vault.name]!.changed : null}
+            rekeyed={info !== null && Object.hasOwn(rekeys, info.vault.name) ? rekeys[info.vault.name]! : null}
             onUnlocked={() => {
               unlockedRef.current = true;
               void refresh();

@@ -1062,6 +1062,14 @@ final class ApiHandler implements HttpHandler {
         SwitchableVault.Moment asked = vaults != null && (route.equals("POST " + JOIN_PATH)
                 || route.startsWith("POST " + REKEY_PATH)) ? vaults.moment() : null;
         // before anything asks for the state of the vault, which has to wait while a take-over writes
+        VaultRekey running = vaultRekey;
+        if (route.equals("POST /api/vault/rekey") && running != null && running.work().isRunning()) {
+            // the same request once more, from a browser whose connection was cut: a second re-key would find the code of the first one used
+            try (SecretFrame ignored = readFrame(exchange, REKEY_FIELDS + 2)) {
+                sendVaultRekey(exchange, running, joinAnswers);
+            }
+            return;
+        }
         Matcher own = VAULT_REKEY_PATH.matcher(path);
         if (own.matches() && method.equals("GET")) {
             VaultRekey last = vaultRekey;
@@ -2186,6 +2194,9 @@ final class ApiHandler implements HttpHandler {
         RekeyOutcome outcome;
         try {
             outcome = rekey.work().outcome(longest);
+        } catch (java.util.concurrent.ExecutionException e) { // an Error, perhaps after the commit: an answer, or the page asks for ever
+            Http.sendError(exchange, 500, "Internal error", Code.INTERNAL_ERROR.name(), Map.of());
+            return;
         } catch (Exception e) {
             throw ApiHandler.<RuntimeException>unchecked(e);
         }

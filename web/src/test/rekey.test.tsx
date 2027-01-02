@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { PUBLISHED_POLL_MS } from "../components/RekeyDialog";
@@ -130,6 +130,7 @@ describe("a re-key that takes longer than a request", () => {
 
   it.each([
     ["no answer", () => { throw new TypeError("Failed to fetch"); }],
+    ["the code was used by the first of two", () => answer({ error: "x", reason: "RECOVERY_CODE_EXPIRED" }, 409)],
     ["an error after the commit, maybe", () => answer({ error: "x", reason: "VAULT_STORAGE" }, 500)],
   ])("never has the user destroy the new sheet when nobody knows what became of it: %s", async (_, fails) => {
     const { user } = await commit((method) => (method === "POST" ? fails() : null));
@@ -139,7 +140,16 @@ describe("a re-key that takes longer than a request", () => {
     expect({ violations: await axeViolations() }).toEqual({ violations: [] });
     await user.click(within(dialog).getByRole("button", { name: "Lock the vault" }));
     await screen.findByRole("button", { name: "Unlock" });
+    expect(screen.getByText(/^It is not known whether this vault was re-keyed/)).toBeTruthy();
   });
+
+  it("is told on the lock screen if the vault is locked from elsewhere meanwhile", async () => {
+    const { mock } = await commit(() => answer({ result: "RUNNING", job: JOB }, 202));
+    await waitFor(() => expect(mock.callsTo("POST", "/api/vault/rekey")).toHaveLength(1));
+    mock.server.dir.current.lock();
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(await screen.findByText(/^It is not known whether this vault was re-keyed/, {}, { timeout: 3 * POLL_MS })).toBeTruthy();
+  }, 20_000);
 
   it("says that nothing was changed if the app says so", async () => {
     await commit((method) => (method === "POST" ? answer({ result: "RUNNING", job: JOB }, 202) : answer({ error: "x", reason: "RECOVERY_CODE_NOT_SAVED" }, 500)));

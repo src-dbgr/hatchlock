@@ -69,6 +69,7 @@ export const rekey = {
   // Step 3: done
   "rekey.unknown.title": "Was the vault re-keyed?",
   "rekey.unknown.lead": "No answer came, so it is not known whether the vault was re-keyed. Destroy no recovery sheet yet, neither the new nor the former one.",
+  "rekey.unknown.locked": "It is not known whether this vault was re-keyed. If the former master passphrase does not open it, use the new one. Destroy no recovery sheet until you know: the new sheet is the valid one if the new master passphrase opens the vault, else the former one.",
   "rekey.unknown.how": "Lock the vault and unlock it with the new master passphrase. If that opens it, the vault is re-keyed and the sheet you just wrote is the valid one: destroy the former one. If only the former master passphrase opens it, nothing was changed: destroy the new sheet and start again.",
   "rekey.unknown.lock": "Lock the vault",
   "rekey.done.title": "Vault re-keyed",

@@ -5,19 +5,22 @@ import { ApiError } from "../api/client";
  * sent, and whether the vault may have got another master passphrase by it. In this tab's session storage; nothing in it is secret.
  */
 export interface RekeyRecord {
-  decision: "take" | "keep";
+  /** "rekey": a re-key of this computer's own (components/RekeyDialog), whose outcome only its dialog asks for. */
+  decision: Decision;
   /** What GET /api/sync/rekey/<job> asks for; null while the request has no answer yet, or if nobody knows the outcome. */
   job: string | null;
   /** Another master passphrase opens the vault now ("taken"), or nobody knows whether ("unknown"). Until the user has read it, or unlocked the vault. */
   changed: "taken" | "unknown" | null;
 }
 
+export type Decision = "take" | "keep" | "rekey";
+
 /** By the vault's name. */
 export type RekeyRecords = Readonly<Record<string, RekeyRecord>>;
 
 export type RekeyEvent =
   /** The request goes out. */
-  | { kind: "sent"; decision: "take" | "keep" }
+  | { kind: "sent"; decision: Decision }
   /** It goes on under this id. */
   | { kind: "running"; job: string }
   /** The lock screen has to say that the master passphrase is (or may be) another one. */
@@ -41,7 +44,7 @@ export function withEvent(records: RekeyRecords, vault: string, event: RekeyEven
       return before === null ? records : { ...others, [vault]: { ...before, job: event.job } };
     case "changed":
       // the id stays: while the app runs it tells again what was taken over, should the page go before the user has read it
-      return { ...others, [vault]: { decision: "take", job: event.changed === "taken" ? (before?.job ?? null) : null, changed: event.changed } };
+      return { ...others, [vault]: { decision: before?.decision ?? "take", job: event.changed === "taken" ? (before?.job ?? null) : null, changed: event.changed } };
     case "over":
       return before === null ? records : others;
   }
@@ -49,12 +52,12 @@ export function withEvent(records: RekeyRecords, vault: string, event: RekeyEven
 
 const KEY = "hatch-rekey";
 
-/** A take-over that had no answer when the page went is one whose outcome nobody knows; the other decision never changes the vault. */
+/** A take-over or re-key that had no answer when the page went is one whose outcome nobody knows; the other decision never changes the vault. */
 export function loadRekeyRecords(): RekeyRecords {
   try {
     const stored = JSON.parse(window.sessionStorage.getItem(KEY) ?? "{}") as Record<string, Partial<RekeyRecord>>;
     return Object.fromEntries(Object.entries(stored).flatMap(([vault, r]): [string, RekeyRecord][] => {
-      const decision = r.decision === "keep" ? "keep" : "take";
+      const decision = r.decision === "keep" || r.decision === "rekey" ? r.decision : "take";
       const job = typeof r.job === "string" ? r.job : null;
       if (job !== null) return [[vault, { decision, job, changed: r.changed === "taken" ? "taken" : null }]];
       return decision === "keep" ? [] : [[vault, { decision, job, changed: r.changed === "taken" ? "taken" : "unknown" }]];

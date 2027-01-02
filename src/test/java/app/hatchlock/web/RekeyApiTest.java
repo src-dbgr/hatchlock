@@ -142,6 +142,8 @@ class RekeyApiTest {
         String job = "/api/vault/rekey/" + JSON.readTree(first.body()).get("job").asText();
         assertEquals("RUNNING", JSON.readTree(get(job).body()).get("result").asText(), "without waiting for the vault");
         assertEquals(404, get("/api/vault/rekey/" + "0".repeat(32)).statusCode());
+        HttpResponse<String> again = post("/api/vault/rekey", frame(M, "", MASTER, NO_KEY_FILE, "", NEW_MASTER, NO, groups[0], groups[1]));
+        assertEquals(first.body(), again.body(), "a browser repeats it by itself: still one re-key");
         goesOn.countDown();
         vaults.lockVault(); // waits for it
         JsonNode done = JSON.readTree(get(job).body());
