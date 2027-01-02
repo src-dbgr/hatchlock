@@ -27,6 +27,11 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
+import java.util.HashMap;
+import java.nio.file.attribute.FileTime;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.DirectoryStream;
 import java.security.SecureRandom;
 import java.util.concurrent.Callable;
 
@@ -329,9 +334,12 @@ class SyncSlotsApiTest {
         refused(400, "MALFORMED_REQUEST", null, send("POST", "/api/sync/devices/remove", RE_ENTRY, "", MASTER, id, "yes"));
         refused(409, "SYNC_DEVICE_REFUSED", "GONE", send("POST", "/api/sync/devices/remove", RE_ENTRY, "", MASTER, "00000000", ""));
         assertEquals(id, pcId());
+        Map<Path, FileTime> before = published();
         done(send("POST", "/api/sync/devices/remove", RE_ENTRY, "", MASTER, id, ""));
         assertEquals(null, pcId());
         done(send("POST", "/api/sync/now"));
+        // the PC reads only after that: Windows replaces no file that is being read, and the app tries again after a minute
+        until("the app tells the others", () -> !published().equals(before));
         until("the PC hears of it", () -> {
             try {
                 TestVaults.syncCycle(pc);
@@ -340,6 +348,19 @@ class SyncSlotsApiTest {
                 return true;
             }
         });
+    }
+
+    /** The snapshots in the folder and when each was written, without opening one. */
+    private Map<Path, FileTime> published() throws Exception {
+        Map<Path, FileTime> files = new HashMap<>();
+        try (DirectoryStream<Path> found = Files.newDirectoryStream(cloud.resolve("family"), "*.hlsync")) {
+            for (Path file : found) {
+                files.put(file, Files.getLastModifiedTime(file));
+            }
+        } catch (NoSuchFileException e) { // replaced just now
+            return published();
+        }
+        return files;
     }
 
     @Test
