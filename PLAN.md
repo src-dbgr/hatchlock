@@ -1,3 +1,4 @@
+Approved: 2027-01-02 (reviewer)
 # Plan: both computers re-keyed, and the user picks (folder sync 7.3)
 
 ## Task
