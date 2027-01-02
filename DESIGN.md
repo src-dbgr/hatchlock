@@ -2648,7 +2648,11 @@ T        = 1 ms after the latest of now, every entry's created and every rotatio
 * **Another computer's re-key.** A computer that syncs the vault and missed the re-key takes it over in the same way
   (`SqliteVault.takeOverEpoch`, concept folder-sync 7.2): one transaction, with the same settings, writes the rows of the other
   computer's snapshot, which are sealed under `RK'` already, and adds its own changes as entries for review. The result is verified in
-  the transaction before the commit. No command or screen offers this yet.
+  the transaction before the commit. If this computer re-keyed the vault as well, the user picks one of the two (concept folder-sync 7.3).
+  No command or screen offers this yet.
+* **Former master slots.** If the vault syncs, the re-key (and the take-over) puts the former master slot, and up to 3 that waited, into the
+  local configuration first (`FolderSetup.former`, `FormerMasters`), sealed under `RK'`. They wrap the former `DK`, which the keyring
+  under the same key may hold as well. They are only there to refuse a file that a former passphrase opens.
 
 **The rotation list.** Every entry of the vault at the re-key, whatever the clocks of the devices that wrote it: `T`
 lies after every `created` and every earlier check mark (an entry from a clock that ran ahead, or a mark of an
@@ -2717,7 +2721,8 @@ merge of a conflict copy that a sync service left next to a vault in a synced fo
   file that changed. One of an epoch that is not in the vault's chain goes on record in the local configuration (`FolderSetup.strangers`), and
   from then on nothing of the others is merged until the user decides, whatever becomes of the file: another computer may have re-keyed the vault
   because the former key leaked, and whoever has that key can forge the others' files. This device's edits still go out. An ignored file is known by the
-  SHA-256 of its content (`FolderSetup.ignored`). Anyone who can write the folder can cause the pause, which the page says (concept 7.2, "As built").
+  SHA-256 of its content (`FolderSetup.ignored`), a re-key that the user decided against by its epoch
+  (`FolderSetup.givenUp`). Anyone who can write the folder can cause the pause, which the page says (concept 7.2, "As built").
 * **The command line** (`hatch sync`, `SyncCli`). `FolderSync` runs the cycles of a command on its own thread before it returns; the file
   lock keeps the app out meanwhile. Since a cycle remembers in memory only since when this device's own file cannot be read,
   a command waits for the two minutes itself, and does not take for granted that its last snapshot arrived. `join` uses a `SwitchableVault.withoutBackgroundSync`, whose schedule never runs a cycle.

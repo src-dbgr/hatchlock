@@ -123,8 +123,18 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
     }
 
     /** With a file of an unknown epoch that pauses the sync; only with folder sync. */
-    public LocalRecord pausedBy(Stranger file, java.util.Set<String> computers) {
-        return new LocalRecord(counters, folder.pausedBy(file, computers));
+    public LocalRecord pausedBy(Stranger file, java.util.Set<String> computers, List<String> chain) {
+        return new LocalRecord(counters, folder.pausedBy(file, computers, chain));
+    }
+
+    /** With these epochs given up by the user, whose files pause nothing from now on; only with folder sync. */
+    public LocalRecord givingUp(List<String> epochs) {
+        return new LocalRecord(counters, folder.givingUp(epochs));
+    }
+
+    /** With this as what is known of the former master slots, sealed, in hex, for one key each; only with folder sync. */
+    public LocalRecord remembering(List<String> sealed) {
+        return new LocalRecord(counters, folder.remembering(sealed));
     }
 
     /** Whether this device syncs this vault through a folder; not if the setup was made for another sync id. */
@@ -152,7 +162,9 @@ public record LocalRecord(DeviceCounters counters, FolderSetup folder) {
                 folder == null || !belongsTo(live) ? null : folder.waiting(),
                 folder == null || !belongsTo(live) ? List.of() : folder.known(),
                 folder == null || !belongsTo(live) ? java.util.Collections.emptySortedMap() : folder.heard(),
-                folder == null || !belongsTo(live) ? List.of() : folder.ignored(), List.of());
+                folder == null || !belongsTo(live) ? List.of() : folder.ignored(), List.of(),
+                folder == null || !belongsTo(live) ? List.of() : folder.givenUp(),
+                folder == null || !belongsTo(live) ? List.of() : folder.former());
         return new LocalRecord(DeviceCounters.none(device), setup.renewed(device(), live));
     }
 

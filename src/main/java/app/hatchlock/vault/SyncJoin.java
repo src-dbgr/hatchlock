@@ -68,8 +68,8 @@ final class SyncJoin {
             return true;
         }
 
-        /** The passphrase opened a slot of a header; nothing else of any file of that epoch was read. An exception ends the search. */
-        default void opened() {
+        /** The passphrase opened a slot of a header, which also names the epoch; nothing else of any file of that epoch was read. An exception ends the search. */
+        default void opened(String epoch, Envelope.UnlockSlot slot) {
         }
 
         /**
@@ -383,7 +383,7 @@ final class SyncJoin {
             tried.add(wrapped);
             try (Secret dataKey = SqliteVault.dataKeyOf(slotKey, seen.slot())) {
                 if (dataKey != null) {
-                    rules.opened();
+                    rules.opened(seen.epoch(), seen.slot());
                     Verified verified = firstGood(seen, dataKey, carriers.stream()
                             .filter(other -> Arrays.equals(other.slot().wrapped(), wrapped)).toList());
                     if (verified != null) {
@@ -475,7 +475,7 @@ final class SyncJoin {
         return null;
     }
 
-    private static boolean isSame(Envelope.UnlockSlot a, Envelope.UnlockSlot b) {
+    static boolean isSame(Envelope.UnlockSlot a, Envelope.UnlockSlot b) {
         return a.kind() == b.kind() && Arrays.equals(a.id(), b.id()) && Arrays.equals(a.params(), b.params())
                 && Arrays.equals(a.wrapped(), b.wrapped());
     }

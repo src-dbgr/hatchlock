@@ -1875,9 +1875,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             VaultRepository.Resealed[] rows = new VaultRepository.Resealed[1];
             Secret sealingKey = newRk;
             java.util.concurrent.atomic.AtomicBoolean written = new java.util.concurrent.atomic.AtomicBoolean();
+            String formerMasters = null;
             try {
                 if (device() != null && identity != null) {
                     identity.reserve(List.of()); // counts nothing, but refuses while the local files cannot be kept
+                    formerMasters = rekeyLikeAnOldVersion ? null : rememberMasters(newRk, LocalMerge.epoch(tokenSalt));
                 }
                 repository.rekey(manifestRecord, tokenSalt, removedSlots, newSlots, sealedKeyring,
                         sealedState, resealing, resealed -> {
@@ -1954,6 +1956,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             if (index != null) {
                 index.putBack(null); // sealed under the former key: it says nothing any more
             }
+            keepFormerMasters(formerMasters, List.of());
             tellSlotChanges();
             int open = 0;
             for (StoredEntry stored : entries.values()) {
@@ -6283,11 +6286,11 @@ public final class SqliteVault implements VaultService, AutoCloseable {
 
     /**
      * Whether a file names a key epoch that this vault never had, so that another computer may have re-keyed the vault
-     * (concept 7.2). Also if it names a removed computer: the header proves nothing.
+     * (concept 7.2). Also if it names a removed computer: the header proves nothing. Not if the user gave that epoch up here.
      */
     synchronized boolean isUnknownEpoch(Envelope.Header header) {
         requireUnlocked();
-        return !liveState().chain().contains(header.epochHex());
+        return !liveState().chain().contains(header.epochHex()) && !requireSyncing().givenUp().contains(header.epochHex());
     }
 
     /** SHA-256 of the files of an unknown epoch that the user ignores on this computer. */
@@ -6306,14 +6309,14 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             return files;
         }
         List<String> chain = live.chain();
-        return files.stream().filter(one -> !chain.contains(one.epoch())).toList();
+        return files.stream().filter(one -> !chain.contains(one.epoch()) && !setup.givenUp().contains(one.epoch())).toList();
     }
 
     /** @throws VaultStorageException if it cannot be recorded; then nothing has changed */
     synchronized void keepStranger(long token, app.hatchlock.sync.Stranger file, Set<String> computers) {
         requireSyncToken(token);
         requireSyncing();
-        identity.keep(record -> record.pausedBy(file, computers));
+        identity.keep(record -> record.pausedBy(file, computers, liveState().chain()));
     }
 
     /**
@@ -6522,10 +6525,16 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             return recoveryCodeOf(rows.slots(), rows.metas());
         }
 
-        /** Which snapshot this is, for a user who is asked about it. */
-        CatchUpPreview.Shown shown() {
+        /**
+         * Which snapshot this is, for a user who is asked about it.
+         *
+         * @param concurrent    whether it is a re-key beside one of this computer
+         * @param givenUp       as in {@link CatchUpPreview#givenUp}
+         * @param formerUnknown as in {@link CatchUpPreview#formerUnknown}
+         */
+        CatchUpPreview.Shown shown(boolean concurrent, boolean givenUp, boolean formerUnknown) {
             return new CatchUpPreview.Shown(file, epoch(), device(), header.seq(), java.util.HexFormat.of().formatHex(header.ident()),
-                    fromRemoved);
+                    fromRemoved, concurrent, givenUp, formerUnknown);
         }
 
         boolean needsKeyFile() {
@@ -6691,11 +6700,18 @@ public final class SqliteVault implements VaultService, AutoCloseable {
      * @param waiting    the master slots that other computers brought and that are not this vault's
      * @param known      whether the sync index, which holds those, is there
      * @param device     this computer's id
+     * @param former     the master slots of former epochs, as far as they are known
+     * @param givenUp    epochs that the user decided against on this computer
      * @param earlier    this id and those that the computer had before, each with the last of its snapshots that the vault holds
      */
     record CatchUpStart(long token, Path exchange, Path temporary, String syncId, List<String> chain, Set<String> registered,
                         Envelope.UnlockSlot own, List<Envelope.UnlockSlot> waiting, boolean known, KeyDerivationFunction kdf,
-                        String device, Map<String, Long> earlier) {
+                        String device, List<FormerMasters.Former> former, List<String> givenUp, Map<String, Long> earlier) {
+
+        /** Whether the user decided against this epoch here, or this computer was in it and left it for one beside it. */
+        boolean hasGivenUp(String epoch) {
+            return !chain.contains(epoch) && (givenUp.contains(epoch) || former.stream().anyMatch(one -> one.epoch().equals(epoch)));
+        }
     }
 
     /**
@@ -6718,13 +6734,67 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             CatchUpStart start = new CatchUpStart(syncToken, Path.of(setup.folder()).resolve(setup.exchange()),
                     emptyFolder(fileLock.syncConfig(), "catch-up-"), live.syncId(), live.chain(), live.devices(),
                     unlockSlotOf(masterSlotOf(slots)), waitingMasters(),
-                    syncIndex().read(recordKey) != null, kdf, deviceId, ownNumbers(setup, live));
+                    syncIndex().read(recordKey) != null, kdf, deviceId, formerMasters(live), setup.givenUp(), ownNumbers(setup, live));
             done = true;
             return start;
         } finally {
             if (!done) {
                 catchingUp.set(false);
             }
+        }
+    }
+
+    /** Those of former epochs, as far as this computer knows them. */
+    private List<FormerMasters.Former> formerMasters(LiveState live) {
+        return FormerMasters.openOne(identity.record().folder().former(), recordKey, live.syncId(), live.epoch());
+    }
+
+    /**
+     * Before the vault's key changes: this computer remembers the master slots of the epoch that ends, sealed under the next key and
+     * beside what it has, which still counts if the change does not happen. {@link #keepFormerMasters} ends that.
+     *
+     * @return what was sealed; null if the vault does not sync
+     * @throws VaultStorageException if it cannot be written; then nothing has changed
+     */
+    private String rememberMasters(Secret nextKey, String nextEpoch) {
+        LiveState live = liveState();
+        if (identity == null || !identity.record().syncs(live)) {
+            return null;
+        }
+        List<Envelope.UnlockSlot> waiting = List.of();
+        boolean complete = false;
+        try {
+            waiting = waitingMasters();
+            complete = syncIndex().read(recordKey) != null && waiting.size() <= SyncCatchUp.MAX_WAITING;
+        } catch (VaultStorageException | HeapCheck.Refused e) {
+            // not known, which the record says
+        }
+        List<FormerMasters.Former> former = formerMasters(live);
+        String next = FormerMasters.seal(FormerMasters.and(former, live.epoch(), unlockSlotOf(masterSlotOf(slots)),
+                waiting.subList(0, Math.min(SyncCatchUp.MAX_WAITING, waiting.size())), complete), nextKey, live.syncId(), nextEpoch, random);
+        List<String> both = new ArrayList<>();
+        if (!former.isEmpty()) {
+            both.add(FormerMasters.seal(former, recordKey, live.syncId(), live.epoch(), random));
+        }
+        both.add(next);
+        identity.keep(record -> record.remembering(both));
+        return next;
+    }
+
+    /**
+     * After the commit. If it cannot be written, or a crash comes first, both records stay, and a file of an epoch that was given up
+     * pauses the sync until the user says so again.
+     *
+     * @param givenUp the epochs that this vault has left for one beside them
+     */
+    private void keepFormerMasters(String sealed, List<String> givenUp) {
+        if (sealed == null || identity == null || !identity.record().syncs(liveState())) {
+            return;
+        }
+        try {
+            identity.keep(record -> record.remembering(List.of(sealed)).givingUp(givenUp));
+        } catch (VaultStorageException e) {
+            // see above
         }
     }
 
@@ -6786,10 +6856,10 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                         verified.metadata));
         return new CatchUpPreview(verified.epoch(), verified.file(), verified.device(), verified.header.seq(),
                 java.util.HexFormat.of().formatHex(verified.header.ident()), verified.label(), verified.publishedAt(),
-                LocalMerge.epochSince(theirs), verdict == Epochs.Verdict.CONCURRENT, verified.isFromRemoved(),
+                LocalMerge.epochSince(theirs), verdict == Epochs.Verdict.CONCURRENT, start.hasGivenUp(verified.epoch()), verified.isFromRemoved(),
                 LocalMerge.isRemoved(theirs, deviceId), verified.needsKeyFile(), verified.recoveryCode().orElse(null),
                 verified.slots(), outlook.carried().size(), outlook.copied().size(), outlook.listedTombstones().size(),
-                !start.known(), found.others(), found.unread(), found.tooMany(), hints.earlier());
+                hints.formerUnknown(), found.others(), found.unread(), found.tooMany(), hints.earlier());
     }
 
     /** What the snapshot is for this vault as it is now: {@code CATCH_UP} or {@code CONCURRENT}, else it is refused. */
@@ -6849,11 +6919,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             CatchUpPreview.Shown shown) {
         Verified verified = found.verified();
         Epochs.Verdict verdict = requireFollows(start, verified);
-        if (!verified.shown().isSame(shown)) {
+        if (!verified.shown(verdict == Epochs.Verdict.CONCURRENT, start.hasGivenUp(verified.epoch()), hints.formerUnknown()).isCoveredBy(shown)) {
             throw new CatchUpRefusedException(CatchUpRefusedException.Reason.ANOTHER_SNAPSHOT, verified.file());
-        }
-        if (verdict == Epochs.Verdict.CONCURRENT) {
-            throw new CatchUpRefusedException(CatchUpRefusedException.Reason.REKEYED_HERE, verified.file());
         }
         VaultRepository payload = new VaultRepository(verified.payload(), true);
         requireHeap(takeOverCost(repository.records(), payload.records()));
@@ -6865,6 +6932,8 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             takeOverStep.accept("renewed");
         }
         List<SlotInfo> formerSlots = slotList();
+        List<String> own = Epochs.afterCommon(liveState().chain(), verified.epochs());
+        String formerMasters = null;
         List<byte[]> plaintexts = new ArrayList<>();
         Loaded[] next = new Loaded[1];
         CatchUp.Result result = null;
@@ -6885,6 +6954,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
             VaultRepository.Write write = takeOverWrite(result, former, verified, kRekey);
             identity.reserve(List.of()); // counts nothing, but refuses while the local files cannot be kept
             giveWayToLock();
+            formerMasters = rememberMasters(verified.key, verified.epoch());
             repository.replaceBy(payload, verified.metadata, write, rowTakenOver, record -> Manifest.counts7(openRecord(verified.key,
                     Manifest.AAD, record, "The manifest")), read -> {
                         next[0] = verify7(verified.key, read);
@@ -6907,6 +6977,7 @@ public final class SqliteVault implements VaultService, AutoCloseable {
         verified.key = null;
         try {
             continueWith(dk, rk, verified.metadata, next[0]);
+            keepFormerMasters(formerMasters, own);
         } catch (RuntimeException e) {
             lockVault(); // never "nothing changed" here: the next unlock reads the file and the local files as they are
             throw new VaultStorageException("The vault was taken over from the other computer, but Hatchlock could not continue with it ("
@@ -6920,6 +6991,28 @@ public final class SqliteVault implements VaultService, AutoCloseable {
                 result.notAdded().stream().map(UUID::fromString).toList(),
                 formerSlots.stream().filter(slot -> dropped.contains(slot.id())).toList(), state.rotation().isPresent(),
                 hints.earlier());
+    }
+
+    /**
+     * The user keeps this computer's re-key and gives up the other's (concept folder-sync 7.3). Only this computer's record changes.
+     *
+     * @throws CatchUpRefusedException if it is not the epoch that the user was shown, or neither one beside this vault's nor one given up before
+     * @throws VaultStorageException   if it cannot be recorded; then nothing has changed
+     */
+    synchronized void keepOwnEpoch(CatchUpStart start, SyncJoin.One found, SyncCatchUp.Hints hints, CatchUpPreview.Shown shown) {
+        Verified verified = found.verified();
+        boolean concurrent = requireFollows(start, verified) == Epochs.Verdict.CONCURRENT;
+        boolean givenUp = start.hasGivenUp(verified.epoch());
+        if (!concurrent && !givenUp || concurrent != shown.concurrent() || givenUp && !shown.givenUp()
+                || hints.formerUnknown() && !shown.formerUnknown() || !verified.epoch().equals(shown.epoch())) {
+            throw new CatchUpRefusedException(CatchUpRefusedException.Reason.ANOTHER_SNAPSHOT, verified.file());
+        }
+        // not those before it that it names: nothing but its own word says that they are re-keys of this vault
+        LiveState live = liveState();
+        List<FormerMasters.Former> former = FormerMasters.and(formerMasters(live), verified.epoch(),
+                unlockSlotOf(masterSlotOf(verified.rows.slots())), List.of(), true);
+        String sealed = FormerMasters.seal(former, recordKey, live.syncId(), live.epoch(), random);
+        identity.keep(record -> record.remembering(List.of(sealed)).givingUp(List.of(verified.epoch())));
     }
 
     /** After the commit of {@link #takeOverEpoch}: the open vault and this computer's files follow the vault file. */

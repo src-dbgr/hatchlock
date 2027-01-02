@@ -62,6 +62,15 @@ public final class Epochs {
         return peerChain.size() >= SyncState.MAX_EPOCHS ? Verdict.TOO_FAR_BEHIND : Verdict.NOT_EXTENDING;
     }
 
+    /** The epochs of a chain that branch off: those after the last one that the other chain has as well; all if there is none. */
+    public static List<String> afterCommon(List<String> chain, List<String> other) {
+        int from = chain.size();
+        while (from > 0 && !other.contains(chain.get(from - 1))) {
+            from--;
+        }
+        return List.copyOf(chain.subList(from, chain.size()));
+    }
+
     /** The chain after a re-key to {@code epoch}: appended, the oldest dropped beyond 16. */
     public static List<String> append(List<String> chain, String epoch) {
         return List.copyOf(SyncState.append(chain, epoch));

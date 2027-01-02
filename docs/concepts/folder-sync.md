@@ -1227,10 +1227,17 @@ these points:
   whoever has the former secrets could make a slot without it. A master that another computer had set under the former key and that
   still waits here (5.8) counts as a former one, for the user may know no newer one. At most 3 of these are tried, within the default
   memory; if one cannot be tried, the file is refused. If the user cannot decide about those, the way on is to join again.
-* Not covered: a passphrase from before the present one, which no vault remembers; one that another computer had set and that this one
+* The master passphrases of former epochs count as former ones too: right before a re-key or a catch-up commits, this computer puts the master
+  slot of the epoch that ends, and up to 3 that wait, into the local configuration (`former`, at most 6 slots), sealed under the next
+  record key. Otherwise a file made with the former key would pass after a re-key here, when the user types the old passphrase. What is
+  missing there or cannot be tried is no refusal but a doubt that the preview tells (`formerUnknown`), and that the user has to have
+  seen before anything is done. Only what this computer knows decides that: its own chain and what it remembers, also of epochs that it gave
+  up; the file's chain says what its writer likes. Masters that wait
+  in the present epoch and cannot be tried stay a refusal.
+* Not covered: a passphrase that was changed without a re-key before the present one, which no vault remembers; one that another computer had set and that this one
   never received, since its file was replaced before; a waiting master that someone with the former
   key replaced or marked as removed before the pause. If the sync index is missing at
-  that moment, the preview says that nobody knows of waiting ones; the next publish writes a new one, and then it does not.
+  that moment, the preview tells the same doubt; the next publish writes a new one, and then it does not.
   So only the passphrase that the user chose at the re-key counts, and the text has to say so.
 * The preview also names what was not opened: other unknown epochs (one of them may be later than the one shown), unread files, and
   whether there are too many files. Names and times in it are the file's own claims.
@@ -1255,7 +1262,7 @@ points:
 * A secret or attachment id that stands for something else there costs a copy, never this computer's value (sync-1 13.4). The ids of
   these copies come from a key of the new epoch, so that nobody could take one before.
 * A computer that is marked as removed in the new epoch may catch up, which saves its edits. It stays removed (7.4).
-* If this computer re-keyed the vault too (7.3), the catch-up is refused.
+* If this computer re-keyed the vault too, 7.3 applies.
 
 ### 7.3 Concurrent re-keys
 
@@ -1267,6 +1274,26 @@ of 7.2 with the other epoch's new master), it shows both, each with its device, 
 slots, and the user picks the epoch to keep. The device whose epoch was not picked catches up into
 the chosen one as in 7.2, its own re-key discarded (its new recovery code and master no longer
 apply, and the message says so). Rare; the cost is one more master passphrase to type.
+
+**As built (not reachable for users yet):** the preview says `concurrent`, and nothing happens unless the user was shown that.
+
+* *Keep the other one* is the catch-up (`SyncCatchUp.take`). *Keep this one* (`SyncCatchUp.keepOwn`) changes nothing in the vault.
+* Nobody in the epoch that is kept knows the other one, and its files stay in the folder. So this computer remembers it as given up (`givenUp`
+  in the local configuration, at most 64): its files are not read and pause nothing. After *keep this one* that is the epoch of the file that the
+  passphrase opened, not others that it names; after a catch-up, this computer's own ones since the two parted. Any other epoch pauses, also a
+  later re-key of the one given up.
+* That list is not synced. In the vault it would let whoever has the present key end the pause that a real later re-key causes. So every
+  computer that saw both asks once. After a crash right after a catch-up, this computer asks about its own former file as well.
+* The master slot of the epoch that is given up joins the former ones (7.2), also after *keep this one*: whoever knows its secrets could otherwise
+  offer them again as a later re-key.
+* The user can change their mind: a file of an epoch that was given up is found when it is named, and the preview says so (`givenUp`). Its
+  passphrase is a former one by then, and counts only for that epoch with exactly the slot that this computer remembers: an epoch's id can be copied
+  onto a file with another key, and a former slot into an epoch with a new id.
+* If the user answers in opposite ways on two computers, they do not sync. Each shows the other as having another key.
+* The same new passphrase on both is refused as a former one; changing it on one of them first helps.
+* The epoch in a header is a hash of the public token salt, so a made-up file can carry that of a real re-key. Who keeps their own over
+  such a file gives up the real one as well. It takes that the user types a passphrase that opens it, which is no former one that this computer knows.
+* With more than 6 former masters the oldest is forgotten; for an epoch that was given up, nothing tells that.
 
 ### 7.4 Removing a device
 
