@@ -1,3 +1,4 @@
+Approved: 2027-01-02 (reviewer)
 # Plan: decide about another computer's re-key in the web app
 
 ## Task
