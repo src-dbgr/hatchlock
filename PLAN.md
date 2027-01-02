@@ -1,3 +1,4 @@
+Approved: 2027-01-02 (reviewer)
 # Plan: another computer's re-key over the API (folder sync 7.2, 7.3)
 
 ## Task
